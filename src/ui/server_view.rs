@@ -1,0 +1,226 @@
+//! Main area for the selected server: header, Start / Restart / Stop / Kill
+//! buttons, live RAM/CPU cards and the console.
+
+use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
+
+use crate::{
+    app::AetherApp,
+    models::{ServerStatus, UiCommand},
+    ui::{console, theme},
+};
+
+pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
+    let Some(index) = app
+        .servers
+        .iter()
+        .position(|server| app.selected.as_deref() == Some(server.id.as_str()))
+    else {
+        show_empty(ui, app);
+        return;
+    };
+
+    let cmd_tx = app.cmd_tx.clone();
+    let server = &mut app.servers[index];
+    let status = server.status;
+
+    // ---- header: name, status badge, action buttons ----
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(&server.config.name)
+                .size(22.0)
+                .strong()
+                .color(theme::TEXT),
+        );
+        status_badge(ui, status);
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if action_button(ui, "Kill", theme::RED, status.is_running()) {
+                let _ = cmd_tx.send(UiCommand::Kill {
+                    id: server.id.clone(),
+                });
+            }
+            if action_button(
+                ui,
+                "Stop",
+                theme::AMBER,
+                matches!(status, ServerStatus::Starting | ServerStatus::Online),
+            ) {
+                let _ = cmd_tx.send(UiCommand::Stop {
+                    id: server.id.clone(),
+                });
+            }
+            if action_button(ui, "Restart", theme::ACCENT, status.is_running()) {
+                let _ = cmd_tx.send(UiCommand::Restart {
+                    id: server.id.clone(),
+                    dir: server.dir.clone(),
+                    config: server.config.clone(),
+                });
+            }
+            if action_button(ui, "Start", theme::GREEN, status == ServerStatus::Offline) {
+                let _ = cmd_tx.send(UiCommand::Start {
+                    id: server.id.clone(),
+                    dir: server.dir.clone(),
+                    config: server.config.clone(),
+                });
+            }
+        });
+    });
+
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(format!(
+                "{} · {} MB RAM · port {} · {}",
+                server.config.server_type.label(),
+                server.config.ram_mb,
+                server.config.port,
+                server.dir.display()
+            ))
+            .small()
+            .color(theme::TEXT_FAINT),
+        );
+    });
+
+    ui.add_space(6.0);
+
+    // ---- live resource cards ----
+    let used_mb = if status.is_running() {
+        server.ram_bytes as f64 / 1_048_576.0
+    } else {
+        0.0
+    };
+    let allocated_mb = server.config.ram_mb.max(1) as f64;
+    let memory_text = if status.is_running() {
+        format!("{used_mb:.1} / {} MB", server.config.ram_mb)
+    } else {
+        format!("— / {} MB", server.config.ram_mb)
+    };
+    let cpu_text = if status.is_running() {
+        format!("{:.1}%", server.cpu_percent)
+    } else {
+        "—".to_string()
+    };
+
+    ui.horizontal(|ui| {
+        stat_card(
+            ui,
+            "MEMORY",
+            &memory_text,
+            if status.is_running() {
+                Some((used_mb / allocated_mb).clamp(0.0, 1.0) as f32)
+            } else {
+                None
+            },
+            theme::ACCENT,
+        );
+        stat_card(
+            ui,
+            "CPU",
+            &cpu_text,
+            if status.is_running() {
+                Some((server.cpu_percent / 100.0).clamp(0.0, 1.0))
+            } else {
+                None
+            },
+            theme::GREEN,
+        );
+        stat_card(
+            ui,
+            "JVM",
+            &server.config.java_path,
+            None,
+            theme::TEXT_FAINT,
+        );
+    });
+
+    ui.add_space(10.0);
+
+    // ---- console + command input ----
+    let input_row_height = 46.0;
+    let console_height = (ui.available_height() - input_row_height).max(120.0);
+    console::show(ui, server, &cmd_tx, console_height);
+}
+
+fn show_empty(ui: &mut egui::Ui, app: &mut AetherApp) {
+    let mut open_create = false;
+    ui.centered_and_justified(|ui| {
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.available_height() * 0.30);
+            ui.label(
+                RichText::new("No server selected")
+                    .size(22.0)
+                    .strong()
+                    .color(theme::TEXT),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Create a new Paper server or open an existing folder structure.")
+                    .color(theme::TEXT_DIM),
+            );
+            ui.add_space(12.0);
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("+ New Server").color(Color32::WHITE))
+                        .fill(theme::ACCENT),
+                )
+                .clicked()
+            {
+                open_create = true;
+            }
+        });
+    });
+    if open_create {
+        app.open_create_dialog();
+    }
+}
+
+fn status_badge(ui: &mut egui::Ui, status: ServerStatus) {
+    let color = theme::status_color(status);
+    egui::Frame::new()
+        .fill(color.gamma_multiply(0.16))
+        .stroke(Stroke::new(1.0, color.gamma_multiply(0.6)))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(9, 3))
+        .show(ui, |ui| {
+            ui.label(RichText::new(status.label()).small().strong().color(color));
+        });
+}
+
+fn action_button(ui: &mut egui::Ui, label: &str, color: Color32, enabled: bool) -> bool {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(RichText::new(label).color(Color32::WHITE))
+            .fill(color.gamma_multiply(if enabled { 0.85 } else { 1.0 }))
+            .min_size(egui::vec2(76.0, 30.0)),
+    )
+    .clicked()
+}
+
+fn stat_card(ui: &mut egui::Ui, title: &str, value: &str, fraction: Option<f32>, color: Color32) {
+    theme::card_frame().show(ui, |ui| {
+        ui.set_width(190.0);
+        ui.set_min_height(56.0);
+        ui.label(
+            RichText::new(title)
+                .small()
+                .strong()
+                .color(theme::TEXT_FAINT),
+        );
+        ui.add(
+            egui::Label::new(RichText::new(value).monospace().color(theme::TEXT)).truncate(),
+        );
+        match fraction {
+            Some(fraction) => {
+                ui.add_space(2.0);
+                ui.add(
+                    egui::ProgressBar::new(fraction)
+                        .desired_height(6.0)
+                        .fill(color),
+                );
+            }
+            None => {
+                ui.add_space(8.0);
+            }
+        }
+    });
+}

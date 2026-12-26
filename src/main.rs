@@ -1,0 +1,59 @@
+//! AetherPanel: native desktop panel for Minecraft servers, in pure Rust.
+
+mod app;
+mod config;
+mod models;
+mod paper;
+mod server_manager;
+mod ui;
+
+use std::time::Duration;
+
+use anyhow::Context;
+use eframe::egui;
+use tracing_subscriber::EnvFilter;
+
+fn main() -> anyhow::Result<()> {
+    // rustls is built without a bundled crypto provider; install ring once.
+    paper::ensure_crypto_provider();
+
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .with_target(false)
+        .compact()
+        .init();
+
+    // All blocking I/O (Java processes, logs, downloads, sysinfo) runs here,
+    // never on the UI thread. Two worker threads keep RAM usage low.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("aether-io")
+        .enable_all()
+        .build()
+        .context("cannot start the async runtime")?;
+
+    // Allows `tokio::spawn` inside the eframe app constructor.
+    let _runtime_guard = runtime.enter();
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("AetherPanel")
+            .with_app_id("AetherPanel")
+            .with_inner_size([1180.0, 760.0])
+            .with_min_inner_size([920.0, 600.0]),
+        centered: true,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "AetherPanel",
+        options,
+        Box::new(|cc| Ok(Box::new(app::AetherApp::new(cc)))),
+    )
+    .map_err(|err| anyhow::anyhow!("cannot start the AetherPanel window: {err}"))?;
+
+    runtime.shutdown_timeout(Duration::from_secs(2));
+    Ok(())
+}

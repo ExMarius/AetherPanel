@@ -1,0 +1,677 @@
+//! Async server manager. Owns the Java child processes, streams their console
+//! output, samples CPU/RAM and creates new servers. It runs on the tokio
+//! runtime; the egui thread only exchanges messages with it.
+
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    process::Stdio,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, bail};
+use sysinfo::{Pid, ProcessesToUpdate, System};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, Command},
+    sync::mpsc,
+    time::MissedTickBehavior,
+};
+
+use crate::{
+    config::{AIKAR_FLAGS, save_server_config, slugify, write_base_files},
+    models::*,
+    paper,
+};
+
+/// Milliseconds between two process exit checks.
+const PROCESS_TICK: Duration = Duration::from_millis(250);
+/// Seconds between two CPU/RAM samples.
+const RESOURCE_TICK: Duration = Duration::from_secs(1);
+/// Time a server gets to stop gracefully after the `stop` command.
+const STOP_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Start the manager task. Must be called inside a tokio runtime.
+pub fn spawn(events: EventSink) -> mpsc::UnboundedSender<UiCommand> {
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut manager = Manager::new(events, cmd_rx);
+        manager.run().await;
+    });
+    cmd_tx
+}
+
+struct Running {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    pid: u32,
+    stopping: bool,
+    stopping_since: Option<Instant>,
+    kill_sent: bool,
+}
+
+enum InternalEvent {
+    Log { id: ServerId, line: String },
+}
+
+struct Manager {
+    events: EventSink,
+    cmd_rx: mpsc::UnboundedReceiver<UiCommand>,
+    internal_tx: mpsc::UnboundedSender<InternalEvent>,
+    internal_rx: mpsc::UnboundedReceiver<InternalEvent>,
+    running: HashMap<ServerId, Running>,
+    restart_queue: HashMap<ServerId, (PathBuf, ServerConfig)>,
+    system: Option<System>,
+}
+
+impl Manager {
+    fn new(events: EventSink, cmd_rx: mpsc::UnboundedReceiver<UiCommand>) -> Self {
+        let (internal_tx, internal_rx) = mpsc::unbounded_channel();
+        Self {
+            events,
+            cmd_rx,
+            internal_tx,
+            internal_rx,
+            running: HashMap::new(),
+            restart_queue: HashMap::new(),
+            system: System::new().ok(),
+        }
+    }
+
+    async fn run(&mut self) {
+        let mut process_tick = tokio::time::interval(PROCESS_TICK);
+        process_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut resource_tick = tokio::time::interval(RESOURCE_TICK);
+        resource_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
+        loop {
+            tokio::select! {
+                command = self.cmd_rx.recv() => {
+                    match command {
+                        Some(command) => {
+                            if self.handle_command(command).await {
+                                break;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                event = self.internal_rx.recv() => {
+                    if let Some(InternalEvent::Log { id, line }) = event {
+                        self.handle_log(id, line);
+                    }
+                }
+                _ = process_tick.tick() => {
+                    self.check_processes().await;
+                }
+                _ = resource_tick.tick() => {
+                    self.sample_resources();
+                }
+            }
+        }
+    }
+
+    /// Returns `true` when the manager must shut down.
+    async fn handle_command(&mut self, command: UiCommand) -> bool {
+        match command {
+            UiCommand::Start { id, dir, config } => {
+                self.start_server(id, dir, config).await;
+            }
+            UiCommand::Restart { id, dir, config } => {
+                if self.running.contains_key(&id) {
+                    self.restart_queue.insert(id.clone(), (dir, config));
+                    self.request_stop(&id).await;
+                } else {
+                    self.start_server(id, dir, config).await;
+                }
+            }
+            UiCommand::Stop { id } => {
+                self.restart_queue.remove(&id);
+                self.request_stop(&id).await;
+            }
+            UiCommand::Kill { id } => {
+                self.restart_queue.remove(&id);
+                self.kill_server(&id);
+            }
+            UiCommand::SendCommand { id, line } => {
+                self.send_line(&id, &line).await;
+            }
+            UiCommand::CreateServer {
+                request_id,
+                request,
+            } => {
+                self.spawn_create(request_id, request);
+            }
+            UiCommand::ShutdownAll => {
+                self.shutdown_all().await;
+                return true;
+            }
+        }
+        false
+    }
+
+    async fn start_server(&mut self, id: ServerId, dir: PathBuf, config: ServerConfig) {
+        if self.running.contains_key(&id) {
+            return;
+        }
+
+        let jar_path = dir.join(&config.jar_file);
+        if !jar_path.is_file() {
+            let message = format!(
+                "Cannot start '{}': {} was not found in {}. Add a server jar or create a Paper server.",
+                config.name,
+                config.jar_file,
+                dir.display()
+            );
+            self.events.emit(DaemonEvent::Error {
+                id: id.clone(),
+                message,
+            });
+            self.events.emit(DaemonEvent::Status {
+                id,
+                status: ServerStatus::Offline,
+            });
+            return;
+        }
+
+        let mut command = Command::new(&config.java_path);
+        command.current_dir(&dir);
+        command.arg(format!("-Xms{}M", config.ram_mb));
+        command.arg(format!("-Xmx{}M", config.ram_mb));
+        if config.aikar_flags {
+            for flag in AIKAR_FLAGS {
+                command.arg(flag);
+            }
+        }
+        for arg in &config.extra_args {
+            command.arg(arg);
+        }
+        command.arg("-jar").arg(&config.jar_file).arg("nogui");
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        match command.spawn() {
+            Ok(mut child) => {
+                let pid = child.id().unwrap_or(0);
+                let stdin = child.stdin.take();
+
+                if let Some(stdout) = child.stdout.take() {
+                    self.spawn_log_reader(id.clone(), stdout);
+                }
+                if let Some(stderr) = child.stderr.take() {
+                    self.spawn_log_reader(id.clone(), stderr);
+                }
+
+                self.running.insert(
+                    id.clone(),
+                    Running {
+                        child,
+                        stdin,
+                        pid,
+                        stopping: false,
+                        stopping_since: None,
+                        kill_sent: false,
+                    },
+                );
+
+                self.events.emit(DaemonEvent::Log {
+                    id: id.clone(),
+                    line: format!(
+                        "[Aether] Starting '{}' with {} MB RAM using '{}' (pid {})",
+                        config.name, config.ram_mb, config.java_path, pid
+                    ),
+                });
+                self.events.emit(DaemonEvent::Status {
+                    id,
+                    status: ServerStatus::Starting,
+                });
+            }
+            Err(err) => {
+                let message = format!(
+                    "Cannot start '{}' with '{}': {}. Check the Java path in server.toml.",
+                    config.name, config.java_path, err
+                );
+                self.events.emit(DaemonEvent::Error {
+                    id: id.clone(),
+                    message,
+                });
+                self.events.emit(DaemonEvent::Status {
+                    id,
+                    status: ServerStatus::Offline,
+                });
+            }
+        }
+    }
+
+    fn spawn_log_reader<R>(&self, id: ServerId, reader: R)
+    where
+        R: tokio::io::AsyncRead + Unpin + Send + 'static,
+    {
+        let tx = self.internal_tx.clone();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(reader).lines();
+            loop {
+                match lines.next_line().await {
+                    Ok(Some(line)) => {
+                        let line = clean_line(&line);
+                        if tx.send(InternalEvent::Log { id: id.clone(), line }).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) | Err(_) => break,
+                }
+            }
+        });
+    }
+
+    fn handle_log(&mut self, id: ServerId, line: String) {
+        let became_online = match self.running.get(&id) {
+            Some(running) => !running.stopping && line.contains("Done ("),
+            None => false,
+        };
+
+        if became_online {
+            self.events.emit(DaemonEvent::Status {
+                id: id.clone(),
+                status: ServerStatus::Online,
+            });
+        }
+
+        self.events.emit(DaemonEvent::Log { id, line });
+    }
+
+    /// Ask the server to stop by writing `stop` into its stdin.
+    async fn request_stop(&mut self, id: &ServerId) {
+        let Some(running) = self.running.get_mut(id) else {
+            return;
+        };
+        if running.stopping {
+            return;
+        }
+        running.stopping = true;
+        running.stopping_since = Some(Instant::now());
+
+        let sent = match running.stdin.as_mut() {
+            Some(stdin) => {
+                stdin.write_all(b"stop\n").await.is_ok() && stdin.flush().await.is_ok()
+            }
+            None => false,
+        };
+
+        if sent {
+            self.events.emit(DaemonEvent::Log {
+                id: id.clone(),
+                line: "[Aether] Stop requested. Waiting for the server to save and exit..."
+                    .to_string(),
+            });
+            self.events.emit(DaemonEvent::Status {
+                id: id.clone(),
+                status: ServerStatus::Stopping,
+            });
+        } else {
+            let _ = running.child.start_kill();
+        }
+    }
+
+    fn kill_server(&mut self, id: &ServerId) {
+        let Some(running) = self.running.get_mut(id) else {
+            return;
+        };
+        let _ = running.child.start_kill();
+        self.events.emit(DaemonEvent::Log {
+            id: id.clone(),
+            line: "[Aether] Kill signal sent.".to_string(),
+        });
+    }
+
+    async fn send_line(&mut self, id: &ServerId, line: &str) {
+        let payload = format!("{}\n", line.trim_end_matches(['\r', '\n']));
+        if payload.trim().is_empty() {
+            return;
+        }
+
+        let Some(running) = self.running.get_mut(id) else {
+            self.events.emit(DaemonEvent::Error {
+                id: id.clone(),
+                message: "The server is not running.".to_string(),
+            });
+            return;
+        };
+
+        let sent = match running.stdin.as_mut() {
+            Some(stdin) => {
+                stdin.write_all(payload.as_bytes()).await.is_ok()
+                    && stdin.flush().await.is_ok()
+            }
+            None => false,
+        };
+
+        if !sent {
+            self.events.emit(DaemonEvent::Error {
+                id: id.clone(),
+                message: "Cannot write to the console: stdin is closed (the server may be stopping).".to_string(),
+            });
+        }
+    }
+
+    async fn check_processes(&mut self) {
+        let ids: Vec<ServerId> = self.running.keys().cloned().collect();
+
+        for id in ids {
+            let mut exited = None;
+            let mut timed_out = false;
+
+            if let Some(running) = self.running.get_mut(&id) {
+                match running.child.try_wait() {
+                    Ok(Some(status)) => exited = Some(status),
+                    Ok(None) => {
+                        if running.stopping
+                            && !running.kill_sent
+                            && running
+                                .stopping_since
+                                .is_some_and(|since| since.elapsed() >= STOP_TIMEOUT)
+                        {
+                            running.kill_sent = true;
+                            timed_out = true;
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+
+            if timed_out {
+                if let Some(running) = self.running.get_mut(&id) {
+                    let _ = running.child.start_kill();
+                }
+                self.events.emit(DaemonEvent::Log {
+                    id: id.clone(),
+                    line: format!(
+                        "[Aether] Server did not stop within {} seconds. Killing the process.",
+                        STOP_TIMEOUT.as_secs()
+                    ),
+                });
+            }
+
+            if let Some(status) = exited {
+                self.handle_exit(id, status).await;
+            }
+        }
+    }
+
+    async fn handle_exit(&mut self, id: ServerId, status: std::process::ExitStatus) {
+        self.running.remove(&id);
+        let code = status
+            .code()
+            .map(|code| code.to_string())
+            .unwrap_or_else(|| "terminated by signal".to_string());
+        self.events.emit(DaemonEvent::Log {
+            id: id.clone(),
+            line: format!("[Aether] Process exited (code {code})."),
+        });
+
+        if let Some((dir, config)) = self.restart_queue.remove(&id) {
+            self.events.emit(DaemonEvent::Log {
+                id: id.clone(),
+                line: "[Aether] Restarting...".to_string(),
+            });
+            self.start_server(id, dir, config).await;
+        } else {
+            self.events.emit(DaemonEvent::Resources {
+                id: id.clone(),
+                cpu_percent: 0.0,
+                ram_bytes: 0,
+            });
+            self.events.emit(DaemonEvent::Status {
+                id,
+                status: ServerStatus::Offline,
+            });
+        }
+    }
+
+    fn sample_resources(&mut self) {
+        if self.running.is_empty() {
+            return;
+        }
+
+        let pids: Vec<Pid> = self
+            .running
+            .values()
+            .filter(|running| running.pid != 0)
+            .map(|running| Pid::from_u32(running.pid))
+            .collect();
+        if pids.is_empty() {
+            return;
+        }
+
+        if self.system.is_none() {
+            self.system = System::new().ok();
+        }
+        let Some(system) = self.system.as_mut() else {
+            return;
+        };
+
+        system.refresh_processes(ProcessesToUpdate::Some(&pids), true);
+
+        let samples: Vec<(ServerId, f32, u64)> = self
+            .running
+            .iter()
+            .map(|(id, running)| {
+                let pid = Pid::from_u32(running.pid);
+                match system.process(pid) {
+                    Some(process) => (id.clone(), process.cpu_usage(), process.memory()),
+                    None => (id.clone(), 0.0, 0),
+                }
+            })
+            .collect();
+
+        for (id, cpu_percent, ram_bytes) in samples {
+            self.events.emit(DaemonEvent::Resources {
+                id,
+                cpu_percent,
+                ram_bytes,
+            });
+        }
+    }
+
+    fn spawn_create(&self, request_id: u64, request: CreateRequest) {
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            match create_server(request_id, &request, &events).await {
+                Ok((dir, config, warning)) => {
+                    events.emit(DaemonEvent::ServerCreated {
+                        request_id,
+                        dir,
+                        config,
+                        warning,
+                    });
+                }
+                Err(err) => {
+                    events.emit(DaemonEvent::CreateFailed {
+                        request_id,
+                        error: format!("{err:#}"),
+                    });
+                }
+            }
+        });
+    }
+
+    async fn shutdown_all(&mut self) {
+        for running in self.running.values_mut() {
+            let _ = running.child.start_kill();
+        }
+        for running in self.running.values_mut() {
+            let _ = running.child.wait().await;
+        }
+        self.running.clear();
+    }
+}
+
+/// Create the server folder, base files, optional Paper download and
+/// `server.toml`. A failed Paper download is not fatal: the basic structure
+/// stays and the warning is returned to the UI.
+async fn create_server(
+    request_id: u64,
+    request: &CreateRequest,
+    events: &EventSink,
+) -> Result<(PathBuf, ServerConfig, Option<String>)> {
+    let name = request.name.trim();
+    if name.is_empty() {
+        bail!("Server name cannot be empty.");
+    }
+
+    let slug = slugify(name);
+    let dir = request.base_dir.join(&slug);
+
+    if dir.join("server.toml").exists() {
+        bail!(
+            "A server already exists in {}. Choose another name or folder.",
+            dir.display()
+        );
+    }
+
+    let progress = |message: String| {
+        events.emit(DaemonEvent::CreateProgress {
+            request_id,
+            message,
+        });
+    };
+
+    progress("Creating folder structure...".to_string());
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .with_context(|| format!("cannot create folder {}", dir.display()))?;
+
+    let mut config = ServerConfig {
+        name: name.to_string(),
+        ram_mb: request.ram_mb.clamp(256, 1_048_576),
+        java_path: request.java_path.clone(),
+        jar_file: "server.jar".to_string(),
+        port: request.port,
+        aikar_flags: request.aikar_flags,
+        extra_args: Vec::new(),
+        server_type: request.server_type,
+        mc_version: None,
+        paper_build: None,
+    };
+
+    write_base_files(&dir, &config)?;
+
+    let mut warning = None;
+
+    if request.server_type == ServerType::Paper {
+        progress("Looking up the latest PaperMC build...".to_string());
+        let client = paper::http_client();
+
+        match client {
+            Ok(client) => match paper::fetch_latest_build(&client).await {
+                Ok(build) => {
+                    config.mc_version = Some(build.version.clone());
+                    config.paper_build = Some(build.build);
+                    progress(format!(
+                        "Downloading Paper {} build {} ({}) - 0%",
+                        build.version, build.build, build.channel
+                    ));
+
+                    let dest = dir.join(&config.jar_file);
+                    let mut last_percent = u64::MAX;
+                    let download = paper::download_build(
+                        &client,
+                        &build,
+                        &dest,
+                        |downloaded, total| {
+                            let percent = if total > 0 {
+                                (downloaded.saturating_mul(100) / total).min(100)
+                            } else {
+                                0
+                            };
+                            if percent != last_percent {
+                                last_percent = percent;
+                                progress(format!(
+                                    "Downloading Paper {} build {} - {}% ({:.1} / {:.1} MB)",
+                                    build.version,
+                                    build.build,
+                                    percent,
+                                    downloaded as f64 / 1_048_576.0,
+                                    total as f64 / 1_048_576.0
+                                ));
+                            }
+                        },
+                    )
+                    .await;
+
+                    match download {
+                        Ok(()) => {
+                            progress(format!("Paper downloaded ({}).", build.file_name));
+                        }
+                        Err(err) => {
+                            let text = format!(
+                                "Paper download failed: {err:#}. The folder was created without server.jar."
+                            );
+                            progress(text.clone());
+                            warning = Some(text);
+                        }
+                    }
+                }
+                Err(err) => {
+                    let text = format!(
+                        "Could not find the latest PaperMC build: {err:#}. The folder was created without server.jar."
+                    );
+                    progress(text.clone());
+                    warning = Some(text);
+                }
+            },
+            Err(err) => {
+                let text = format!(
+                    "HTTP client error: {err:#}. The folder was created without server.jar."
+                );
+                progress(text.clone());
+                warning = Some(text);
+            }
+        }
+    }
+
+    progress("Writing server.toml...".to_string());
+    save_server_config(&dir, &config)?;
+
+    Ok((dir, config, warning))
+}
+
+/// Remove ANSI escape sequences and carriage returns from a log line.
+pub fn clean_line(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if ch != '\r' {
+            out.push(ch);
+        }
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_line_strips_ansi_colors() {
+        let raw = "\u{1b}[32m[12:00:00 INFO]: Done (2.345s)!\u{1b}[m\r";
+        assert_eq!(clean_line(raw), "[12:00:00 INFO]: Done (2.345s)!");
+        assert_eq!(clean_line("plain line"), "plain line");
+    }
+}

@@ -1,0 +1,51 @@
+[package]
+name = "aetherpanel"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["AetherPanel Contributors"]
+repository = "https://github.com/ExMarius/AetherPanel"
+description = "Native desktop panel for Minecraft servers, written in pure Rust."
+default-run = "aetherpanel"
+
+[dependencies]
+# Native GUI (OpenGL renderer, no WebView, no browser)
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "x11", "wayland", "default_fonts", "clipboard"] }
+egui = { version = "0.38.1", default-features = false }
+
+# Async runtime for process I/O, resource sampling and downloads
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time", "fs"] }
+
+# Process resource monitoring (CPU / RAM per Java process)
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
+
+# Local configuration (server.toml / config.toml)
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+toml = "1.2.3"
+
+# PaperMC download (rustls + ring: pure Rust TLS, no OpenSSL, no cmake)
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+# UI <-> async runtime communication
+crossbeam-channel = "0.5.17"
+
+# App data directory
+directories = "6.0.0"
+
+# Errors and logging
+anyhow = "1.0.105"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "fmt"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# Keep debug builds responsive even though dependencies are optimized for size in release.
+[profile.dev.package."*"]
+opt-level = 1

@@ -1,0 +1,221 @@
+//! Shared data types that cross the UI <-> async runtime boundary.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// Stable identifier of a server: the full path of its folder.
+pub type ServerId = String;
+
+pub fn id_from_path(path: &Path) -> ServerId {
+    path.to_string_lossy().into_owned()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ServerType {
+    /// Downloads the latest PaperMC build as `server.jar`.
+    Paper,
+    /// Only creates the base structure (`eula.txt`, `server.properties`).
+    #[default]
+    Basic,
+}
+
+impl ServerType {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Paper => "Paper",
+            Self::Basic => "Basic",
+        }
+    }
+}
+
+fn default_ram_mb() -> u64 {
+    2048
+}
+
+fn default_java_path() -> String {
+    "java".to_string()
+}
+
+fn default_jar_file() -> String {
+    "server.jar".to_string()
+}
+
+fn default_port() -> u16 {
+    25565
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Persisted per server in `<server folder>/server.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerConfig {
+    pub name: String,
+    #[serde(default = "default_ram_mb")]
+    pub ram_mb: u64,
+    #[serde(default = "default_java_path")]
+    pub java_path: String,
+    #[serde(default = "default_jar_file")]
+    pub jar_file: String,
+    #[serde(default = "default_port")]
+    pub port: u16,
+    #[serde(default = "default_true")]
+    pub aikar_flags: bool,
+    #[serde(default)]
+    pub extra_args: Vec<String>,
+    #[serde(default)]
+    pub server_type: ServerType,
+    #[serde(default)]
+    pub mc_version: Option<String>,
+    #[serde(default)]
+    pub paper_build: Option<u32>,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            name: "Minecraft Server".to_string(),
+            ram_mb: default_ram_mb(),
+            java_path: default_java_path(),
+            jar_file: default_jar_file(),
+            port: default_port(),
+            aikar_flags: true,
+            extra_args: Vec::new(),
+            server_type: ServerType::Basic,
+            mc_version: None,
+            paper_build: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerStatus {
+    Offline,
+    Starting,
+    Online,
+    Stopping,
+}
+
+impl ServerStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Offline => "Offline",
+            Self::Starting => "Starting",
+            Self::Online => "Online",
+            Self::Stopping => "Stopping",
+        }
+    }
+
+    /// True while a Java process exists for this server.
+    pub fn is_running(self) -> bool {
+        !matches!(self, Self::Offline)
+    }
+
+    /// True when console commands can be delivered to stdin.
+    pub fn accepts_commands(self) -> bool {
+        matches!(self, Self::Starting | Self::Online)
+    }
+}
+
+/// Parameters for creating a new server, sent from the UI to the runtime.
+#[derive(Debug, Clone)]
+pub struct CreateRequest {
+    pub name: String,
+    pub ram_mb: u64,
+    pub port: u16,
+    /// Parent folder. The server gets its own subfolder `<base_dir>/<slug>`.
+    pub base_dir: PathBuf,
+    pub server_type: ServerType,
+    pub aikar_flags: bool,
+    pub java_path: String,
+}
+
+/// Commands sent from the UI thread to the server manager actor.
+#[derive(Debug, Clone)]
+pub enum UiCommand {
+    Start {
+        id: ServerId,
+        dir: PathBuf,
+        config: ServerConfig,
+    },
+    Restart {
+        id: ServerId,
+        dir: PathBuf,
+        config: ServerConfig,
+    },
+    Stop {
+        id: ServerId,
+    },
+    Kill {
+        id: ServerId,
+    },
+    SendCommand {
+        id: ServerId,
+        line: String,
+    },
+    CreateServer {
+        request_id: u64,
+        request: CreateRequest,
+    },
+    ShutdownAll,
+}
+
+/// Events sent from the async runtime back to the UI thread.
+#[derive(Debug, Clone)]
+pub enum DaemonEvent {
+    Log {
+        id: ServerId,
+        line: String,
+    },
+    Status {
+        id: ServerId,
+        status: ServerStatus,
+    },
+    Resources {
+        id: ServerId,
+        cpu_percent: f32,
+        ram_bytes: u64,
+    },
+    CreateProgress {
+        request_id: u64,
+        message: String,
+    },
+    ServerCreated {
+        request_id: u64,
+        dir: PathBuf,
+        config: ServerConfig,
+        warning: Option<String>,
+    },
+    CreateFailed {
+        request_id: u64,
+        error: String,
+    },
+    Error {
+        id: ServerId,
+        message: String,
+    },
+}
+
+/// Sends an event to the UI thread and wakes egui so it repaints.
+///
+/// The channel is bounded: if the UI is very slow and the buffer is full,
+/// log events are dropped instead of growing RAM without limit.
+#[derive(Clone)]
+pub struct EventSink {
+    tx: crossbeam_channel::Sender<DaemonEvent>,
+    ctx: egui::Context,
+}
+
+impl EventSink {
+    pub fn new(ctx: egui::Context, tx: crossbeam_channel::Sender<DaemonEvent>) -> Self {
+        Self { tx, ctx }
+    }
+
+    pub fn emit(&self, event: DaemonEvent) {
+        let _ = self.tx.try_send(event);
+        self.ctx.request_repaint();
+    }
+}
