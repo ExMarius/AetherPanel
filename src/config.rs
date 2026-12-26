@@ -166,11 +166,11 @@ pub fn write_base_files(dir: &Path, config: &ServerConfig) -> Result<()> {
     Ok(())
 }
 
-/// Default JVM flags for Java 21: Generational ZGC with low memory overhead
-/// and no GC pauses from explicit System.gc() calls.
+/// Default JVM flags for Java 25: ZGC (generational is the only mode since
+/// Java 24, so `-XX:+ZGenerational` is obsolete and must not be passed) with
+/// pre-touched memory and no GC pauses from explicit System.gc() calls.
 pub const ZGC_FLAGS: &[&str] = &[
     "-XX:+UseZGC",
-    "-XX:+ZGenerational",
     "-XX:+AlwaysPreTouch",
     "-XX:+DisableExplicitGC",
 ];
@@ -253,9 +253,9 @@ mod tests {
     }
 
     #[test]
-    fn default_runtime_flags_use_generational_zgc() {
+    fn default_runtime_flags_use_zgc() {
         assert!(ZGC_FLAGS.contains(&"-XX:+UseZGC"));
-        assert!(ZGC_FLAGS.contains(&"-XX:+ZGenerational"));
+        assert!(!ZGC_FLAGS.contains(&"-XX:+ZGenerational"));
         assert!(ZGC_FLAGS.contains(&"-XX:+AlwaysPreTouch"));
         assert!(ZGC_FLAGS.contains(&"-XX:+DisableExplicitGC"));
         assert!(!ServerConfig::default().aikar_flags);

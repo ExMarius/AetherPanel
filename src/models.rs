@@ -174,7 +174,7 @@ pub enum UiCommand {
         request_id: u64,
         request: CreateRequest,
     },
-    /// Download a portable Java 21 JRE, save its path and start the server.
+    /// Download a portable Java 25 JRE, save its path and start the server.
     InstallJavaAndStart {
         id: ServerId,
         dir: PathBuf,
@@ -245,8 +245,12 @@ pub enum DaemonEvent {
         id: ServerId,
         message: String,
     },
-    /// No usable Java 21 was found: the UI shows the install prompt.
+    /// No usable Java was found: the UI shows the install prompt.
     JavaMissing {
+        id: ServerId,
+    },
+    /// The console reported that this server needs Java 25 or above.
+    JavaTooOld {
         id: ServerId,
     },
     JavaProgress {

@@ -49,6 +49,7 @@ struct Running {
     stopping: bool,
     stopping_since: Option<Instant>,
     kill_sent: bool,
+    java_outdated: bool,
 }
 
 enum InternalEvent {
@@ -56,7 +57,7 @@ enum InternalEvent {
         id: ServerId,
         line: String,
     },
-    /// The portable Java 21 runtime is ready: save it and start the server.
+    /// The portable Java 25 runtime is ready: save it and start the server.
     JavaReady {
         id: ServerId,
         dir: PathBuf,
@@ -351,7 +352,7 @@ impl Manager {
         }
 
         let Some(java_exe) = java::resolve_java(&config.java_path, &self.data_dir) else {
-            // No Java 21 anywhere: let the UI offer the portable one-click install.
+            // No Java anywhere: let the UI offer the portable one-click install.
             self.events.emit(DaemonEvent::Status {
                 id: id.clone(),
                 status: ServerStatus::Offline,
@@ -411,6 +412,7 @@ impl Manager {
                         stopping: false,
                         stopping_since: None,
                         kill_sent: false,
+                        java_outdated: false,
                     },
                 );
 
@@ -482,7 +484,23 @@ impl Manager {
             });
         }
 
-        self.events.emit(DaemonEvent::Log { id, line });
+        // Paper prints this when the configured Java is too old for the
+        // Minecraft version (e.g. a saved java-21 runtime or the system java).
+        let needs_newer_java = line
+            .to_ascii_lowercase()
+            .contains("requires running the server with java")
+            && match self.running.get_mut(&id) {
+                Some(running) if !running.java_outdated => {
+                    running.java_outdated = true;
+                    true
+                }
+                _ => false,
+            };
+
+        self.events.emit(DaemonEvent::Log { id: id.clone(), line });
+        if needs_newer_java {
+            self.events.emit(DaemonEvent::JavaTooOld { id });
+        }
     }
 
     /// Ask the server to stop by writing `stop` into its stdin.

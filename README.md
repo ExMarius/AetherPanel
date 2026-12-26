@@ -12,14 +12,14 @@ Prebuilt binaries are published in [Releases](https://github.com/ExMarius/Aether
 - `aetherpanel-windows-x86_64.exe` — Windows 64-bit. Double-click to run.
 - `aetherpanel-linux-x86_64` — Linux 64-bit. Run `chmod +x aetherpanel-linux-x86_64` and start it. Needs an X11 or Wayland desktop with OpenGL.
 
-You do not need to install Java: when no Java 21 is found, the app offers a one-click portable JRE 21 download (Adoptium) inside `<data dir>/runtimes/java-21`. The app also checks GitHub Releases at startup and shows an update button in the sidebar when a newer version exists.
+You do not need to install Java: when no Java 25 is found, the app offers a one-click portable JRE 25 download (Adoptium) inside `<data dir>/runtimes/java-25`. The app also checks GitHub Releases at startup and shows an update button in the sidebar when a newer version exists.
 
 ## Features (MVP, current step)
 
 - Dashboard sidebar with all servers: Online / Starting / Offline / Stopping status, live RAM and CPU per server.
 - No console window on Windows release builds (`windows_subsystem = "windows"`); Java child processes are started with `CREATE_NO_WINDOW`.
-- Auto Java 21 Manager: uses a custom path, then `runtimes/java-21` from the app data folder, then `java` from PATH. If none is found, a popup offers "Instalează Java 21 & Pornește Serverul": the official Adoptium JRE 21 (x64) is downloaded with a progress bar, unpacked asynchronously (`.zip` on Windows, `.tar.gz` on Linux), saved to `server.toml` and the server starts right away.
-- Default JVM flags for Java 21: `-XX:+UseZGC -XX:+ZGenerational -XX:+AlwaysPreTouch -XX:+DisableExplicitGC` with `-Xms`/`-Xmx`. Aikar's G1GC flags stay available as an option per server.
+- Auto Java 25 Manager: uses a custom path, then `runtimes/java-25` from the app data folder, then `java` from PATH. If none is found, a popup offers "Instalează Java 25 & Pornește Serverul": the official Adoptium JRE 25 (x64) is downloaded with a progress bar, unpacked asynchronously (`.zip` on Windows, `.tar.gz` on Linux), saved to `server.toml` and the server starts right away. If the console reports `requires running the server with Java 25 or above` (for example a server saved with `java-21` or `java`), the same popup appears automatically and the new path is saved in `server.toml`.
+- Default JVM flags for Java 25: `-XX:+UseZGC -XX:+AlwaysPreTouch -XX:+DisableExplicitGC` with `-Xms`/`-Xmx`. Generational ZGC is the default (and only) ZGC mode on Java 24+, so `-XX:+ZGenerational` is no longer passed (Java 25 warns about it and Java 26+ refuses to start with it). Aikar's G1GC flags stay available as an option per server.
 - Console and Files tabs per server. Files tab lists folders and files with size and delete (with confirmation), ".. Back" navigation and a built-in text editor (Save / Close) for `server.properties`, `bukkit.yml`, `spigot.yml`, `paper-global.yml`, `.json`, `.toml`, `.txt`, `.log`, `.yml` files.
 - Auto-updater: checks `releases/latest` on GitHub at startup; when the tag is a newer version than the app, the sidebar shows "Update disponibil (vX.Y.Z)". One click stops running servers, downloads the right executable, replaces the binary with `self-replace` and restarts the app.
 - New Server ("egg"-style): name, RAM, port, folder, Aikar's flags, Java path. Type **Paper (latest)** downloads the latest PaperMC build (Fill v3 API) as `server.jar` and accepts `eula.txt`; type **Basic** creates only the base files.
@@ -39,7 +39,7 @@ src/
   models.rs            shared types: ServerConfig, ServerStatus, UiCommand, DaemonEvent, EventSink
   config.rs            paths, server.toml / config.toml load & save, slugs, base files, ZGC + Aikar flags
   paper.rs             PaperMC Fill v3 API: latest build lookup + streaming jar download
-  java.rs              Java 21 discovery + Adoptium portable JRE download & extraction
+  java.rs              Java 25 discovery + Adoptium portable JRE download & extraction
   files.rs             safe server folder paths, list/read/write/delete
   update.rs            GitHub release check + self-replace update
   server_manager.rs    async actor: child processes, stdin, stdout/stderr, stop/kill/restart, sysinfo, server creation, Java install, file ops, update
@@ -79,7 +79,7 @@ paper_build = 91
 
 ## Run
 
-Requirements: Rust stable. Java is optional: the app can download a portable Java 21 JRE on first start.
+Requirements: Rust stable. Java is optional: the app can download a portable Java 25 JRE on first start.
 
 ```bash
 cargo run --release

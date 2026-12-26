@@ -1,7 +1,7 @@
-//! Java 21 discovery and one-click portable JRE 21 installation.
+//! Java 25 discovery and one-click portable JRE 25 installation.
 //!
 //! The JRE is the official Eclipse Temurin build from the Adoptium API and is
-//! unpacked into `<data dir>/runtimes/java-21`.
+//! unpacked into `<data dir>/runtimes/java-25`.
 
 use std::{
     fs,
@@ -13,12 +13,18 @@ use tokio::io::AsyncWriteExt;
 
 use crate::paper;
 
-/// Download URL for the portable JRE 21 (x64) of the current operating system.
+/// Java major version required by current Minecraft versions.
+pub const JAVA_MAJOR: u32 = 25;
+
+/// Folder name of the portable runtime inside `<data dir>/runtimes`.
+pub const RUNTIME_DIR: &str = "java-25";
+
+/// Download URL for the portable JRE 25 (x64) of the current operating system.
 fn adoptium_url() -> &'static str {
     if cfg!(windows) {
-        "https://api.adoptium.net/v3/binary/latest/21/ga/windows/x64/jre/hotspot/normal/eclipse"
+        "https://api.adoptium.net/v3/binary/latest/25/ga/windows/x64/jre/hotspot/normal/eclipse"
     } else {
-        "https://api.adoptium.net/v3/binary/latest/21/ga/linux/x64/jre/hotspot/normal/eclipse"
+        "https://api.adoptium.net/v3/binary/latest/25/ga/linux/x64/jre/hotspot/normal/eclipse"
     }
 }
 
@@ -26,11 +32,11 @@ pub fn java_exe_name() -> &'static str {
     if cfg!(windows) { "java.exe" } else { "java" }
 }
 
-/// Where the portable Java 21 runtime lives inside the app data folder.
+/// Where the portable Java 25 runtime lives inside the app data folder.
 pub fn runtime_java_path(data_dir: &Path) -> PathBuf {
     data_dir
         .join("runtimes")
-        .join("java-21")
+        .join(RUNTIME_DIR)
         .join("bin")
         .join(java_exe_name())
 }
@@ -70,7 +76,7 @@ fn megabytes(bytes: u64) -> f64 {
     bytes as f64 / 1_048_576.0
 }
 
-/// Download and unpack the portable JRE 21. Returns the path of `bin/java`.
+/// Download and unpack the portable JRE 25. Returns the path of `bin/java`.
 ///
 /// `on_progress` receives `(fraction, text)`. The heavy unpacking runs in
 /// `spawn_blocking`, so the tokio worker threads and the UI stay free.
@@ -85,9 +91,12 @@ pub async fn install_portable_jre(
         .with_context(|| format!("cannot create {}", runtimes.display()))?;
 
     let extension = if cfg!(windows) { "zip" } else { "tar.gz" };
-    let archive = runtimes.join(format!(".java-21-download.{extension}"));
+    let archive = runtimes.join(format!(".{RUNTIME_DIR}-download.{extension}"));
 
-    on_progress(Some(0.0), "Downloading Java 21...".to_string());
+    on_progress(
+        Some(0.0),
+        format!("Downloading Java {JAVA_MAJOR}..."),
+    );
     let mut response = client
         .get(adoptium_url())
         .send()
@@ -109,7 +118,7 @@ pub async fn install_portable_jre(
         while let Some(chunk) = response
             .chunk()
             .await
-            .context("connection lost during the Java 21 download")?
+            .with_context(|| format!("connection lost during the Java {JAVA_MAJOR} download"))?
         {
             file.write_all(&chunk)
                 .await
@@ -130,7 +139,7 @@ pub async fn install_portable_jre(
                 on_progress(
                     fraction,
                     format!(
-                        "Downloading Java 21 - {}% ({:.1} / {:.1} MB)",
+                        "Downloading Java {JAVA_MAJOR} - {}% ({:.1} / {:.1} MB)",
                         percent,
                         megabytes(downloaded),
                         megabytes(total)
@@ -150,10 +159,10 @@ pub async fn install_portable_jre(
     }
     if downloaded == 0 {
         let _ = tokio::fs::remove_file(&archive).await;
-        bail!("the Java 21 download was empty");
+        bail!("the Java {JAVA_MAJOR} download was empty");
     }
 
-    on_progress(None, "Extracting Java 21...".to_string());
+    on_progress(None, format!("Extracting Java {JAVA_MAJOR}..."));
 
     let archive_for_task = archive.clone();
     let runtimes_for_task = runtimes.clone();
@@ -166,14 +175,14 @@ pub async fn install_portable_jre(
     let _ = tokio::fs::remove_file(&archive).await;
 
     let java = extracted??;
-    on_progress(Some(1.0), "Java 21 installed.".to_string());
+    on_progress(Some(1.0), format!("Java {JAVA_MAJOR} installed."));
     Ok(java)
 }
 
 /// Unpack the zip (Windows) or tar.gz (Linux) archive and move the runtime to
-/// `<runtimes>/java-21`. Returns the `bin/java` path inside it.
+/// `<runtimes>/java-25`. Returns the `bin/java` path inside it.
 fn extract_jre(archive: &Path, runtimes: &Path) -> Result<PathBuf> {
-    let tmp = runtimes.join(".java-21-extract");
+    let tmp = runtimes.join(format!(".{RUNTIME_DIR}-extract"));
     if tmp.exists() {
         fs::remove_dir_all(&tmp).with_context(|| format!("cannot clean {}", tmp.display()))?;
     }
@@ -194,7 +203,7 @@ fn extract_jre(archive: &Path, runtimes: &Path) -> Result<PathBuf> {
             .context("cannot extract the Java tar.gz archive")?;
     }
 
-    // Archives usually contain one top-level folder (jdk-21...-jre). Find the
+    // Archives usually contain one top-level folder (jdk-25...-jre). Find the
     // folder that holds bin/java, or accept an archive that unpacks flat.
     let root = if tmp.join("bin").join(java_exe_name()).is_file() {
         tmp.clone()
@@ -217,7 +226,7 @@ fn extract_jre(archive: &Path, runtimes: &Path) -> Result<PathBuf> {
         }
     };
 
-    let target = runtimes.join("java-21");
+    let target = runtimes.join(RUNTIME_DIR);
     if target.exists() {
         fs::remove_dir_all(&target).with_context(|| format!("cannot replace {}", target.display()))?;
     }
@@ -257,15 +266,15 @@ mod tests {
         header.set_mode(0o755);
         header.set_cksum();
         builder
-            .append_data(&mut header, "jdk-21.0.1-jre/bin/java", &data[..])
+            .append_data(&mut header, "jdk-25.0.1-jre/bin/java", &data[..])
             .unwrap();
         builder.into_inner().unwrap().finish().unwrap();
 
         let runtimes = base.join("runtimes");
         let java = extract_jre(&archive, &runtimes).unwrap();
         assert!(java.is_file());
-        assert!(java.starts_with(runtimes.join("java-21")));
-        assert!(!runtimes.join(".java-21-extract").exists());
+        assert!(java.starts_with(runtimes.join(RUNTIME_DIR)));
+        assert!(!runtimes.join(format!(".{RUNTIME_DIR}-extract")).exists());
 
         let _ = fs::remove_dir_all(&base);
     }
@@ -274,7 +283,7 @@ mod tests {
     fn runtime_path_is_inside_data_dir() {
         let data = Path::new("/tmp/aether-test-data");
         let path = runtime_java_path(data);
-        assert!(path.starts_with(data.join("runtimes").join("java-21")));
+        assert!(path.starts_with(data.join("runtimes").join(RUNTIME_DIR)));
         assert!(path.ends_with(java_exe_name()));
     }
 

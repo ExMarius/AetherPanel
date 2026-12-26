@@ -110,9 +110,9 @@ pub struct AetherApp {
     pub file_browser: FileBrowserState,
     /// Open text editor window.
     pub editor: Option<FileEditorState>,
-    /// Server shown in the "Java 21 required" popup.
+    /// Server shown in the "Java 25 required" popup.
     pub java_prompt: Option<ServerId>,
-    /// Java 21 download/extract progress: (fraction, text).
+    /// Java 25 download/extract progress: (fraction, text).
     pub java_progress: Option<(Option<f32>, String)>,
     /// Newer release found by the auto-updater.
     pub update_available: Option<UpdateInfo>,
@@ -322,7 +322,7 @@ impl AetherApp {
             DaemonEvent::CreateFailed { request_id, error } => {
                 self.on_create_failed(request_id, error)
             }
-            DaemonEvent::JavaMissing { id } => {
+            DaemonEvent::JavaMissing { id } | DaemonEvent::JavaTooOld { id } => {
                 if self.java_progress.is_none() && self.servers.iter().any(|s| s.id == id) {
                     self.java_prompt = Some(id);
                 }
@@ -347,7 +347,7 @@ impl AetherApp {
                 self.java_progress = None;
                 self.push_log(
                     &id,
-                    format!("[Aether] ERROR Java 21 install failed: {message}"),
+                    format!("[Aether] ERROR Java 25 install failed: {message}"),
                 );
             }
             DaemonEvent::FilesListed { id, rel, entries } => {

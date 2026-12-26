@@ -1,4 +1,4 @@
-//! Popups: Java 21 one-click install, update confirmation and progress.
+//! Popups: Java 25 one-click install, update confirmation and progress.
 
 use eframe::egui::{self, Color32, RichText};
 
@@ -29,7 +29,7 @@ fn show_java_missing(ctx: &egui::Context, app: &mut AetherApp) {
     let mut install = false;
     let mut cancel = false;
 
-    egui::Window::new("Java 21 required")
+    egui::Window::new("Java 25 required")
         .collapsible(false)
         .resizable(false)
         .default_width(470.0)
@@ -44,7 +44,7 @@ fn show_java_missing(ctx: &egui::Context, app: &mut AetherApp) {
             ui.add_space(4.0);
             ui.label(
                 RichText::new(
-                    "Java 21 nu este instalat. AetherPanel îl poate descărca automat (versiune portabilă ultra-ușoară, ~45 MB).",
+                    "Java 25 nu este instalat. AetherPanel îl poate descărca automat (versiune portabilă ultra-ușoară, ~45 MB).",
                 )
                 .color(theme::TEXT),
             );
@@ -61,7 +61,7 @@ fn show_java_missing(ctx: &egui::Context, app: &mut AetherApp) {
                 if ui
                     .add(
                         egui::Button::new(
-                            RichText::new("Instalează Java 21 & Pornește Serverul")
+                            RichText::new("Instalează Java 25 & Pornește Serverul")
                                 .color(Color32::WHITE),
                         )
                         .fill(theme::ACCENT)
@@ -84,7 +84,7 @@ fn show_java_missing(ctx: &egui::Context, app: &mut AetherApp) {
 
     if install {
         app.java_prompt = None;
-        app.java_progress = Some((Some(0.0), "Starting Java 21 download...".to_string()));
+        app.java_progress = Some((Some(0.0), "Starting Java 25 download...".to_string()));
         let _ = app.cmd_tx.send(UiCommand::InstallJavaAndStart { id, dir, config });
     }
     if cancel {
@@ -122,7 +122,7 @@ fn progress_window(
 
 fn show_java_progress(ctx: &egui::Context, app: &AetherApp) {
     if let Some((fraction, text)) = app.java_progress.clone() {
-        progress_window(ctx, "Installing Java 21", fraction, &text);
+        progress_window(ctx, "Installing Java 25", fraction, &text);
     }
 }
 
