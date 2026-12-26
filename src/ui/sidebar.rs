@@ -22,6 +22,30 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
             .small()
             .color(theme::TEXT_FAINT),
     );
+
+    // ---- auto-updater banner ----
+    if let Some(info) = app.update_available.clone() {
+        ui.add_space(8.0);
+        if ui
+            .add(
+                egui::Button::new(
+                    RichText::new(format!("Update disponibil (v{})", info.version))
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(theme::AMBER)
+                .min_size(egui::vec2(ui.available_width(), 30.0)),
+            )
+            .on_hover_text("Download the new version and restart AetherPanel")
+            .clicked()
+        {
+            app.update_confirm = true;
+        }
+        if let Some(error) = app.update_error.clone() {
+            ui.label(RichText::new(error).small().color(theme::LOG_ERROR));
+        }
+    }
+
     ui.add_space(10.0);
 
     let can_create = app.creating.is_none();

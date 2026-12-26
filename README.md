@@ -7,16 +7,21 @@ Low resource target: one small standalone executable, dark UI, minimal RAM.
 
 ## Download
 
-Prebuilt binaries are published in [Releases](https://github.com/ExMarius/AetherPanel/releases) on every push to `main` (tag `latest`) and on version tags (`v*`):
+Prebuilt binaries are published in [Releases](https://github.com/ExMarius/AetherPanel/releases/latest). Every push to `main` builds both platforms and publishes the release `v<version>` from `Cargo.toml`; pushing a tag `v*` also publishes a release with that tag.
 
 - `aetherpanel-windows-x86_64.exe` — Windows 64-bit. Double-click to run.
 - `aetherpanel-linux-x86_64` — Linux 64-bit. Run `chmod +x aetherpanel-linux-x86_64` and start it. Needs an X11 or Wayland desktop with OpenGL.
 
-You still need Java 21+ installed and available as `java` (or set the Java path in the New Server dialog).
+You do not need to install Java: when no Java 21 is found, the app offers a one-click portable JRE 21 download (Adoptium) inside `<data dir>/runtimes/java-21`. The app also checks GitHub Releases at startup and shows an update button in the sidebar when a newer version exists.
 
 ## Features (MVP, current step)
 
 - Dashboard sidebar with all servers: Online / Starting / Offline / Stopping status, live RAM and CPU per server.
+- No console window on Windows release builds (`windows_subsystem = "windows"`); Java child processes are started with `CREATE_NO_WINDOW`.
+- Auto Java 21 Manager: uses a custom path, then `runtimes/java-21` from the app data folder, then `java` from PATH. If none is found, a popup offers "Instalează Java 21 & Pornește Serverul": the official Adoptium JRE 21 (x64) is downloaded with a progress bar, unpacked asynchronously (`.zip` on Windows, `.tar.gz` on Linux), saved to `server.toml` and the server starts right away.
+- Default JVM flags for Java 21: `-XX:+UseZGC -XX:+ZGenerational -XX:+AlwaysPreTouch -XX:+DisableExplicitGC` with `-Xms`/`-Xmx`. Aikar's G1GC flags stay available as an option per server.
+- Console and Files tabs per server. Files tab lists folders and files with size and delete (with confirmation), ".. Back" navigation and a built-in text editor (Save / Close) for `server.properties`, `bukkit.yml`, `spigot.yml`, `paper-global.yml`, `.json`, `.toml`, `.txt`, `.log`, `.yml` files.
+- Auto-updater: checks `releases/latest` on GitHub at startup; when the tag is a newer version than the app, the sidebar shows "Update disponibil (vX.Y.Z)". One click stops running servers, downloads the right executable, replaces the binary with `self-replace` and restarts the app.
 - New Server ("egg"-style): name, RAM, port, folder, Aikar's flags, Java path. Type **Paper (latest)** downloads the latest PaperMC build (Fill v3 API) as `server.jar` and accepts `eula.txt`; type **Basic** creates only the base files.
 - Start / Restart / Stop / Kill buttons. Stop writes the `stop` command into the Java process stdin for a safe save-and-exit. Restart stops and starts again automatically.
 - Live console: stdout and stderr, ANSI colors removed, INFO/WARN/ERROR colors, auto-scroll, circular buffer limited to 5000 lines, command input with history (Up / Down).
@@ -32,16 +37,21 @@ Cargo.toml
 src/
   main.rs              tokio runtime + eframe window startup
   models.rs            shared types: ServerConfig, ServerStatus, UiCommand, DaemonEvent, EventSink
-  config.rs            paths, server.toml / config.toml load & save, slugs, base files, Aikar's flags
+  config.rs            paths, server.toml / config.toml load & save, slugs, base files, ZGC + Aikar flags
   paper.rs             PaperMC Fill v3 API: latest build lookup + streaming jar download
-  server_manager.rs    async actor: child processes, stdin, stdout/stderr, stop/kill/restart, sysinfo, server creation
+  java.rs              Java 21 discovery + Adoptium portable JRE download & extraction
+  files.rs             safe server folder paths, list/read/write/delete
+  update.rs            GitHub release check + self-replace update
+  server_manager.rs    async actor: child processes, stdin, stdout/stderr, stop/kill/restart, sysinfo, server creation, Java install, file ops, update
   app.rs               AetherApp state, event handling, eframe::App implementation
   ui/
     mod.rs
     theme.rs           dark theme, colors, card frame
-    sidebar.rs         server list + New Server button
-    server_view.rs     header, Start/Restart/Stop/Kill, RAM/CPU cards, console layout
+    sidebar.rs         server list, New Server button, update banner
+    server_view.rs     header, Start/Restart/Stop/Kill, RAM/CPU cards, Console/Files tabs
     console.rs         circular log buffer, log colors, command input
+    files.rs           Files tab, delete confirmation, text editor window
+    dialogs.rs         Java 21 install popup, update confirmation and progress
     create_server.rs   New Server dialog + progress window
     folder_picker.rs   small in-app folder browser
 ```
@@ -60,7 +70,7 @@ ram_mb = 2048
 java_path = "java"
 jar_file = "server.jar"
 port = 25565
-aikar_flags = true
+aikar_flags = false
 extra_args = []
 server_type = "paper"
 mc_version = "26.4.1"
@@ -69,7 +79,7 @@ paper_build = 91
 
 ## Run
 
-Requirements: Rust stable, a Java 21+ (or newer for new Minecraft versions) executable available as `java` or set in the dialog.
+Requirements: Rust stable. Java is optional: the app can download a portable Java 21 JRE on first start.
 
 ```bash
 cargo run --release

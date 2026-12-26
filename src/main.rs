@@ -1,11 +1,15 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! AetherPanel: native desktop panel for Minecraft servers, in pure Rust.
 
 mod app;
 mod config;
+mod files;
+mod java;
 mod models;
 mod paper;
 mod server_manager;
 mod ui;
+mod update;
 
 use std::time::Duration;
 

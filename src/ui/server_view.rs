@@ -4,9 +4,9 @@
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 
 use crate::{
-    app::AetherApp,
+    app::{AetherApp, ServerTab},
     models::{ServerStatus, UiCommand},
-    ui::{console, theme},
+    ui::{console, files, theme},
 };
 
 pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
@@ -133,12 +133,41 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
         );
     });
 
-    ui.add_space(10.0);
+    ui.add_space(8.0);
 
-    // ---- console + command input ----
-    let input_row_height = 46.0;
-    let console_height = (ui.available_height() - input_row_height).max(120.0);
-    console::show(ui, server, &cmd_tx, console_height);
+    // ---- tabs: Console / Files ----
+    ui.horizontal(|ui| {
+        ui.selectable_value(
+            &mut server.tab,
+            ServerTab::Console,
+            RichText::new("Console").strong(),
+        );
+        ui.selectable_value(
+            &mut server.tab,
+            ServerTab::Files,
+            RichText::new("Files").strong(),
+        );
+    });
+    ui.add_space(4.0);
+
+    match server.tab {
+        ServerTab::Console => {
+            let input_row_height = 46.0;
+            let console_height = (ui.available_height() - input_row_height).max(120.0);
+            console::show(ui, server, &cmd_tx, console_height);
+        }
+        ServerTab::Files => {
+            let files_height = (ui.available_height() - 44.0).max(120.0);
+            files::show(
+                ui,
+                server,
+                &mut app.file_browser,
+                &mut app.editor,
+                &cmd_tx,
+                files_height,
+            );
+        }
+    }
 }
 
 fn show_empty(ui: &mut egui::Ui, app: &mut AetherApp) {

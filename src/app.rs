@@ -21,6 +21,38 @@ use crate::{
 
 const EVENT_CHANNEL_CAPACITY: usize = 16_384;
 
+/// Tab selected in the main area of a server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerTab {
+    Console,
+    Files,
+}
+
+/// State of the Files tab for the selected server.
+#[derive(Debug, Default)]
+pub struct FileBrowserState {
+    pub server_id: Option<ServerId>,
+    pub rel: String,
+    pub entries: Vec<FileEntry>,
+    pub loading: bool,
+    pub error: Option<String>,
+    /// Entry waiting for the delete confirmation popup.
+    pub pending_delete: Option<FileEntry>,
+}
+
+/// State of the built-in text editor window.
+#[derive(Debug, Clone)]
+pub struct FileEditorState {
+    pub server_id: ServerId,
+    pub rel: String,
+    pub content: String,
+    pub original: String,
+    pub loading: bool,
+    pub saving: bool,
+    pub error: Option<String>,
+    pub status: Option<String>,
+}
+
 /// UI side state of one server.
 pub struct ServerUi {
     pub id: ServerId,
@@ -33,6 +65,7 @@ pub struct ServerUi {
     pub input: String,
     pub history: Vec<String>,
     pub history_index: Option<usize>,
+    pub tab: ServerTab,
 }
 
 impl ServerUi {
@@ -48,6 +81,7 @@ impl ServerUi {
             input: String::new(),
             history: Vec::new(),
             history_index: None,
+            tab: ServerTab::Console,
         }
     }
 }
@@ -72,6 +106,24 @@ pub struct AetherApp {
     pending_create: Option<CreateRequest>,
     next_request_id: u64,
     shutdown_sent: bool,
+    /// Files tab state.
+    pub file_browser: FileBrowserState,
+    /// Open text editor window.
+    pub editor: Option<FileEditorState>,
+    /// Server shown in the "Java 21 required" popup.
+    pub java_prompt: Option<ServerId>,
+    /// Java 21 download/extract progress: (fraction, text).
+    pub java_progress: Option<(Option<f32>, String)>,
+    /// Newer release found by the auto-updater.
+    pub update_available: Option<UpdateInfo>,
+    /// True while the update confirmation popup is open.
+    pub update_confirm: bool,
+    /// Update download progress: (fraction, text).
+    pub update_progress: Option<(Option<f32>, String)>,
+    /// Last update error, shown in the sidebar.
+    pub update_error: Option<String>,
+    /// New binary installed: the app restarts on the next logic pass.
+    update_ready: Option<String>,
 }
 
 impl AetherApp {
@@ -87,7 +139,10 @@ impl AetherApp {
         let (event_tx, events_rx): (Sender<DaemonEvent>, Receiver<DaemonEvent>) =
             crossbeam_channel::bounded(EVENT_CHANNEL_CAPACITY);
         let sink = EventSink::new(cc.egui_ctx.clone(), event_tx);
-        let cmd_tx = server_manager::spawn(sink);
+        let cmd_tx = server_manager::spawn(sink, paths.data_dir.clone());
+
+        // One asynchronous update check at startup; never blocks the UI.
+        let _ = cmd_tx.send(UiCommand::CheckUpdate);
 
         let mut servers = Vec::new();
         for dir in &app_config.servers {
@@ -111,6 +166,15 @@ impl AetherApp {
             pending_create: None,
             next_request_id: 1,
             shutdown_sent: false,
+            file_browser: FileBrowserState::default(),
+            editor: None,
+            java_prompt: None,
+            java_progress: None,
+            update_available: None,
+            update_confirm: false,
+            update_progress: None,
+            update_error: None,
+            update_ready: None,
         }
     }
 
@@ -258,6 +322,108 @@ impl AetherApp {
             DaemonEvent::CreateFailed { request_id, error } => {
                 self.on_create_failed(request_id, error)
             }
+            DaemonEvent::JavaMissing { id } => {
+                if self.java_progress.is_none() && self.servers.iter().any(|s| s.id == id) {
+                    self.java_prompt = Some(id);
+                }
+            }
+            DaemonEvent::JavaProgress {
+                id,
+                fraction,
+                text,
+            } => {
+                if self.java_progress.is_some() && self.servers.iter().any(|s| s.id == id) {
+                    self.java_progress = Some((fraction, text));
+                }
+            }
+            DaemonEvent::JavaInstalled { id, config } => {
+                self.java_prompt = None;
+                self.java_progress = None;
+                if let Some(server) = self.server_mut(&id) {
+                    server.config = config;
+                }
+            }
+            DaemonEvent::JavaInstallFailed { id, message } => {
+                self.java_progress = None;
+                self.push_log(
+                    &id,
+                    format!("[Aether] ERROR Java 21 install failed: {message}"),
+                );
+            }
+            DaemonEvent::FilesListed { id, rel, entries } => {
+                if self.file_browser.server_id.as_deref() == Some(id.as_str()) {
+                    self.file_browser.rel = rel;
+                    self.file_browser.entries = entries;
+                    self.file_browser.loading = false;
+                    self.file_browser.error = None;
+                }
+            }
+            DaemonEvent::FileContent { id, rel, content } => {
+                if let Some(editor) = self.editor.as_mut() {
+                    if editor.server_id == id && editor.rel == rel {
+                        editor.content = content.clone();
+                        editor.original = content;
+                        editor.loading = false;
+                        editor.error = None;
+                    }
+                }
+            }
+            DaemonEvent::FileSaved { id, rel } => {
+                if let Some(editor) = self.editor.as_mut() {
+                    if editor.server_id == id && editor.rel == rel {
+                        editor.saving = false;
+                        editor.original = editor.content.clone();
+                        editor.error = None;
+                        editor.status = Some("Saved.".to_string());
+                    }
+                }
+            }
+            DaemonEvent::FileDeleted { id } => {
+                if self.editor.as_ref().is_some_and(|editor| editor.server_id == id) {
+                    self.editor = None;
+                }
+                if self.file_browser.server_id.as_deref() == Some(id.as_str()) {
+                    self.file_browser.loading = true;
+                    let rel = self.file_browser.rel.clone();
+                    if let Some(server) = self.servers.iter().find(|server| server.id == id) {
+                        let _ = self.cmd_tx.send(UiCommand::ListFiles {
+                            id: id.clone(),
+                            dir: server.dir.clone(),
+                            rel,
+                        });
+                    }
+                }
+            }
+            DaemonEvent::FileError { id, message } => {
+                let mut handled = false;
+                if let Some(editor) = self.editor.as_mut() {
+                    if editor.server_id == id {
+                        editor.loading = false;
+                        editor.saving = false;
+                        editor.error = Some(message.clone());
+                        handled = true;
+                    }
+                }
+                if !handled && self.file_browser.server_id.as_deref() == Some(id.as_str()) {
+                    self.file_browser.loading = false;
+                    self.file_browser.error = Some(message);
+                }
+            }
+            DaemonEvent::UpdateAvailable { info } => {
+                self.update_available = Some(info);
+                self.update_error = None;
+            }
+            DaemonEvent::UpdateProgress { fraction, text } => {
+                self.update_progress = Some((fraction, text));
+            }
+            DaemonEvent::UpdateReady { version } => {
+                self.update_progress = None;
+                self.update_ready = Some(version);
+            }
+            DaemonEvent::UpdateFailed { message } => {
+                self.update_progress = None;
+                self.update_error = Some(message);
+            }
         }
     }
 }
@@ -265,9 +431,25 @@ impl AetherApp {
 impl eframe::App for AetherApp {
     /// Called before every pass. Draining events here keeps the UI state fresh
     /// even when the window is hidden.
-    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         while let Ok(event) = self.events_rx.try_recv() {
             self.handle_event(event);
+        }
+
+        // The executable was replaced: start the new binary and close this one.
+        if self.update_ready.take().is_some() {
+            match std::env::current_exe() {
+                Ok(exe) => match std::process::Command::new(&exe).spawn() {
+                    Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                    Err(err) => {
+                        self.update_error =
+                            Some(format!("Cannot restart AetherPanel automatically: {err}"));
+                    }
+                },
+                Err(err) => {
+                    self.update_error = Some(format!("Cannot find the AetherPanel executable: {err}"));
+                }
+            }
         }
     }
 
@@ -299,6 +481,9 @@ impl eframe::App for AetherApp {
 
         crate::ui::create_server::show(&ctx, self);
         crate::ui::folder_picker::show(&ctx, self);
+        crate::ui::dialogs::show(&ctx, self);
+        crate::ui::files::show_editor(&ctx, self);
+        crate::ui::files::show_delete_confirm(&ctx, self);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

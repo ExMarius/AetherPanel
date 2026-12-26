@@ -46,8 +46,22 @@ fn default_port() -> u16 {
     25565
 }
 
-fn default_true() -> bool {
-    true
+/// One entry shown in the Files tab of a server.
+#[derive(Debug, Clone)]
+pub struct FileEntry {
+    pub name: String,
+    /// Path relative to the server folder, using `/` between parts.
+    pub rel: String,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+/// A newer GitHub release found by the auto-updater.
+#[derive(Debug, Clone)]
+pub struct UpdateInfo {
+    /// Version without the leading `v`, e.g. `0.3.0`.
+    pub version: String,
+    pub url: String,
 }
 
 /// Persisted per server in `<server folder>/server.toml`.
@@ -62,7 +76,7 @@ pub struct ServerConfig {
     pub jar_file: String,
     #[serde(default = "default_port")]
     pub port: u16,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub aikar_flags: bool,
     #[serde(default)]
     pub extra_args: Vec<String>,
@@ -82,7 +96,7 @@ impl Default for ServerConfig {
             java_path: default_java_path(),
             jar_file: default_jar_file(),
             port: default_port(),
-            aikar_flags: true,
+            aikar_flags: false,
             extra_args: Vec::new(),
             server_type: ServerType::Basic,
             mc_version: None,
@@ -160,6 +174,40 @@ pub enum UiCommand {
         request_id: u64,
         request: CreateRequest,
     },
+    /// Download a portable Java 21 JRE, save its path and start the server.
+    InstallJavaAndStart {
+        id: ServerId,
+        dir: PathBuf,
+        config: ServerConfig,
+    },
+    ListFiles {
+        id: ServerId,
+        dir: PathBuf,
+        rel: String,
+    },
+    DeletePath {
+        id: ServerId,
+        dir: PathBuf,
+        rel: String,
+    },
+    ReadFile {
+        id: ServerId,
+        dir: PathBuf,
+        rel: String,
+    },
+    WriteFile {
+        id: ServerId,
+        dir: PathBuf,
+        rel: String,
+        content: String,
+    },
+    /// Ask GitHub for a newer release (runs once at startup).
+    CheckUpdate,
+    /// Download the new executable, replace this binary and close the app.
+    InstallUpdate {
+        url: String,
+        version: String,
+    },
     ShutdownAll,
 }
 
@@ -195,6 +243,57 @@ pub enum DaemonEvent {
     },
     Error {
         id: ServerId,
+        message: String,
+    },
+    /// No usable Java 21 was found: the UI shows the install prompt.
+    JavaMissing {
+        id: ServerId,
+    },
+    JavaProgress {
+        id: ServerId,
+        fraction: Option<f32>,
+        text: String,
+    },
+    JavaInstalled {
+        id: ServerId,
+        config: ServerConfig,
+    },
+    JavaInstallFailed {
+        id: ServerId,
+        message: String,
+    },
+    FilesListed {
+        id: ServerId,
+        rel: String,
+        entries: Vec<FileEntry>,
+    },
+    FileContent {
+        id: ServerId,
+        rel: String,
+        content: String,
+    },
+    FileSaved {
+        id: ServerId,
+        rel: String,
+    },
+    FileDeleted {
+        id: ServerId,
+    },
+    FileError {
+        id: ServerId,
+        message: String,
+    },
+    UpdateAvailable {
+        info: UpdateInfo,
+    },
+    UpdateProgress {
+        fraction: Option<f32>,
+        text: String,
+    },
+    UpdateReady {
+        version: String,
+    },
+    UpdateFailed {
         message: String,
     },
 }

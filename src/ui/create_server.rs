@@ -31,7 +31,7 @@ impl CreateDialog {
             port: 25565,
             base_dir: default_dir.display().to_string(),
             server_type: ServerType::Paper,
-            aikar_flags: true,
+            aikar_flags: false,
             java_path: "java".to_string(),
             error: None,
         }
@@ -170,7 +170,7 @@ pub fn show(ctx: &egui::Context, app: &mut AetherApp) {
                 ui.add_space(6.0);
                 ui.checkbox(
                     &mut dialog.aikar_flags,
-                    "Use Aikar's flags (recommended for Minecraft)",
+                    "Use Aikar's flags (G1GC) instead of the default Generational ZGC flags",
                 );
 
                 ui.collapsing("Advanced", |ui| {

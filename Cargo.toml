@@ -1,6 +1,6 @@
 [package]
 name = "aetherpanel"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 authors = ["AetherPanel Contributors"]
@@ -24,9 +24,17 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 toml = "1.2.3"
 
-# PaperMC download (rustls + ring: pure Rust TLS, no OpenSSL, no cmake)
+# PaperMC / Adoptium / GitHub downloads (rustls + ring: pure Rust TLS, no OpenSSL, no cmake)
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+# Portable Java 21 archive extraction (Windows .zip, Linux .tar.gz)
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+tar = "0.4.47"
+
+# Self update: replace the running executable
+self-replace = "1.5.1"
 
 # UI <-> async runtime communication
 crossbeam-channel = "0.5.17"

@@ -166,7 +166,16 @@ pub fn write_base_files(dir: &Path, config: &ServerConfig) -> Result<()> {
     Ok(())
 }
 
-/// JVM flags recommended by Aikar for Minecraft servers.
+/// Default JVM flags for Java 21: Generational ZGC with low memory overhead
+/// and no GC pauses from explicit System.gc() calls.
+pub const ZGC_FLAGS: &[&str] = &[
+    "-XX:+UseZGC",
+    "-XX:+ZGenerational",
+    "-XX:+AlwaysPreTouch",
+    "-XX:+DisableExplicitGC",
+];
+
+/// JVM flags recommended by Aikar for Minecraft servers (G1GC alternative).
 pub const AIKAR_FLAGS: &[&str] = &[
     "-XX:+UseG1GC",
     "-XX:+ParallelRefProcEnabled",
@@ -241,6 +250,15 @@ mod tests {
         assert_eq!(slugify("---"), "server");
         assert_eq!(slugify(""), "server");
         assert_eq!(slugify("lobby_2026"), "lobby-2026");
+    }
+
+    #[test]
+    fn default_runtime_flags_use_generational_zgc() {
+        assert!(ZGC_FLAGS.contains(&"-XX:+UseZGC"));
+        assert!(ZGC_FLAGS.contains(&"-XX:+ZGenerational"));
+        assert!(ZGC_FLAGS.contains(&"-XX:+AlwaysPreTouch"));
+        assert!(ZGC_FLAGS.contains(&"-XX:+DisableExplicitGC"));
+        assert!(!ServerConfig::default().aikar_flags);
     }
 
     #[test]

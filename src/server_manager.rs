@@ -19,9 +19,10 @@ use tokio::{
 };
 
 use crate::{
-    config::{AIKAR_FLAGS, save_server_config, slugify, write_base_files},
+    config::{AIKAR_FLAGS, ZGC_FLAGS, save_server_config, slugify, write_base_files},
+    files, java,
     models::*,
-    paper,
+    paper, update,
 };
 
 /// Milliseconds between two process exit checks.
@@ -32,10 +33,10 @@ const RESOURCE_TICK: Duration = Duration::from_secs(1);
 const STOP_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Start the manager task. Must be called inside a tokio runtime.
-pub fn spawn(events: EventSink) -> mpsc::UnboundedSender<UiCommand> {
+pub fn spawn(events: EventSink, data_dir: PathBuf) -> mpsc::UnboundedSender<UiCommand> {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
-        let mut manager = Manager::new(events, cmd_rx);
+        let mut manager = Manager::new(events, cmd_rx, data_dir);
         manager.run().await;
     });
     cmd_tx
@@ -51,7 +52,17 @@ struct Running {
 }
 
 enum InternalEvent {
-    Log { id: ServerId, line: String },
+    Log {
+        id: ServerId,
+        line: String,
+    },
+    /// The portable Java 21 runtime is ready: save it and start the server.
+    JavaReady {
+        id: ServerId,
+        dir: PathBuf,
+        config: ServerConfig,
+        java_path: PathBuf,
+    },
 }
 
 struct Manager {
@@ -59,19 +70,25 @@ struct Manager {
     cmd_rx: mpsc::UnboundedReceiver<UiCommand>,
     internal_tx: mpsc::UnboundedSender<InternalEvent>,
     internal_rx: mpsc::UnboundedReceiver<InternalEvent>,
+    data_dir: PathBuf,
     running: HashMap<ServerId, Running>,
     restart_queue: HashMap<ServerId, (PathBuf, ServerConfig)>,
     system: Option<System>,
 }
 
 impl Manager {
-    fn new(events: EventSink, cmd_rx: mpsc::UnboundedReceiver<UiCommand>) -> Self {
+    fn new(
+        events: EventSink,
+        cmd_rx: mpsc::UnboundedReceiver<UiCommand>,
+        data_dir: PathBuf,
+    ) -> Self {
         let (internal_tx, internal_rx) = mpsc::unbounded_channel();
         Self {
             events,
             cmd_rx,
             internal_tx,
             internal_rx,
+            data_dir,
             running: HashMap::new(),
             restart_queue: HashMap::new(),
             system: System::new().ok(),
@@ -97,8 +114,25 @@ impl Manager {
                     }
                 }
                 event = self.internal_rx.recv() => {
-                    if let Some(InternalEvent::Log { id, line }) = event {
-                        self.handle_log(id, line);
+                    match event {
+                        Some(InternalEvent::Log { id, line }) => self.handle_log(id, line),
+                        Some(InternalEvent::JavaReady {
+                            id,
+                            dir,
+                            mut config,
+                            java_path,
+                        }) => {
+                            config.java_path = java_path.display().to_string();
+                            if let Err(err) = save_server_config(&dir, &config) {
+                                tracing::warn!("cannot save server.toml: {err:#}");
+                            }
+                            self.events.emit(DaemonEvent::JavaInstalled {
+                                id: id.clone(),
+                                config: config.clone(),
+                            });
+                            self.start_server(id, dir, config).await;
+                        }
+                        None => {}
                     }
                 }
                 _ = process_tick.tick() => {
@@ -142,12 +176,154 @@ impl Manager {
             } => {
                 self.spawn_create(request_id, request);
             }
+            UiCommand::InstallJavaAndStart { id, dir, config } => {
+                self.spawn_java_install(id, dir, config);
+            }
+            UiCommand::ListFiles { id, dir, rel } => {
+                let events = self.events.clone();
+                let rel_for_task = rel.clone();
+                tokio::spawn(async move {
+                    match files::list_dir(&dir, &rel_for_task).await {
+                        Ok(entries) => events.emit(DaemonEvent::FilesListed {
+                            id,
+                            rel: rel_for_task,
+                            entries,
+                        }),
+                        Err(err) => events.emit(DaemonEvent::FileError {
+                            id,
+                            message: format!("{err:#}"),
+                        }),
+                    }
+                });
+            }
+            UiCommand::DeletePath { id, dir, rel } => {
+                let events = self.events.clone();
+                tokio::spawn(async move {
+                    match files::delete_path(&dir, &rel).await {
+                        Ok(()) => events.emit(DaemonEvent::FileDeleted { id }),
+                        Err(err) => events.emit(DaemonEvent::FileError {
+                            id,
+                            message: format!("{err:#}"),
+                        }),
+                    }
+                });
+            }
+            UiCommand::ReadFile { id, dir, rel } => {
+                let events = self.events.clone();
+                let rel_for_task = rel.clone();
+                tokio::spawn(async move {
+                    match files::read_text_file(&dir, &rel_for_task).await {
+                        Ok(content) => events.emit(DaemonEvent::FileContent {
+                            id,
+                            rel: rel_for_task,
+                            content,
+                        }),
+                        Err(err) => events.emit(DaemonEvent::FileError {
+                            id,
+                            message: format!("{err:#}"),
+                        }),
+                    }
+                });
+            }
+            UiCommand::WriteFile {
+                id,
+                dir,
+                rel,
+                content,
+            } => {
+                let events = self.events.clone();
+                let rel_for_task = rel.clone();
+                tokio::spawn(async move {
+                    match files::write_text_file(&dir, &rel_for_task, &content).await {
+                        Ok(()) => events.emit(DaemonEvent::FileSaved {
+                            id,
+                            rel: rel_for_task,
+                        }),
+                        Err(err) => events.emit(DaemonEvent::FileError {
+                            id,
+                            message: format!("{err:#}"),
+                        }),
+                    }
+                });
+            }
+            UiCommand::CheckUpdate => {
+                let events = self.events.clone();
+                tokio::spawn(async move {
+                    let Ok(client) = paper::http_client() else {
+                        return;
+                    };
+                    match update::check_latest(&client).await {
+                        Ok(Some(info)) => {
+                            tracing::info!("update available: v{}", info.version);
+                            events.emit(DaemonEvent::UpdateAvailable { info });
+                        }
+                        Ok(None) => {}
+                        Err(err) => tracing::warn!("update check failed: {err:#}"),
+                    }
+                });
+            }
+            UiCommand::InstallUpdate { url, version } => {
+                // Stop every running server before the executable is replaced.
+                self.shutdown_all().await;
+                self.spawn_update(url, version);
+            }
             UiCommand::ShutdownAll => {
                 self.shutdown_all().await;
                 return true;
             }
         }
         false
+    }
+
+    fn spawn_java_install(&self, id: ServerId, dir: PathBuf, config: ServerConfig) {
+        let events = self.events.clone();
+        let internal_tx = self.internal_tx.clone();
+        let data_dir = self.data_dir.clone();
+        tokio::spawn(async move {
+            let sink = events.clone();
+            let progress_id = id.clone();
+            let progress = move |fraction: Option<f32>, text: String| {
+                sink.emit(DaemonEvent::JavaProgress {
+                    id: progress_id.clone(),
+                    fraction,
+                    text,
+                });
+            };
+
+            match java::install_portable_jre(&data_dir, &progress).await {
+                Ok(java_path) => {
+                    let _ = internal_tx.send(InternalEvent::JavaReady {
+                        id,
+                        dir,
+                        config,
+                        java_path,
+                    });
+                }
+                Err(err) => {
+                    events.emit(DaemonEvent::JavaInstallFailed {
+                        id,
+                        message: format!("{err:#}"),
+                    });
+                }
+            }
+        });
+    }
+
+    fn spawn_update(&self, url: String, version: String) {
+        let events = self.events.clone();
+        let data_dir = self.data_dir.clone();
+        tokio::spawn(async move {
+            let sink = events.clone();
+            let progress = move |fraction: Option<f32>, text: String| {
+                sink.emit(DaemonEvent::UpdateProgress { fraction, text });
+            };
+            match update::download_and_apply(&url, &version, &data_dir, &progress).await {
+                Ok(()) => events.emit(DaemonEvent::UpdateReady { version }),
+                Err(err) => events.emit(DaemonEvent::UpdateFailed {
+                    message: format!("{err:#}"),
+                }),
+            }
+        });
     }
 
     async fn start_server(&mut self, id: ServerId, dir: PathBuf, config: ServerConfig) {
@@ -174,12 +350,26 @@ impl Manager {
             return;
         }
 
-        let mut command = Command::new(&config.java_path);
+        let Some(java_exe) = java::resolve_java(&config.java_path, &self.data_dir) else {
+            // No Java 21 anywhere: let the UI offer the portable one-click install.
+            self.events.emit(DaemonEvent::Status {
+                id: id.clone(),
+                status: ServerStatus::Offline,
+            });
+            self.events.emit(DaemonEvent::JavaMissing { id });
+            return;
+        };
+
+        let mut command = Command::new(&java_exe);
         command.current_dir(&dir);
         command.arg(format!("-Xms{}M", config.ram_mb));
         command.arg(format!("-Xmx{}M", config.ram_mb));
         if config.aikar_flags {
             for flag in AIKAR_FLAGS {
+                command.arg(flag);
+            }
+        } else {
+            for flag in ZGC_FLAGS {
                 command.arg(flag);
             }
         }
@@ -192,6 +382,13 @@ impl Manager {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        // The app is a GUI process on Windows; do not open a console window
+        // for the Java child process.
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
 
         match command.spawn() {
             Ok(mut child) => {
@@ -221,7 +418,10 @@ impl Manager {
                     id: id.clone(),
                     line: format!(
                         "[Aether] Starting '{}' with {} MB RAM using '{}' (pid {})",
-                        config.name, config.ram_mb, config.java_path, pid
+                        config.name,
+                        config.ram_mb,
+                        java_exe.display(),
+                        pid
                     ),
                 });
                 self.events.emit(DaemonEvent::Status {
@@ -232,7 +432,9 @@ impl Manager {
             Err(err) => {
                 let message = format!(
                     "Cannot start '{}' with '{}': {}. Check the Java path in server.toml.",
-                    config.name, config.java_path, err
+                    config.name,
+                    java_exe.display(),
+                    err
                 );
                 self.events.emit(DaemonEvent::Error {
                     id: id.clone(),
