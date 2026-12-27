@@ -215,7 +215,9 @@ public final class NostrProtocol {
 
     public static String selfTopic(String publicKey) {
         requirePublicKey(publicKey);
-        return topic("aetherpanel-self-v1\0" + publicKey);
+        // Keep relay tags printable. Control characters such as NUL are escaped
+        // differently by some Nostr implementations, which invalidates event IDs.
+        return topic("aetherpanel-self-v1:" + publicKey);
     }
 
     public static String newSession() {
