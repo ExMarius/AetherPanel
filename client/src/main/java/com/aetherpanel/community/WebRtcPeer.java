@@ -20,9 +20,13 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** One WebRTC peer connection and its Nostr signaling callbacks. */
 final class WebRtcPeer implements AutoCloseable {
+    private static final Logger LOGGER = LoggerFactory.getLogger(WebRtcPeer.class);
+
     interface Listener {
         void onSignal(NostrProtocol.Message message);
 
@@ -246,6 +250,7 @@ final class WebRtcPeer implements AutoCloseable {
         if (closed.get() || !errorReported.compareAndSet(false, true)) {
             return;
         }
+        LOGGER.warn("WebRTC peer error for session " + session, error);
         callbacks.execute(() -> {
             if (!closed.get()) {
                 listener.onError(error);

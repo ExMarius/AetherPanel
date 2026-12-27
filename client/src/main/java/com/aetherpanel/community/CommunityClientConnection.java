@@ -5,9 +5,12 @@ import java.net.Socket;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** One outgoing community connection and its loopback Minecraft endpoint. */
 final class CommunityClientConnection implements AutoCloseable {
+    private static final Logger LOGGER = LoggerFactory.getLogger(CommunityClientConnection.class);
     private final NostrProtocol.Identity identity;
     private final NostrRelay relay;
     private final CommunityServer server;
@@ -18,6 +21,7 @@ final class CommunityClientConnection implements AutoCloseable {
     private final AtomicBoolean failed = new AtomicBoolean();
     private volatile WebRtcPeer peer;
     private volatile LoopbackProxy proxy;
+    private volatile String closeReason = "unspecified";
 
     CommunityClientConnection(NostrProtocol.Identity identity, NostrRelay relay,
                               CommunityServer server, Consumer<Throwable> errorListener) throws IOException {
@@ -75,7 +79,10 @@ final class CommunityClientConnection implements AutoCloseable {
         switch (message.type()) {
             case "answer" -> current.setRemoteDescription("answer", message.sdp());
             case "candidate" -> current.addCandidate(message);
-            case "bye" -> close();
+            case "bye" -> {
+                closeReason = "host sent bye";
+                close();
+            }
             default -> {
                 // Ignore unrelated messages.
             }
@@ -123,6 +130,8 @@ final class CommunityClientConnection implements AutoCloseable {
         if (!failed.compareAndSet(false, true)) {
             return;
         }
+        closeReason = error == null ? "unknown error" : error.toString();
+        LOGGER.warn("Community connection failed for session " + session, error);
         ready.completeExceptionally(error);
         if (errorListener != null) {
             errorListener.accept(error);
@@ -145,6 +154,10 @@ final class CommunityClientConnection implements AutoCloseable {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
+        if ("unspecified".equals(closeReason)) {
+            closeReason = "local close";
+        }
+        LOGGER.info("Closing community connection for session {}; reason={}", session, closeReason);
         LoopbackProxy currentProxy = proxy;
         if (currentProxy != null) {
             currentProxy.close();
@@ -153,6 +166,6 @@ final class CommunityClientConnection implements AutoCloseable {
         if (currentPeer != null) {
             currentPeer.close();
         }
-        ready.completeExceptionally(new IOException("Community connection closed"));
+        ready.completeExceptionally(new IOException("Community connection closed (" + closeReason + ")"));
     }
 }

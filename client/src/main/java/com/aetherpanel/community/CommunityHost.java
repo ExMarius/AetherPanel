@@ -229,6 +229,16 @@ final class CommunityHost implements AutoCloseable {
             } catch (RuntimeException ignored) {
             }
         }
+        if (started.get()) {
+            try {
+                NostrProtocol.Message withdrawal = NostrProtocol.Message.control(
+                        "bye", identity.publicKey(), null, instanceId);
+                relay.publish(NostrProtocol.sign(identity, NostrProtocol.rootTopic(),
+                        withdrawal.toJsonString()));
+            } catch (RuntimeException ignored) {
+                // The host is already closing; a stale entry will expire normally.
+            }
+        }
         closed = true;
         scheduler.shutdownNow();
         for (HostPeer hostPeer : peers.values()) {

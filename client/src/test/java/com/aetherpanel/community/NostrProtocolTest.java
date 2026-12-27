@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -73,6 +74,21 @@ class NostrProtocolTest {
                 () -> NostrProtocol.parseEvent("{}"));
         assertThrows(IllegalArgumentException.class,
                 () -> NostrProtocol.selfTopic("not-a-key"));
+    }
+
+    @Test
+    void signsRootWithdrawal() {
+        NostrProtocol.Identity identity = identity(3);
+        NostrProtocol.Message withdrawal = NostrProtocol.Message.control(
+                "bye", identity.publicKey(), null, "session-1");
+        NostrProtocol.Event event = NostrProtocol.sign(identity, NostrProtocol.rootTopic(),
+                withdrawal.toJsonString());
+
+        assertTrue(NostrProtocol.verify(event, NostrProtocol.rootTopic()));
+        NostrProtocol.Message parsed = NostrProtocol.Message.fromJson(event.content());
+        assertEquals("bye", parsed.type());
+        assertEquals("session-1", parsed.session());
+        assertNull(parsed.to());
     }
 
     private static NostrProtocol.Identity identity(int value) {
