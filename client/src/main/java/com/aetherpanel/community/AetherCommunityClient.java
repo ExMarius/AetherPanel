@@ -219,7 +219,9 @@ public final class AetherCommunityClient implements ClientModInitializer {
         }
         if (client.world == null
                 && !(client.currentScreen instanceof ConnectScreen)
-                && !(client.currentScreen instanceof CommunityServerScreen)) {
+                && !(client.currentScreen instanceof CommunityServerScreen)
+                && !(client.currentScreen instanceof TailcatJoinScreen)
+                && !(client.currentScreen instanceof WebRtcCommunityServerScreen)) {
             synchronized (AetherCommunityClient.class) {
                 if (process == current) {
                     process = null;
@@ -257,7 +259,9 @@ public final class AetherCommunityClient implements ClientModInitializer {
             }
             if (client.world == null && client.currentScreen != null
                     && !(client.currentScreen instanceof ConnectScreen)
-                    && !(client.currentScreen instanceof CommunityServerScreen)) {
+                    && !(client.currentScreen instanceof CommunityServerScreen)
+                    && !(client.currentScreen instanceof TailcatJoinScreen)
+                    && !(client.currentScreen instanceof WebRtcCommunityServerScreen)) {
                 Screen parent = client.currentScreen;
                 RegistryClient.ServerEntry selected = servers.stream()
                         .filter(entry -> entry.address().equals(lastAddress))

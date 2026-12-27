@@ -3,13 +3,14 @@
   "id": "aetherpanel-community",
   "version": "${version}",
   "name": "AetherPanel Community (prototype)",
-  "description": "Tailcat community flow. Experimental WebRTC code is retained but disabled.",
+  "description": "Tailcat community flow plus opt-in experimental WebRTC/Nostr world hosting.",
   "authors": ["AetherPanel"],
   "license": "MIT",
   "environment": "client",
   "entrypoints": {
     "client": [
-      "com.aetherpanel.community.AetherCommunityClient"
+      "com.aetherpanel.community.AetherCommunityClient",
+      "com.aetherpanel.community.WebRtcCommunityClient"
     ]
   },
   "depends": {

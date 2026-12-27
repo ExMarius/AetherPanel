@@ -1,11 +1,15 @@
 package com.aetherpanel.community;
 
 import com.google.gson.JsonArray;
+
+import java.util.List;
+
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class NostrRelayTest {
     @Test
@@ -27,5 +31,19 @@ class NostrRelayTest {
         clientMessage.add("EVENT");
         clientMessage.add(event.toJson());
         assertNull(NostrRelay.parseRelayEvent(clientMessage.toString()));
+    }
+
+    @Test
+    void acceptsConfiguredWebSocketRelays() {
+        assertEquals(List.of("wss://relay.example.org", "ws://127.0.0.1:8080"),
+                NostrRelay.parseRelayUrls("wss://relay.example.org, ws://127.0.0.1:8080"));
+    }
+
+    @Test
+    void rejectsNonWebSocketRelayUrls() {
+        assertThrows(IllegalArgumentException.class,
+                () -> NostrRelay.parseRelayUrls("https://relay.example.org"));
+        assertThrows(IllegalArgumentException.class,
+                () -> NostrRelay.parseRelayUrls(",,,"));
     }
 }

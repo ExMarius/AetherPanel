@@ -23,7 +23,10 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
-/** Experimental in-mod WebRTC/Nostr transport. The Tailcat entry point remains available. */
+/**
+ * Opt-in experimental in-mod WebRTC/Nostr transport.
+ * The Tailcat entry point remains available as the default and fallback flow.
+ */
 public final class WebRtcCommunityClient implements ClientModInitializer {
     private static final long UI_POLL_INTERVAL_MS = 2_000L;
     private static final Map<String, CommunityClientConnection> CONNECTIONS = new ConcurrentHashMap<>();
@@ -42,8 +45,11 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        if (!WebRtcPrototypeConfig.isEnabled()) {
+            return;
+        }
         client = MinecraftClient.getInstance();
-        // Do not open public relay connections until the experimental screen is used.
+        // Do not open public relay connections until the opt-in screen is used.
         ScreenEvents.AFTER_INIT.register((minecraft, screen, width, height) -> {
             if (screen instanceof MultiplayerScreen multiplayer) {
                 addConnectButton(minecraft, multiplayer, width, height);
@@ -115,7 +121,7 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
         }
     }
 
-    /** Opens the automatically discovered WebRTC server list. */
+    /** Opens the automatically discovered WebRTC server list when explicitly enabled. */
     public static void openCommunityServers(MinecraftClient minecraft, Screen parent) {
         manualStop = false;
         ensureDirectory();
@@ -144,7 +150,7 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
         return servers.isEmpty() ? "Discovering community servers..." : "";
     }
 
-    /** Connects to one discovered server without an invitation code. */
+    /** Connects to one discovered server without a Tailcat invitation code. */
     public static void join(MinecraftClient minecraft, Screen parent, CommunityServer server) {
         CommunityDirectory currentDirectory = ensureDirectory();
         if (server == null || currentDirectory == null) {

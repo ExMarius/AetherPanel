@@ -8,6 +8,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -38,7 +39,7 @@ public final class NostrRelay implements AutoCloseable {
 
     public NostrRelay(NostrProtocol.Identity identity, Consumer<NostrProtocol.Event> eventListener,
                       Consumer<String> errorListener) {
-        this(identity, DEFAULT_RELAYS, eventListener, errorListener);
+        this(identity, configuredRelays(), eventListener, errorListener);
     }
 
     NostrRelay(NostrProtocol.Identity identity, List<String> relayUrls,
@@ -51,6 +52,44 @@ public final class NostrRelay implements AutoCloseable {
         for (RelayConnection connection : connections) {
             connection.connect();
         }
+    }
+
+    /** Parses a comma-separated list of WebSocket relay URLs. */
+    static List<String> parseRelayUrls(String value) {
+        if (value == null || value.isBlank()) {
+            return DEFAULT_RELAYS;
+        }
+        List<String> parsed = new ArrayList<>();
+        for (String item : value.split(",")) {
+            String url = item.trim();
+            if (url.isEmpty()) {
+                continue;
+            }
+            final URI uri;
+            try {
+                uri = URI.create(url);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("Invalid Nostr relay URL: " + url, e);
+            }
+            String scheme = uri.getScheme();
+            if (uri.getHost() == null || !("ws".equals(scheme) || "wss".equals(scheme))) {
+                throw new IllegalArgumentException(
+                        "Nostr relay URL must use ws:// or wss://: " + url);
+            }
+            parsed.add(url);
+        }
+        if (parsed.isEmpty()) {
+            throw new IllegalArgumentException("At least one Nostr relay URL is required");
+        }
+        return List.copyOf(parsed);
+    }
+
+    private static List<String> configuredRelays() {
+        String value = System.getProperty("aether.nostr.relays");
+        if (value == null || value.isBlank()) {
+            value = System.getenv("AETHER_NOSTR_RELAYS");
+        }
+        return parseRelayUrls(value);
     }
 
     public void publish(NostrProtocol.Event event) {

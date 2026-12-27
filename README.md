@@ -27,7 +27,7 @@ You do not need to install Java: when no Java 25 is found, the app offers a one-
 - Live console: stdout and stderr, ANSI colors removed, INFO/WARN/ERROR colors, auto-scroll, circular buffer limited to 5000 lines, command input with history (Up / Down).
 - Live RAM/CPU for the Java process of the selected server.
 - Everything blocking (processes, logs, downloads, sysinfo) runs on a separate `tokio` runtime; the UI never blocks. UI and runtime talk through `tokio::sync::mpsc` (UI to runtime) and `crossbeam-channel` (runtime to UI).
-- Community prototype: online servers are published automatically when they reach **Online**. The matching Fabric client in `client/` discovers them automatically on a trusted LAN, with an optional shared HTTP registry; no invitation code is used. See `docs/community-prototype.md` for security limits.
+- Community prototype: online servers are published automatically when they reach **Online**. The matching Fabric client in `client/` discovers them automatically on a trusted LAN, with an optional shared HTTP registry. For other networks, the panel provides a Tailcat invitation and the client provides a **Join with code** screen; this flow does not require a Tailscale account. See `docs/community-prototype.md` for security limits.
 
 Planned next steps (architecture already supports them): server settings tab, file manager and editor, `.zip` backups, more eggs (Purpur, Vanilla, Fabric), plugin/version management.
 
@@ -53,7 +53,7 @@ src/
     theme.rs           dark theme, colors, card frame
     sidebar.rs         server list, New Server button, update banner
     server_view.rs     header, Start/Restart/Stop/Kill, RAM/CPU cards, Console/Files/Community tabs
-    community.rs       Community registry publication controls
+    community.rs       Community discovery and Tailcat invitation controls
     console.rs         circular log buffer, log colors, command input
     files.rs           Files tab, delete confirmation, text editor window
     dialogs.rs         Java 21 install popup, update confirmation and progress
