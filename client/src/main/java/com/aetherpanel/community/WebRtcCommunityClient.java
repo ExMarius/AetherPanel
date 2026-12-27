@@ -299,7 +299,7 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
             // by 24 px. Move that row and Tailcat up once more, then use the
             // freed row for WebRTC; vanilla's second row stays untouched.
             int tailcatY = existing.getY();
-            for (ButtonWidget button : Screens.getButtons(screen)) {
+            for (var button : Screens.getButtons(screen)) {
                 if (button != existing && button.getY() == tailcatY - 24) {
                     button.setY(button.getY() - 24);
                 }
@@ -308,7 +308,7 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
             y = tailcatY;
         } else if (direct != null) {
             int directY = direct.getY();
-            for (ButtonWidget button : Screens.getButtons(screen)) {
+            for (var button : Screens.getButtons(screen)) {
                 if (button.getY() == directY) {
                     button.setY(button.getY() - 24);
                 }
