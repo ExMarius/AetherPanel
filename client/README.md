@@ -2,47 +2,47 @@
 
 A small Fabric **client** mod for Minecraft 1.21.1. It adds **Connect with
 Tailcat** to Multiplayer, accepts the `tc...` invitation created by AetherPanel,
-starts the official Tailcat CLI in forward mode, and connects Minecraft to the
-loopback listener automatically.
+starts Tailcat in forward mode, and connects Minecraft to the loopback listener
+automatically.
 
-## Prerequisites
+## Use the release JAR
 
-- Java 21 and Gradle (or use the included wrapper).
-- Fabric Loader 0.16.10+ and Fabric API for Minecraft 1.21.1.
-- The official Tailcat CLI available as `tailcat`/`tailcat.exe` in `PATH`, or
-  set `AETHER_TAILCAT` to its executable path.
+Download `aetherpanel-community-0.1.0.jar` from the AetherPanel
+`community-prototype` release and copy it into the `mods` folder of a Minecraft
+1.21.1 Fabric installation with Fabric Loader and Fabric API. The release JAR
+includes the Windows x64 and Linux x64 Tailcat runtimes, so Tailcat does not need
+to be installed separately.
 
-No Tailscale account, Tailscale app, TUN device, root access, or manual tunnel
-configuration is used. Tailcat uses its userspace WireGuard/magicsock transport
-and the public DERP relay fallback.
+On first use the mod extracts the appropriate bundled executable to a temporary
+directory and starts it automatically. No Tailscale account, Tailscale app, TUN
+device, root access, or manual tunnel configuration is used.
 
-## Build and install
+Then:
 
-```sh
-cd client
-./gradlew build
-```
+1. Extract and start the complete AetherPanel package.
+2. Start the server and open **Community prototype**.
+3. Click **Create player invitation** and copy the `tc...` address.
+4. In Minecraft, open **Multiplayer → Connect with Tailcat**.
+5. Paste the invitation and click **Connect**.
 
-Copy `build/libs/aetherpanel-community-0.1.0.jar` into the `mods` folder of a
-Minecraft 1.21.1 Fabric installation. Then:
+The mod starts `tailcat --key=new forward --bind=127.0.0.1 <invite> 0:25565` and
+reads the loopback address printed by Tailcat. Stop/close the connection screen
+or stop the server to end the tunnel. `AETHER_TAILCAT` can override the runtime
+for advanced development use.
 
-1. Start the server in AetherPanel and open **Community (prototype)**.
-2. Click **Create player invitation** and copy the `tc...` address.
-3. In Minecraft, open **Multiplayer → Connect with Tailcat**.
-4. Paste the invitation and click **Connect**.
+## Source builds
 
-The mod starts `tailcat --key=new forward --bind=127.0.0.1 <invite> 0:25565`.
-It reads the loopback address printed by Tailcat and opens the normal Minecraft
-connection screen. Stop/close the connection screen or stop the server to end
-the tunnel.
+CI downloads the official Tailcat `v0.8.0` archives, verifies their SHA-256
+checksums, and injects the executables into `src/main/resources/tailcat` before
+running Gradle. A source build without those generated resources falls back to
+`tailcat`/`tailcat.exe` in `PATH` or `AETHER_TAILCAT`; the release JAR is the
+self-contained option.
 
 ## Prototype limits
 
-- Tailcat CLI is a prerequisite on the player computer; it is not bundled or
-  downloaded by this mod yet.
+- Only Minecraft 1.21.1/Fabric and Windows/Linux x64 runtimes are targeted.
 - The invitation is a secret and is the only access control in this prototype.
   A production version needs client identities and a Tailcat `--allow` list.
-- Only Minecraft 1.21.1/Fabric is targeted in this minimal prototype.
 - Public DERP relays are rate-limited and best-effort; direct P2P is preferred.
 - CGNAT compatibility, ping, uptime, backups, Auto-Sleep, Host Migration, and
   25+ players still require separate validation.

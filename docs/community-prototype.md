@@ -4,39 +4,35 @@
 
 This is an early, non-production prototype. AetherPanel implements the
 host-side invitation flow, and `client/` contains a small Fabric client mod for
-Minecraft 1.21.1. The mod uses the official Tailcat CLI; it does not bundle or
-download a native helper.
+Minecraft 1.21.1. The complete release packages include Tailcat `v0.8.0` for
+Windows x64 and Linux x64; players do not need to install Tailcat separately
+when using the release JAR.
 
 ## Host: AetherPanel
 
-- Adds a **Community (prototype)** tab to each server.
-- Starts `tailcat serve --key=new <server-port>` as a child process, so each
-  invitation uses a fresh, single-session key.
-- Reads Tailcat's output, extracts the `tc...` address, and forwards other
+- Download the complete Windows `.zip` or Linux `.tar.gz` package from the
+  `community-prototype` release and extract it.
+- The package contains the AetherPanel executable and `tailcat`/`tailcat.exe`
+  side by side. The panel finds Tailcat automatically next to itself; no PATH
+  setup or manual tunnel configuration is needed.
+- The **Community prototype** tab starts `tailcat serve --key=new <server-port>`
+  as a child process, so each invitation uses a fresh, single-session key.
+- It reads Tailcat's output, extracts the `tc...` address, and forwards other
   output to the server console for diagnostics.
-- Reports an error if Tailcat exits or does not produce an address within 15
-  seconds.
-- Lets the user copy the invitation or stop it.
-- Stops Tailcat when the server is stopped/killed, when the Java process exits,
-  and when AetherPanel shuts down.
-
-The Tailcat executable is expected in `PATH`. Set `AETHER_TAILCAT` to use a
-specific executable path.
+- It reports an error if Tailcat exits or does not produce an address within
+  15 seconds.
+- It lets the user copy the invitation or stop it, and stops Tailcat when the
+  server is stopped/killed, when Java exits, and when AetherPanel shuts down.
+- `AETHER_TAILCAT` can override the executable for advanced development use.
 
 ## Client: Fabric mod
 
-The client mod is in `client/`. Build it with Java 21 and the included Gradle
-wrapper:
-
-```sh
-cd client
-./gradlew build
-```
-
-Install `build/libs/aetherpanel-community-0.1.0.jar` in a Minecraft 1.21.1
-Fabric installation with Fabric Loader and Fabric API. The official Tailcat CLI
-must be available as `tailcat`/`tailcat.exe` in `PATH`, or set `AETHER_TAILCAT`
-to its path on the player computer.
+The normal way to use the prototype is to download
+`aetherpanel-community-0.1.0.jar` from the same release. That JAR includes the
+Windows and Linux Tailcat runtimes. On first use the mod extracts the appropriate
+binary to a temporary directory and starts it automatically; no Tailcat install,
+Tailscale account, Tailscale app, TUN device, root access, or manual tunnel
+configuration is required.
 
 The mod adds **Connect with Tailcat** to Multiplayer. It starts:
 
@@ -45,15 +41,21 @@ tailcat --key=new forward --bind=127.0.0.1 <invitation> 0:25565
 ```
 
 It reads Tailcat's loopback listener address and opens Minecraft's normal
-connection screen to that address. No Tailscale account, Tailscale app, TUN
-device, root access, or manual tunnel configuration is used.
+connection screen to that address. `AETHER_TAILCAT` remains an optional override.
+
+For a source build, CI downloads and verifies the official Tailcat archives and
+injects them into `client/src/main/resources/tailcat` before Gradle runs. A source
+build made without those generated resources falls back to `PATH` or
+`AETHER_TAILCAT`; use the release JAR for the self-contained experience.
 
 ## Intended flow
 
-1. Create and start a Minecraft server in AetherPanel.
-2. Open **Community (prototype)** and click **Create player invitation**.
-3. Copy the `tc...` invitation and give it to a player using the client mod.
-4. In Minecraft, open **Multiplayer → Connect with Tailcat**, paste the
+1. Extract and start the complete AetherPanel package.
+2. Create and start a Minecraft server in AetherPanel.
+3. Open **Community prototype** and click **Create player invitation**.
+4. Copy the `tc...` invitation and give it to a player using the release client
+   mod.
+5. In Minecraft, open **Multiplayer → Connect with Tailcat**, paste the
    invitation, and click **Connect**.
 
 The host and client use the same raw Tailcat address format; no `mcl1_` wrapper
@@ -64,11 +66,14 @@ is needed for the CLI-based client.
 - Treat the invitation as a secret. Do not publish it in public DNS, chat, or
   screenshots.
 - Keep Minecraft `online-mode=true` and use the whitelist.
+- Tailcat `v0.8.0` archives are downloaded in CI and checked against the official
+  SHA-256 checksums. The client uses the embedded binary hash for its cache key.
 - The prototype does **not** configure Tailcat client allowlists. A production
   version needs client identities and `--allow` or an equivalent control plane.
 - Public Tailcat DERP relays are rate-limited and best-effort. Direct P2P is
   preferred for latency; relayed connections can be slower.
-- Only Minecraft 1.21.1/Fabric is targeted by this minimal client prototype.
+- Only Minecraft 1.21.1/Fabric and Windows/Linux x64 Tailcat runtimes are
+  targeted by this minimal client prototype.
 - No claim is made about Digi/CGNAT compatibility, 25+ players, low ping, or
   production stability until those are tested.
 - Backups, Auto-Sleep, Host Migration, and the other production requirements
@@ -76,7 +81,8 @@ is needed for the CLI-based client.
 
 ## Validation
 
-The host parser has standalone Rust tests, including the documented Tailcat
-address format. The client includes tests for parsing Tailcat's `forward`
-listener output. Full Rust and Fabric builds and an actual Minecraft connection
-must be run in an environment with the required toolchains and dependencies.
+CI runs the Rust tests, builds both complete panel packages, builds and tests
+the Fabric client, verifies that the client JAR contains both Tailcat runtimes,
+and checks the Linux Tailcat executable's help command. An actual Minecraft
+connection still needs to be tested in an environment with Minecraft and the
+required network access.

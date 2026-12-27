@@ -3,7 +3,7 @@
 //! This module starts the host-side `tailcat serve` process and reads its
 //! output. The matching Fabric client prototype lives in `client/`.
 
-use std::{process::Stdio, time::Instant};
+use std::{path::PathBuf, process::Stdio, time::Instant};
 
 use anyhow::{Context, Result};
 use tokio::{
@@ -19,14 +19,51 @@ pub struct Session {
     pub started_at: Instant,
 }
 
+fn tailcat_exe_name() -> &'static str {
+    if cfg!(windows) { "tailcat.exe" } else { "tailcat" }
+}
+
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    std::env::split_paths(&path_var)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// The complete community package places Tailcat next to the panel executable.
+fn bundled_tailcat() -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok()?;
+    let directory = executable.parent()?;
+    let candidate = directory.join(tailcat_exe_name());
+    candidate.is_file().then_some(candidate)
+}
+
+fn resolve_tailcat() -> PathBuf {
+    if let Ok(configured) = std::env::var("AETHER_TAILCAT") {
+        if !configured.trim().is_empty() {
+            return PathBuf::from(configured);
+        }
+    }
+    if let Some(path) = bundled_tailcat() {
+        return path;
+    }
+    if let Some(path) = find_on_path(tailcat_exe_name()) {
+        return path;
+    }
+    PathBuf::from(tailcat_exe_name())
+}
+
 /// Start `tailcat serve --key=new <port>` and return the child plus its output lines.
 ///
 /// A fresh key makes each invitation single-session instead of reusing a saved Tailcat key.
+/// The complete package supplies Tailcat next to the panel executable. A custom
+/// executable can still be selected with `AETHER_TAILCAT`.
 ///
 /// The caller owns the returned `Session` and must keep it alive while players
-/// use the invitation. Set `AETHER_TAILCAT` to use a non-PATH executable.
+/// use the invitation.
 pub async fn start(port: u16) -> Result<(Session, mpsc::UnboundedReceiver<String>)> {
-    let binary = std::env::var("AETHER_TAILCAT").unwrap_or_else(|_| "tailcat".to_string());
+    let binary = resolve_tailcat();
+    let binary_display = binary.display().to_string();
     let mut command = Command::new(&binary);
     command
         .arg("serve")
@@ -38,7 +75,9 @@ pub async fn start(port: u16) -> Result<(Session, mpsc::UnboundedReceiver<String
         .kill_on_drop(true);
 
     let mut child = command.spawn().with_context(|| {
-        format!("cannot start Tailcat '{binary}'; install it or set AETHER_TAILCAT to its path")
+        format!(
+            "cannot start Tailcat '{binary_display}'; use the complete AetherPanel community package or set AETHER_TAILCAT"
+        )
     })?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();

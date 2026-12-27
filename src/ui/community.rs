@@ -18,7 +18,7 @@ pub fn show(
     ui.add_space(4.0);
     ui.label(
         RichText::new(
-            "Panel -> invitation -> mod -> player. Requires tailcat in PATH; set AETHER_TAILCAT for a custom path.",
+            "Panel -> invitation -> mod -> player. Tailcat is loaded automatically from the complete package.",
         )
         .small()
         .color(theme::TEXT_DIM),

@@ -2,9 +2,16 @@ package com.aetherpanel.community;
 
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
@@ -16,6 +23,8 @@ import java.util.regex.Pattern;
 /** Owns one Tailcat CLI forward process and its loopback listener address. */
 public final class TailcatProcess implements AutoCloseable {
     private static final Pattern FORWARDING = Pattern.compile("# forwarding (\\S+) ->");
+    private static final String LINUX_RESOURCE = "/tailcat/tailcat-linux-x86_64";
+    private static final String WINDOWS_RESOURCE = "/tailcat/tailcat-windows-x86_64.exe";
 
     private final Process process;
     private final CompletableFuture<String> ready = new CompletableFuture<>();
@@ -43,8 +52,14 @@ public final class TailcatProcess implements AutoCloseable {
 
         String executable = System.getenv("AETHER_TAILCAT");
         if (executable == null || executable.isBlank()) {
-            executable = System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win")
-                    ? "tailcat.exe" : "tailcat";
+            try {
+                executable = bundledExecutable();
+            } catch (IOException e) {
+                throw new IOException("Cannot prepare the bundled Tailcat runtime: " + e.getMessage(), e);
+            }
+        }
+        if (executable == null || executable.isBlank()) {
+            executable = isWindows() ? "tailcat.exe" : "tailcat";
         }
         List<String> command = new ArrayList<>(List.of(
                 executable,
@@ -56,9 +71,72 @@ public final class TailcatProcess implements AutoCloseable {
         try {
             return new TailcatProcess(new ProcessBuilder(command).start());
         } catch (IOException e) {
-            throw new IOException("Cannot start Tailcat CLI '" + executable
-                    + "'. Install Tailcat or set AETHER_TAILCAT to its path.", e);
+            throw new IOException("Cannot start Tailcat '" + executable
+                    + "'. Use the complete AetherPanel package or set AETHER_TAILCAT to a Tailcat executable.", e);
         }
+    }
+
+    private static boolean isWindows() {
+        return osName().contains("windows");
+    }
+
+    private static boolean isLinux() {
+        return osName().contains("linux");
+    }
+
+    private static String osName() {
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * Extracts the platform-specific Tailcat binary bundled in this mod JAR.
+     * The hash in the file name makes repeated extraction safe and avoids
+     * reusing a file from a different Tailcat build.
+     */
+    private static synchronized String bundledExecutable() throws IOException {
+        final String resource;
+        if (isWindows()) {
+            resource = WINDOWS_RESOURCE;
+        } else if (isLinux()) {
+            resource = LINUX_RESOURCE;
+        } else {
+            return null;
+        }
+
+        final byte[] data;
+        try (InputStream input = TailcatProcess.class.getResourceAsStream(resource)) {
+            if (input == null) {
+                return null;
+            }
+            data = input.readAllBytes();
+        }
+        if (data.length == 0) {
+            throw new IOException("The bundled Tailcat runtime is empty.");
+        }
+
+        final String hash;
+        try {
+            hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IOException("SHA-256 is not available on this Java runtime.", e);
+        }
+
+        Path directory = Path.of(System.getProperty("java.io.tmpdir"), "aetherpanel-tailcat-0.8.0");
+        Files.createDirectories(directory);
+        String fileName = isWindows()
+                ? "tailcat-" + hash.substring(0, 16) + ".exe"
+                : "tailcat-" + hash.substring(0, 16);
+        Path target = directory.resolve(fileName);
+        if (!Files.isRegularFile(target) || Files.size(target) == 0) {
+            Files.write(target, data, StandardOpenOption.CREATE,
+                    StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+        }
+        if (!isWindows() && !target.toFile().canExecute()) {
+            if (!target.toFile().setExecutable(true, false) && !target.toFile().canExecute()) {
+                throw new IOException("Cannot make the bundled Tailcat runtime executable: " + target);
+            }
+        }
+        return target.toString();
     }
 
     public CompletableFuture<String> ready() {

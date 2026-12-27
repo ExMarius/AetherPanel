@@ -5,3 +5,4 @@
 /servers
 /client/build/
 /client/.gradle/
+/client/src/main/resources/tailcat/
