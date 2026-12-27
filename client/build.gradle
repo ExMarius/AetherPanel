@@ -61,8 +61,10 @@ processResources {
         include '*.so', '*.dll', '*.dylib'
         into 'natives'
     }
+    // Every native classifier ships the same upstream legal texts. Include one
+    // copy instead of producing duplicate entries in the final mod JAR.
     from({
-        webrtcNativeConfiguration.files.collect { archive -> zipTree(archive) }
+        zipTree(webrtcNativeConfiguration.files.first())
     }) {
         include 'META-INF/licenses/**', 'META-INF/LICENSE*', 'META-INF/NOTICE*'
         into 'META-INF/webrtc'
