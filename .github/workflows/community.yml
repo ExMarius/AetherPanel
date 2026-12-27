@@ -6,9 +6,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
-  actions: write
-  issues: write
+  contents: write
+
+concurrency:
+  group: community-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   rust-tests:
@@ -21,6 +23,33 @@ jobs:
       - name: Test AetherPanel
         run: cargo test --locked
 
+  panel-build:
+    name: Panel (${{ matrix.asset }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: aetherpanel-community-windows-x86_64.exe
+            binary: target/release/aetherpanel.exe
+          - os: ubuntu-latest
+            asset: aetherpanel-community-linux-x86_64
+            binary: target/release/aetherpanel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build AetherPanel
+        run: cargo build --release --locked
+      - name: Upload panel binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.binary }}
+          if-no-files-found: error
+          retention-days: 14
+
   client-build:
     name: Build Fabric client
     runs-on: ubuntu-latest
@@ -31,35 +60,32 @@ jobs:
           distribution: temurin
           java-version: '21'
       - name: Test and build client
-        id: build
         working-directory: client
-        shell: bash
-        run: |
-          set +e
-          ./gradlew --no-daemon clean test build > /tmp/aether-client-build.log 2>&1
-          status=$?
-          cat /tmp/aether-client-build.log
-          exit "$status"
-      - name: Publish client build log
-        if: always() && steps.build.outcome == 'failure'
-        uses: actions/github-script@v7
-        env:
-          PR_NUMBER: '1'
-        with:
-          script: |
-            const fs = require('fs');
-            const log = fs.readFileSync('/tmp/aether-client-build.log', 'utf8');
-            const body = '```text\n' + log.slice(-30000) + '\n```';
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: Number(process.env.PR_NUMBER),
-              body
-            });
+        run: ./gradlew --no-daemon clean test build
       - name: Upload client JAR
         uses: actions/upload-artifact@v4
         with:
           name: aetherpanel-community-client
-          path: client/build/libs/*.jar
+          path: client/build/libs/aetherpanel-community-0.1.0.jar
           if-no-files-found: error
           retention-days: 14
+
+  publish:
+    name: Publish prototype release
+    needs: [rust-tests, panel-build, client-build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish prototype release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: community-prototype
+          name: AetherPanel Community Prototype
+          prerelease: true
+          files: dist/*
+          generate_release_notes: true
+          make_latest: false
