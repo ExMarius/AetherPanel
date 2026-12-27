@@ -93,6 +93,10 @@ by this change.
 - Public relays can refuse, rate-limit or lose events. NAT traversal, relay
   availability, reconnects, multiple players, and cross-network play remain
   unvalidated. Do not treat this screen as a production community service.
+- The experimental integrated-world listener does not currently mark the
+  server as remote through vanilla's `isRemote()` state. Opening the
+  single-player pause menu can therefore pause the world for WebRTC guests;
+  this is a known prototype limitation, not a validated hosting lifecycle.
 
 ## Validation
 

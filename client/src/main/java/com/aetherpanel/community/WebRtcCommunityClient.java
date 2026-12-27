@@ -293,8 +293,30 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
         ButtonWidget existing = findButtonByLabel(screen,
                 Text.translatable("aethercommunity.join").getString());
         ButtonWidget direct = findButton(screen, "selectServer.direct");
-        int y = existing != null ? existing.getY() + 24
-                : direct != null ? direct.getY() + 24 : height - 52;
+        final int y;
+        if (existing != null) {
+            // The Tailcat entry point has already moved vanilla's first row up
+            // by 24 px. Move that row and Tailcat up once more, then use the
+            // freed row for WebRTC; vanilla's second row stays untouched.
+            int tailcatY = existing.getY();
+            for (ButtonWidget button : Screens.getButtons(screen)) {
+                if (button != existing && button.getY() == tailcatY - 24) {
+                    button.setY(button.getY() - 24);
+                }
+            }
+            existing.setY(tailcatY - 24);
+            y = tailcatY;
+        } else if (direct != null) {
+            int directY = direct.getY();
+            for (ButtonWidget button : Screens.getButtons(screen)) {
+                if (button.getY() == directY) {
+                    button.setY(button.getY() - 24);
+                }
+            }
+            y = directY;
+        } else {
+            y = height - 52;
+        }
         Screens.getButtons(screen).add(ButtonWidget.builder(Text.literal(label),
                         button -> openCommunityServers(minecraft, screen))
                 .dimensions(width / 2 - 102, y, 204, 20).build());
