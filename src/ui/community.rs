@@ -21,7 +21,7 @@ pub fn show(
     );
     ui.add_space(4.0);
     ui.label(
-        RichText::new("Community discovery is automatic. Online servers appear in the Minecraft mod.")
+        RichText::new("LAN servers appear automatically. For other networks, copy the invitation below.")
             .small()
             .color(theme::TEXT_DIM),
     );
@@ -48,12 +48,36 @@ pub fn show(
         return;
     }
 
-    if server.community_invite.is_some() {
+    if let Some(address) = server.community_invite.clone() {
+        ui.add_space(8.0);
         ui.label(
-            RichText::new("Tailcat is running; this server is visible to community clients.")
+            RichText::new("Invitation for other networks:")
                 .small()
                 .color(theme::TEXT_DIM),
         );
+        ui.add(
+            egui::Label::new(
+                RichText::new(address.clone())
+                    .monospace()
+                    .color(theme::TEXT),
+            )
+            .selectable(true),
+        );
+        ui.label(
+            RichText::new(format!("Minecraft port: {}", server.config.port))
+                .small()
+                .color(theme::TEXT_DIM),
+        );
+        ui.horizontal(|ui| {
+            if ui.button("Copy invitation").clicked() {
+                ui.ctx().copy_text(address.clone());
+            }
+            if ui.button("Stop Tailcat").clicked() {
+                let _ = cmd_tx.send(UiCommand::StopCommunityInvite {
+                    id: server.id.clone(),
+                });
+            }
+        });
         return;
     }
 

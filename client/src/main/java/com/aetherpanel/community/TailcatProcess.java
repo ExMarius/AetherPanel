@@ -47,7 +47,7 @@ public final class TailcatProcess implements AutoCloseable {
         String value = invitation.trim();
         if (value.length() < 12 || !value.startsWith("tc")
                 || value.chars().anyMatch(ch -> Character.isWhitespace(ch))) {
-            throw new IOException("Invalid Tailcat address received from the community registry.");
+            throw new IOException("Invalid Tailcat invitation. Copy the complete tc... address from AetherPanel.");
         }
         if (port < 1 || port > 65535) {
             throw new IOException("Invalid Minecraft server port: " + port);
