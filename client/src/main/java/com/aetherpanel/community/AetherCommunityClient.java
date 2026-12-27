@@ -100,7 +100,8 @@ public final class AetherCommunityClient implements ClientModInitializer {
             return;
         }
         if (registry.isEmpty()) {
-            client.setScreen(new TailcatJoinScreen(parent));
+            client.setScreen(new CommunityServerScreen(parent, List.of(),
+                    Text.literal("Community registry is not configured.")));
             return;
         }
 
@@ -155,7 +156,6 @@ public final class AetherCommunityClient implements ClientModInitializer {
         }
         if (client.world == null
                 && !(client.currentScreen instanceof ConnectScreen)
-                && !(client.currentScreen instanceof TailcatJoinScreen)
                 && !(client.currentScreen instanceof CommunityServerScreen)) {
             synchronized (AetherCommunityClient.class) {
                 if (process == current) {
@@ -205,7 +205,6 @@ public final class AetherCommunityClient implements ClientModInitializer {
                 }
                 if (client.world == null && client.currentScreen != null
                         && !(client.currentScreen instanceof ConnectScreen)
-                        && !(client.currentScreen instanceof TailcatJoinScreen)
                         && !(client.currentScreen instanceof CommunityServerScreen)) {
                     Screen parent = client.currentScreen;
                     String address = servers.stream()
@@ -230,13 +229,7 @@ public final class AetherCommunityClient implements ClientModInitializer {
                 .forEach(button -> button.setY(button.getY() - 24));
         Screens.getButtons(screen).add(ButtonWidget.builder(
                         Text.translatable("aethercommunity.join"),
-                        button -> {
-                            if (RegistryClient.fromEnvironment().isPresent()) {
-                                openCommunityServers(client, screen);
-                            } else {
-                                client.setScreen(new TailcatJoinScreen(screen));
-                            }
-                        })
+                        button -> openCommunityServers(client, screen))
                 .dimensions(width / 2 - 102, firstRowY, 204, 20).build());
     }
 

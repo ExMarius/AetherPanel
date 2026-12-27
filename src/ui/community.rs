@@ -1,4 +1,4 @@
-//! Community prototype: publish a server or create a Tailcat invitation.
+//! Community prototype: publish online servers to the shared registry.
 
 use eframe::egui::{self, RichText};
 
@@ -8,43 +8,51 @@ pub fn show(
     ui: &mut egui::Ui,
     server: &mut ServerUi,
     cmd_tx: &tokio::sync::mpsc::UnboundedSender<UiCommand>,
-    registry_mode: bool,
+    registry_configured: bool,
 ) {
     ui.label(
-        RichText::new("Community prototype")
+        RichText::new("Community")
             .size(18.0)
             .strong()
             .color(theme::TEXT),
     );
     ui.add_space(4.0);
-    let description = if registry_mode {
-        "Community registry: online servers are published automatically. Tailcat is loaded from the complete package."
-    } else {
-        "Panel -> invitation -> mod -> player. Tailcat is loaded automatically from the complete package."
-    };
-    ui.label(RichText::new(description).small().color(theme::TEXT_DIM));
+
+    if !registry_configured {
+        ui.label(
+            RichText::new("Community registry is not configured.")
+                .color(theme::LOG_ERROR),
+        );
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("Set AETHER_REGISTRY_URL to enable the online server list.")
+                .small()
+                .color(theme::TEXT_DIM),
+        );
+        return;
+    }
+
+    ui.label(
+        RichText::new("Online servers are published automatically to the community registry.")
+            .small()
+            .color(theme::TEXT_DIM),
+    );
     ui.add_space(8.0);
 
     let server_ready = server.status.accepts_commands();
     if !server_ready {
-        let message = if registry_mode {
-            "Start the server to publish it to the community."
-        } else {
-            "Pornește serverul din butonul Start înainte de a crea invitația."
-        };
-        ui.label(RichText::new(message).small().color(theme::TEXT_DIM));
+        ui.label(
+            RichText::new("Start the server to publish it to the community.")
+                .small()
+                .color(theme::TEXT_DIM),
+        );
         ui.add_space(6.0);
     }
 
-    let button_text = if registry_mode {
-        "Publish to community"
-    } else {
-        "Create player invitation"
-    };
     if ui
         .add_enabled(
             server_ready && !server.community_loading && server.community_invite.is_none(),
-            egui::Button::new(button_text),
+            egui::Button::new("Publish to community"),
         )
         .clicked()
     {
@@ -63,52 +71,24 @@ pub fn show(
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.spinner();
-            let message = if registry_mode {
-                "Starting Tailcat and publishing..."
-            } else {
-                "Starting Tailcat..."
-            };
-            ui.label(RichText::new(message).small().color(theme::TEXT_DIM));
+            ui.label(
+                RichText::new("Starting Tailcat and publishing...")
+                    .small()
+                    .color(theme::TEXT_DIM),
+            );
         });
     }
 
-    if let Some(address) = server.community_invite.clone() {
+    if server.community_invite.is_some() {
         ui.add_space(8.0);
-        if registry_mode {
-            ui.label(
-                RichText::new("Tailcat is running; registry publication was requested.")
-                    .small()
-                    .color(theme::TEXT_DIM),
-            );
-            if ui.button("Stop publishing").clicked() {
-                let _ = cmd_tx.send(UiCommand::StopCommunityInvite {
-                    id: server.id.clone(),
-                });
-            }
-        } else {
-            ui.label(
-                RichText::new("Invitation for the mod:")
-                    .small()
-                    .color(theme::TEXT_DIM),
-            );
-            ui.add(
-                egui::Label::new(
-                    RichText::new(address.clone())
-                        .monospace()
-                        .color(theme::TEXT),
-                )
-                .selectable(true),
-            );
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if ui.button("Copy invitation").clicked() {
-                    ui.ctx().copy_text(address.clone());
-                }
-                if ui.button("Stop invitation").clicked() {
-                    let _ = cmd_tx.send(UiCommand::StopCommunityInvite {
-                        id: server.id.clone(),
-                    });
-                }
+        ui.label(
+            RichText::new("Tailcat is running; registry publication was requested.")
+                .small()
+                .color(theme::TEXT_DIM),
+        );
+        if ui.button("Stop publishing").clicked() {
+            let _ = cmd_tx.send(UiCommand::StopCommunityInvite {
+                id: server.id.clone(),
             });
         }
     }

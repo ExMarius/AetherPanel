@@ -1,7 +1,3 @@
 {
-  "aethercommunity.join": "Connect with Tailcat",
-  "aethercommunity.invite": "Tailcat invitation (tc...)",
-  "aethercommunity.invite_hint": "Paste the invitation from AetherPanel",
-  "aethercommunity.starting": "Starting secure tunnel…",
-  "aethercommunity.connect": "Connect"
+  "aethercommunity.join": "Community servers"
 }

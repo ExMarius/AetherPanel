@@ -20,7 +20,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
     };
 
     let cmd_tx = app.cmd_tx.clone();
-    let registry_mode = app.community_registry;
+    let registry_configured = app.community_registry;
     let server = &mut app.servers[index];
     let status = server.status;
 
@@ -151,7 +151,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
         ui.selectable_value(
             &mut server.tab,
             ServerTab::Community,
-            RichText::new("Community (prototype)").strong(),
+            RichText::new("Community").strong(),
         );
     });
     ui.add_space(4.0);
@@ -174,7 +174,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
             );
         }
         ServerTab::Community => {
-            crate::ui::community::show(ui, server, &cmd_tx, registry_mode);
+            crate::ui::community::show(ui, server, &cmd_tx, registry_configured);
         }
     }
 }
