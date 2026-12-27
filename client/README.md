@@ -29,23 +29,13 @@ CI downloads the official Tailcat `v0.8.0` archives, verifies their SHA-256
 checksums, and injects the executables into `src/main/resources/tailcat` before
 running Gradle. The release JAR is the self-contained option.
 
-## Experimental WebRTC/Nostr path
+## Experimental WebRTC/Nostr code
 
-The JAR also contains a separate **WebRTC servers (experimental)** screen. It
-uses signed Nostr events for discovery/signaling and WebRTC data channels inside
-the Minecraft JVM. The original Tailcat flow remains the default community
-flow. To host, open the current single-player world, press **Esc**, choose
-**WebRTC community (experimental)**, then **Host current world (WebRTC)**. To
-join, open **Multiplayer → WebRTC servers (experimental)** on the other client
-and select the announced world. The experimental host is an integrated
-single-player world, not a dedicated server, and has not passed a two-peer
-cross-network test.
-
-Direct signaling uses NIP-44 encryption between ephemeral Nostr identities;
-public announcements are signed but readable by relays. STUN is enabled by
-default. A custom TURN server can be supplied with `aether.turn.url`,
-`aether.turn.username` and `aether.turn.password` (or the corresponding
-`AETHER_TURN_*` environment variables). No public TURN secret is bundled.
+The source tree retains an experimental WebRTC/Nostr implementation, but it is
+not registered as a client entrypoint in this build. It therefore does not add
+a WebRTC screen or alter the Tailcat flow. Use **Multiplayer → Community servers**
+for the panel/Tailcat prototype. The experimental code is not validated for
+two-peer cross-network use and should not be treated as a release feature.
 
 ## Prototype limits
 

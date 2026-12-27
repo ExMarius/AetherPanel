@@ -3,14 +3,13 @@
   "id": "aetherpanel-community",
   "version": "${version}",
   "name": "AetherPanel Community (prototype)",
-  "description": "Tailcat community flow plus an experimental in-mod WebRTC/Nostr transport.",
+  "description": "Tailcat community flow. Experimental WebRTC code is retained but disabled.",
   "authors": ["AetherPanel"],
   "license": "MIT",
   "environment": "client",
   "entrypoints": {
     "client": [
-      "com.aetherpanel.community.AetherCommunityClient",
-      "com.aetherpanel.community.WebRtcCommunityClient"
+      "com.aetherpanel.community.AetherCommunityClient"
     ]
   },
   "depends": {

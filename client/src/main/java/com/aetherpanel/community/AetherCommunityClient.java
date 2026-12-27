@@ -269,6 +269,9 @@ public final class AetherCommunityClient implements ClientModInitializer {
     }
 
     private static void addConnectButton(MinecraftClient client, MultiplayerScreen screen, int width) {
+        if (findButton(screen, "aethercommunity.join") != null) {
+            return;
+        }
         ButtonWidget direct = findButton(screen, "selectServer.direct");
         if (direct == null) {
             return;

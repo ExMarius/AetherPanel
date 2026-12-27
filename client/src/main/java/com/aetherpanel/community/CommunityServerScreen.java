@@ -32,8 +32,7 @@ public final class CommunityServerScreen extends Screen {
         this.servers = List.copyOf(newServers);
         this.status = newStatus == null ? Text.empty() : newStatus;
         this.showEmptyMessage = this.status.getString().isBlank();
-        clearChildren();
-        init();
+        clearAndInit();
     }
 
     @Override

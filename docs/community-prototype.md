@@ -69,40 +69,17 @@ For a separate shared HTTP registry, set `AETHER_REGISTRY_URL` or
 
 ## Experimental in-mod WebRTC transport
 
-The same client JAR also contains an **experimental** WebRTC data-channel
-prototype, isolated behind **Multiplayer → WebRTC servers (experimental)**.
-The original Tailcat/LAN/registry flow remains available and is not replaced
-by this change.
-
-- The experimental host is the current integrated single-player world. In
-  singleplayer, press **Esc → WebRTC community (experimental)** and then choose
-  **Host current world (WebRTC)**. It uses a separate
-  loopback-only Minecraft TCP listener and bridges one loopback TCP connection
-  per WebRTC data channel; it is not a dedicated-server or production hosting
-  solution. Stopping hosting closes only that experimental listener.
-- Discovery and signaling use signed ephemeral Nostr events on public relays.
-  Announcements are public; direct signaling uses NIP-44 encryption between
-  ephemeral identities. There is no invitation code and no application-wide
-  encryption secret.
-- WebRTC uses `webrtc-java-slim` 1.4.2 JNI libraries. The build unpacks the
-  platform native libraries into the mod JAR; no Tailcat executable is needed
-  for this experimental path.
-- STUN is configured by default. For a TURN server, set `aether.turn.url`,
-  `aether.turn.username` and `aether.turn.password` (or `AETHER_TURN_URL`,
-  `AETHER_TURN_USERNAME`, `AETHER_TURN_PASSWORD`). No public TURN credential is
-  embedded in the mod.
-- Public relays can refuse, rate-limit or lose events. NAT traversal, relay
-  availability, reconnects, multiple players, and cross-network play remain
-  unvalidated. Do not treat this screen as a production community service.
-- The experimental integrated-world listener does not currently mark the
-  server as remote through vanilla's `isRemote()` state. Opening the
-  single-player pause menu can therefore pause the world for WebRTC guests;
-  this is a known prototype limitation, not a validated hosting lifecycle.
+The WebRTC/Nostr implementation remains in the source tree for future work, but
+it is **not registered as a client entrypoint in this build**. No WebRTC screen
+is added, and the panel/Tailcat/LAN/registry flow is the only community flow
+exposed by the mod. The experimental implementation has not passed a complete
+two-PC cross-network test and must not be treated as a release feature.
 
 ## Validation
 
-CI runs the Rust tests, registry HTTP tests, client JSON, discovery and Nostr
-protocol tests, builds both complete panel packages, builds and tests the
-Fabric client, and verifies that the client JAR contains both Tailcat runtimes.
-A real two-peer WebRTC test and a two-PC LAN/reconnect test are still required
-before calling either prototype end-to-end validated.
+CI runs the Rust tests, registry HTTP tests, client JSON, discovery, Nostr
+protocol and native two-peer WebRTC integration tests, builds both complete
+panel packages, builds and tests the Fabric client, and verifies that the
+client JAR contains both Tailcat runtimes. A two-PC LAN/reconnect test is still
+required before calling the Tailcat flow end-to-end validated. The disabled
+WebRTC path also still requires a complete two-PC cross-network validation.
