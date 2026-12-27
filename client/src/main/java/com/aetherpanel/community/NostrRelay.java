@@ -67,19 +67,12 @@ public final class NostrRelay implements AutoCloseable {
     }
 
     private void accept(String json) {
-        if (closed || json == null || json.length() > 128 * 1024) {
+        if (closed) {
             return;
         }
         try {
-            JsonArray message = JsonParser.parseString(json).getAsJsonArray();
-            if (message.size() != 2 || !"EVENT".equals(message.get(0).getAsString())) {
-                return;
-            }
-            NostrProtocol.Event event = NostrProtocol.parseEvent(message.get(1).getAsJsonObject().toString());
-            if (event.topic() == null || !NostrProtocol.verify(event, event.topic())) {
-                return;
-            }
-            if (!seen.add(event.id())) {
+            NostrProtocol.Event event = parseRelayEvent(json);
+            if (event == null || !seen.add(event.id())) {
                 return;
             }
             if (seen.size() > MAX_EVENTS_IN_MEMORY) {
@@ -89,6 +82,27 @@ public final class NostrRelay implements AutoCloseable {
             eventListener.accept(event);
         } catch (RuntimeException ignored) {
             // Relays are untrusted input; malformed events must not affect the game thread.
+        }
+    }
+
+    /** Parses the relay-to-client EVENT envelope: ["EVENT", subscription, event]. */
+    static NostrProtocol.Event parseRelayEvent(String json) {
+        if (json == null || json.length() > 128 * 1024) {
+            return null;
+        }
+        try {
+            JsonArray message = JsonParser.parseString(json).getAsJsonArray();
+            if (message.size() != 3 || !"EVENT".equals(message.get(0).getAsString())
+                    || !message.get(2).isJsonObject()) {
+                return null;
+            }
+            NostrProtocol.Event event = NostrProtocol.parseEvent(message.get(2).getAsJsonObject().toString());
+            if (event.topic() == null || !NostrProtocol.verify(event, event.topic())) {
+                return null;
+            }
+            return event;
+        } catch (RuntimeException ignored) {
+            return null;
         }
     }
 
