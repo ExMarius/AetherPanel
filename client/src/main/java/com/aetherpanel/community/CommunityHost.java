@@ -1,7 +1,6 @@
 package com.aetherpanel.community;
 
 import java.io.IOException;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.List;
@@ -164,7 +163,7 @@ final class CommunityHost implements AutoCloseable {
                 for (int attempt = 0; attempt < 5; attempt++) {
                     Socket candidate = new Socket();
                     try {
-                        candidate.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 2000);
+                        candidate.connect(new InetSocketAddress("127.0.0.1", port), 2000);
                         socket = candidate;
                         last = null;
                         break;

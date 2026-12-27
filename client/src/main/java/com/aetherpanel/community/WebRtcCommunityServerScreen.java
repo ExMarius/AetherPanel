@@ -31,8 +31,7 @@ public final class WebRtcCommunityServerScreen extends Screen {
         this.servers = List.copyOf(newServers);
         this.status = newStatus == null ? Text.empty() : newStatus;
         this.page = Math.min(page, pageCount() - 1);
-        clearChildren();
-        init();
+        clearAndInit();
     }
 
     private int pageCount() {
@@ -79,8 +78,7 @@ public final class WebRtcCommunityServerScreen extends Screen {
             ButtonWidget previous = ButtonWidget.builder(Text.literal("Previous"),
                             button -> {
                                 page--;
-                                clearChildren();
-                                init();
+                                clearAndInit();
                             })
                     .dimensions(width / 2 - 152, pageY, 150, 20)
                     .build();
@@ -89,8 +87,7 @@ public final class WebRtcCommunityServerScreen extends Screen {
             ButtonWidget next = ButtonWidget.builder(Text.literal("Next"),
                             button -> {
                                 page++;
-                                clearChildren();
-                                init();
+                                clearAndInit();
                             })
                     .dimensions(width / 2 + 2, pageY, 150, 20)
                     .build();

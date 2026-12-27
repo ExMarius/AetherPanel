@@ -64,6 +64,7 @@ final class CommunityClientConnection implements AutoCloseable {
 
     void handleSignal(NostrProtocol.Message message) {
         if (closed.get() || message == null || !server.hostKey().equals(message.from())
+                || !identity.publicKey().equals(message.to())
                 || !session.equals(message.session())) {
             return;
         }

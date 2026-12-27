@@ -141,17 +141,27 @@ jobs:
           ./gradlew --no-daemon clean test build --console=plain > /tmp/aetherpanel-gradle.log 2>&1
           status=$?
           if [ "$status" -ne 0 ]; then
+            mkdir -p build
+            cp /tmp/aetherpanel-gradle.log build/gradle-failure.log
             {
               echo "## Gradle failure"
-              grep -E -C 3 'error:|symbol:|location:|FAILURE:|What went wrong|Exception|FAILED|Could not|Cannot' /tmp/aetherpanel-gradle.log | tail -160
+              grep -E -C 4 'error:|symbol:|location:|FAILURE:|What went wrong|Execution failed|Caused by|Exception|FAILED|Could not|Cannot|Duplicate|duplicate|failed' /tmp/aetherpanel-gradle.log | tail -200
               echo "## Last log lines"
               tail -80 /tmp/aetherpanel-gradle.log
             } >> "$GITHUB_STEP_SUMMARY"
-            grep -E 'error:|symbol:|location:|FAILURE:|What went wrong|Exception|FAILED|Could not|Cannot' /tmp/aetherpanel-gradle.log | head -40 | while IFS= read -r line; do
+            grep -E 'error:|symbol:|location:|FAILURE:|What went wrong|Execution failed|Caused by|Exception|FAILED|Could not|Cannot|Duplicate|duplicate|failed' /tmp/aetherpanel-gradle.log | head -50 | while IFS= read -r line; do
               echo "::error::${line//%/\%25}"
             done
           fi
           exit "$status"
+      - name: Upload Gradle failure log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-failure-log
+          path: client/build/gradle-failure.log
+          if-no-files-found: warn
+          retention-days: 7
       - name: Verify bundled Tailcat resources
         working-directory: client
         shell: bash
@@ -159,6 +169,15 @@ jobs:
           set -euo pipefail
           jar tf build/libs/aetherpanel-community-0.1.0.jar | grep -q '^tailcat/tailcat-linux-x86_64$'
           jar tf build/libs/aetherpanel-community-0.1.0.jar | grep -q '^tailcat/tailcat-windows-x86_64.exe$'
+          for native in \
+            libwebrtc-java-linux-x86_64.so \
+            libwebrtc-java-linux-aarch64.so \
+            webrtc-java-windows-x86_64.dll \
+            webrtc-java-windows-aarch64.dll \
+            libwebrtc-java-macos-x86_64.dylib \
+            libwebrtc-java-macos-aarch64.dylib; do
+            jar tf build/libs/aetherpanel-community-0.1.0.jar | grep -qx "natives/$native"
+          done
       - name: Upload client JAR
         uses: actions/upload-artifact@v4
         with:

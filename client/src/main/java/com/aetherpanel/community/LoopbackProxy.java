@@ -1,7 +1,6 @@
 package com.aetherpanel.community;
 
 import java.io.IOException;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -23,7 +22,7 @@ final class LoopbackProxy implements AutoCloseable {
     LoopbackProxy(Consumer<Socket> consumer) throws IOException {
         this.consumer = consumer;
         this.server = new ServerSocket();
-        this.server.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 1);
+        this.server.bind(new InetSocketAddress("127.0.0.1", 0), 1);
         this.port = server.getLocalPort();
         this.acceptThread = new Thread(this::acceptLoop, "aether-loopback-proxy");
         this.acceptThread.setDaemon(true);

@@ -17,7 +17,6 @@ import net.minecraft.server.ServerNetworkIo;
 import net.minecraft.server.network.ServerHandshakeNetworkHandler;
 
 import java.io.IOException;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -56,7 +55,7 @@ final class CommunityWorldListener implements AutoCloseable {
                                 new ServerHandshakeNetworkHandler(server, connection));
                     }
                 })
-                .localAddress(new InetSocketAddress(InetAddress.getLoopbackAddress(), requestedPort))
+                .localAddress(new InetSocketAddress("127.0.0.1", requestedPort))
                 .bind();
         listener = created;
         created.syncUninterruptibly();
