@@ -15,10 +15,8 @@ import net.minecraft.client.network.ServerInfo;
 import net.minecraft.client.toast.SystemToast;
 import net.minecraft.server.integrated.IntegratedServer;
 import net.minecraft.text.Text;
-import net.minecraft.world.GameMode;
 
 import java.io.IOException;
-import java.net.ServerSocket;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -209,38 +207,21 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
         }
         final long request = ++hostGeneration;
         hostStarting = true;
-        final int port;
-        try (ServerSocket socket = new ServerSocket(0)) {
-            port = socket.getLocalPort();
-        } catch (IOException e) {
-            hostStarting = false;
-            lastError = "Cannot allocate a community port: " + rootMessage(e);
-            return;
-        }
         server.execute(() -> {
             if (request != hostGeneration || !hostStarting) {
                 return;
             }
-            final boolean opened;
+            CommunityWorldListener worldListener = null;
             try {
-                // Do not grant cheats to remote players as part of this prototype.
-                opened = server.openToLan(GameMode.SURVIVAL, false, port);
-            } catch (RuntimeException e) {
-                hostStarting = false;
-                lastError = "Could not open the world: " + rootMessage(e);
-                return;
-            }
-            if (!opened) {
-                hostStarting = false;
-                lastError = "The world could not be opened for community connections.";
-                return;
-            }
-            try {
+                // Bind only to loopback. Unlike openToLan, this does not start a
+                // LAN announcement or expose the integrated world on the LAN.
+                worldListener = new CommunityWorldListener(server, 0);
+                int port = worldListener.port();
                 CommunityHost created = new CommunityHost(currentDirectory.identity(),
                         currentDirectory.relay(), "AetherPanel WebRTC World", port, error -> {
                             status = error;
                             refreshFromNetwork();
-                        });
+                        }, worldListener);
                 minecraft.execute(() -> {
                     if (request != hostGeneration) {
                         created.close();
@@ -253,7 +234,10 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
                     created.start();
                     refreshCommunityScreen(minecraft);
                 });
-            } catch (RuntimeException e) {
+            } catch (IOException | RuntimeException e) {
+                if (worldListener != null) {
+                    worldListener.close();
+                }
                 hostStarting = false;
                 lastError = "Could not publish the world: " + rootMessage(e);
             }

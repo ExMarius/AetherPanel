@@ -75,9 +75,10 @@ The original Tailcat/LAN/registry flow remains available and is not replaced
 by this change.
 
 - The experimental host is the current integrated single-player world. Open
-  **Host current world (WebRTC)** from that screen. It uses the normal Minecraft
-  LAN listener internally and bridges one loopback TCP connection per WebRTC
-  data channel; it is not a dedicated-server or production hosting solution.
+  **Host current world (WebRTC)** from that screen. It uses a separate
+  loopback-only Minecraft TCP listener and bridges one loopback TCP connection
+  per WebRTC data channel; it is not a dedicated-server or production hosting
+  solution. Stopping hosting closes only that experimental listener.
 - Discovery and signaling use signed ephemeral Nostr events on public relays.
   Announcements are public; direct signaling uses NIP-44 encryption between
   ephemeral identities. There is no invitation code and no application-wide

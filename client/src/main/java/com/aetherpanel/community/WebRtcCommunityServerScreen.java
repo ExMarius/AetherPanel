@@ -76,24 +76,26 @@ public final class WebRtcCommunityServerScreen extends Screen {
 
         if (pageCount() > 1) {
             int pageY = center + 70;
-            addDrawableChild(ButtonWidget.builder(Text.literal("Previous"),
+            ButtonWidget previous = ButtonWidget.builder(Text.literal("Previous"),
                             button -> {
                                 page--;
                                 clearChildren();
                                 init();
                             })
                     .dimensions(width / 2 - 152, pageY, 150, 20)
-                    .active(page > 0)
-                    .build());
-            addDrawableChild(ButtonWidget.builder(Text.literal("Next"),
+                    .build();
+            previous.active = page > 0;
+            addDrawableChild(previous);
+            ButtonWidget next = ButtonWidget.builder(Text.literal("Next"),
                             button -> {
                                 page++;
                                 clearChildren();
                                 init();
                             })
                     .dimensions(width / 2 + 2, pageY, 150, 20)
-                    .active(page + 1 < pageCount())
-                    .build());
+                    .build();
+            next.active = page + 1 < pageCount();
+            addDrawableChild(next);
         }
 
         int bottom = height - 28;

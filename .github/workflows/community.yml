@@ -143,11 +143,11 @@ jobs:
           if [ "$status" -ne 0 ]; then
             {
               echo "## Gradle failure"
-              grep -E -C 3 'error:|FAILURE:|What went wrong|Exception|FAILED|Could not|Cannot' /tmp/aetherpanel-gradle.log | tail -160
+              grep -E -C 3 'error:|symbol:|location:|FAILURE:|What went wrong|Exception|FAILED|Could not|Cannot' /tmp/aetherpanel-gradle.log | tail -160
               echo "## Last log lines"
               tail -80 /tmp/aetherpanel-gradle.log
             } >> "$GITHUB_STEP_SUMMARY"
-            grep -E 'error:|FAILURE:|What went wrong|Exception|FAILED|Could not|Cannot' /tmp/aetherpanel-gradle.log | head -40 | while IFS= read -r line; do
+            grep -E 'error:|symbol:|location:|FAILURE:|What went wrong|Exception|FAILED|Could not|Cannot' /tmp/aetherpanel-gradle.log | head -40 | while IFS= read -r line; do
               echo "::error::${line//%/\%25}"
             done
           fi
@@ -169,6 +169,9 @@ jobs:
 
   publish:
     name: Publish prototype release
+    # Keep the unvalidated WebRTC prototype out of automatic prerelease assets.
+    # A maintainer can still publish explicitly through workflow_dispatch.
+    if: github.event_name == 'workflow_dispatch'
     needs: [rust-tests, panel-build, client-build]
     runs-on: ubuntu-latest
     steps:
