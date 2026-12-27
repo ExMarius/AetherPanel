@@ -208,7 +208,11 @@ public final class AetherCommunityClient implements ClientModInitializer {
                         && !(client.currentScreen instanceof TailcatJoinScreen)
                         && !(client.currentScreen instanceof CommunityServerScreen)) {
                     Screen parent = client.currentScreen;
-                    String address = lastAddress == null ? servers.get(0).address() : lastAddress;
+                    String address = servers.stream()
+                            .filter(entry -> entry.address().equals(lastAddress))
+                            .findFirst()
+                            .orElse(servers.get(0))
+                            .address();
                     join(client, parent, address);
                 }
             });

@@ -69,7 +69,11 @@ public final class RegistryClient {
                         return List.of();
                     }
                     for (ServerEntry entry : entries) {
-                        if (entry == null || entry.address() == null || !entry.address().startsWith("tc")) {
+                        if (entry == null
+                                || entry.id() == null || entry.id().isBlank()
+                                || entry.name() == null || entry.name().isBlank()
+                                || entry.address() == null || !entry.address().startsWith("tc")
+                                || entry.port() < 1 || entry.port() > 65535) {
                             throw new CompletionException(new IOException("Invalid server in registry response"));
                         }
                     }
