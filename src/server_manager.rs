@@ -827,6 +827,10 @@ impl Manager {
                 id: id.clone(),
                 line: "[Aether] Restarting...".to_string(),
             });
+            self.events.emit(DaemonEvent::Status {
+                id: id.clone(),
+                status: ServerStatus::Offline,
+            });
             self.start_server(id, dir, config).await;
         } else {
             self.events.emit(DaemonEvent::Resources {
