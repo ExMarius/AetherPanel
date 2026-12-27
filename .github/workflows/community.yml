@@ -43,11 +43,13 @@ jobs:
           run-id: "52043322256"
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: List release files
+        run: ls -laR dist
+
       - name: Publish public initial prototype release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: community-initial-prototype
-          target_commitish: dfe03d1aa6acfbe6f381be36a217a4db46540419
           name: AetherPanel Initial Community Prototype
           prerelease: true
           files: dist/*
