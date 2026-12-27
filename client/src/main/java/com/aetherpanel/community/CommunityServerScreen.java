@@ -14,11 +14,13 @@ public final class CommunityServerScreen extends Screen {
     private final Screen parent;
     private final List<RegistryClient.ServerEntry> servers;
     private final Text status;
+    private final boolean showEmptyMessage;
 
     public CommunityServerScreen(Screen parent, List<RegistryClient.ServerEntry> servers, Text status) {
         super(Text.literal("AetherPanel Community"));
         this.parent = parent;
         this.servers = servers;
+        this.showEmptyMessage = status == null || status.getString().isBlank();
         this.status = status == null ? Text.empty() : status;
     }
 
@@ -47,7 +49,7 @@ public final class CommunityServerScreen extends Screen {
     }
 
     private void connect(RegistryClient.ServerEntry entry) {
-        AetherCommunityClient.join(client, parent, entry.address());
+        AetherCommunityClient.join(client, parent, entry.address(), entry.port());
     }
 
     @Override
@@ -62,7 +64,7 @@ public final class CommunityServerScreen extends Screen {
         super.render(context, mouseX, mouseY, delta);
         context.drawCenteredTextWithShadow(textRenderer, title, width / 2, height / 2 - 110, 0xffffff);
         context.drawCenteredTextWithShadow(textRenderer, status, width / 2, height / 2 + 55, 0xffaaaa);
-        if (servers.isEmpty()) {
+        if (servers.isEmpty() && showEmptyMessage) {
             context.drawCenteredTextWithShadow(
                     textRenderer, Text.literal("No online community servers found."),
                     width / 2, height / 2 + 80, 0xffffff);

@@ -17,4 +17,9 @@ class TailcatProcessTest {
         assertNull(TailcatProcess.parseForwardAddress("# Selected bootstrap relay region 302"));
         assertNull(TailcatProcess.parseForwardAddress("tailcat forward 25565"));
     }
+
+    @Test
+    void usesThePublishedServerPort() {
+        assertEquals("0:25566", TailcatProcess.portMapping(25566));
+    }
 }

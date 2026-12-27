@@ -43,11 +43,14 @@ public final class TailcatProcess implements AutoCloseable {
         });
     }
 
-    public static TailcatProcess start(String invitation) throws IOException {
+    public static TailcatProcess start(String invitation, int port) throws IOException {
         String value = invitation.trim();
         if (value.length() < 12 || !value.startsWith("tc")
                 || value.chars().anyMatch(ch -> Character.isWhitespace(ch))) {
             throw new IOException("Invalid Tailcat invitation. Copy the complete tc... address from AetherPanel.");
+        }
+        if (port < 1 || port > 65535) {
+            throw new IOException("Invalid Minecraft server port: " + port);
         }
 
         String executable = System.getenv("AETHER_TAILCAT");
@@ -67,7 +70,7 @@ public final class TailcatProcess implements AutoCloseable {
                 "forward",
                 "--bind=127.0.0.1",
                 value,
-                "0:25565"));
+                portMapping(port)));
         try {
             return new TailcatProcess(new ProcessBuilder(command).start());
         } catch (IOException e) {
@@ -176,6 +179,13 @@ public final class TailcatProcess implements AutoCloseable {
     static String parseForwardAddress(String line) {
         Matcher matcher = FORWARDING.matcher(line);
         return matcher.find() ? matcher.group(1) : null;
+    }
+
+    static String portMapping(int port) {
+        if (port < 1 || port > 65535) {
+            throw new IllegalArgumentException("Invalid Minecraft server port: " + port);
+        }
+        return "0:" + port;
     }
 
     private void drainStdout() {

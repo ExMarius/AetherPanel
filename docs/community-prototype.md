@@ -8,15 +8,16 @@ client can display those servers instead of asking for an invitation code.
 
 The registry is a separate, small prototype service in `registry/`. It is not
 deployed publicly by this repository. A reachable registry URL is required for
-cross-PC discovery.
+cross-PC discovery; `127.0.0.1` on each computer refers to that computer itself,
+so the panel and client must use the same address of the registry host.
 
 ## Host: AetherPanel
 
 - Download and extract the complete Windows `.zip` or Linux `.tar.gz` package.
   Tailcat is included next to the panel executable.
 - Set `AETHER_REGISTRY_URL` to the registry endpoint.
-- The **Community** tab publishes online servers automatically when the registry
-  is configured, independently of the visible tab.
+- The **Community** tab publishes servers automatically when they reach the
+  **Online** state and the registry is configured, independently of the visible tab.
 - Tailcat is started as a child process and its address is registered with the
   server name and port. Stopping the server removes the registry entry.
 - Without a registry URL the panel shows a configuration message; it does not

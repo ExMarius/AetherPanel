@@ -39,7 +39,7 @@ pub fn show(
     );
     ui.add_space(8.0);
 
-    let server_ready = server.status.accepts_commands();
+    let server_ready = server.status == crate::models::ServerStatus::Online;
     if !server_ready {
         ui.label(
             RichText::new("Start the server to publish it to the community.")

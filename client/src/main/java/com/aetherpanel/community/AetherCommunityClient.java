@@ -52,14 +52,14 @@ public final class AetherCommunityClient implements ClientModInitializer {
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> stop());
     }
 
-    public static CompletableFuture<Void> join(MinecraftClient client, Screen parent, String invitation) {
+    public static CompletableFuture<Void> join(MinecraftClient client, Screen parent, String invitation, int port) {
         final TailcatProcess started;
         synchronized (AetherCommunityClient.class) {
             manualStop = false;
             lastAddress = invitation;
             stopLocked();
             try {
-                started = TailcatProcess.start(invitation);
+                started = TailcatProcess.start(invitation, port);
             } catch (IOException e) {
                 return CompletableFuture.failedFuture(e);
             }
@@ -207,12 +207,11 @@ public final class AetherCommunityClient implements ClientModInitializer {
                         && !(client.currentScreen instanceof ConnectScreen)
                         && !(client.currentScreen instanceof CommunityServerScreen)) {
                     Screen parent = client.currentScreen;
-                    String address = servers.stream()
+                    RegistryClient.ServerEntry selected = servers.stream()
                             .filter(entry -> entry.address().equals(lastAddress))
                             .findFirst()
-                            .orElse(servers.get(0))
-                            .address();
-                    join(client, parent, address);
+                            .orElse(servers.get(0));
+                    join(client, parent, selected.address(), selected.port());
                 }
             });
         });

@@ -2,7 +2,7 @@
 //!
 //! The registry is deliberately separate from the desktop panel. Set
 //! `AETHER_REGISTRY_URL` to enable automatic publication; without it the
-//! original invitation flow remains unchanged.
+//! community UI shows a configuration message and publication is disabled.
 
 use std::time::Duration;
 
