@@ -8,6 +8,7 @@ on:
 permissions:
   contents: read
   actions: write
+  issues: write
 
 jobs:
   rust-tests:
@@ -30,8 +31,31 @@ jobs:
           distribution: temurin
           java-version: '21'
       - name: Test and build client
+        id: build
         working-directory: client
-        run: ./gradlew --no-daemon clean test build
+        shell: bash
+        run: |
+          set +e
+          ./gradlew --no-daemon clean test build > /tmp/aether-client-build.log 2>&1
+          status=$?
+          cat /tmp/aether-client-build.log
+          exit "$status"
+      - name: Publish client build log
+        if: always() && steps.build.outcome == 'failure'
+        uses: actions/github-script@v7
+        env:
+          PR_NUMBER: '1'
+        with:
+          script: |
+            const fs = require('fs');
+            const log = fs.readFileSync('/tmp/aether-client-build.log', 'utf8');
+            const body = '```text\n' + log.slice(-30000) + '\n```';
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: Number(process.env.PR_NUMBER),
+              body
+            });
       - name: Upload client JAR
         uses: actions/upload-artifact@v4
         with:
