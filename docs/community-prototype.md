@@ -74,8 +74,9 @@ prototype, isolated behind **Multiplayer → WebRTC servers (experimental)**.
 The original Tailcat/LAN/registry flow remains available and is not replaced
 by this change.
 
-- The experimental host is the current integrated single-player world. Open
-  **Host current world (WebRTC)** from that screen. It uses a separate
+- The experimental host is the current integrated single-player world. In
+  singleplayer, press **Esc → WebRTC community (experimental)** and then choose
+  **Host current world (WebRTC)**. It uses a separate
   loopback-only Minecraft TCP listener and bridges one loopback TCP connection
   per WebRTC data channel; it is not a dedicated-server or production hosting
   solution. Stopping hosting closes only that experimental listener.

@@ -6,6 +6,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
 import net.fabricmc.fabric.api.client.screen.v1.Screens;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.GameMenuScreen;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.screen.multiplayer.ConnectScreen;
 import net.minecraft.client.gui.screen.multiplayer.MultiplayerScreen;
@@ -46,6 +47,8 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
         ScreenEvents.AFTER_INIT.register((minecraft, screen, width, height) -> {
             if (screen instanceof MultiplayerScreen multiplayer) {
                 addConnectButton(minecraft, multiplayer, width, height);
+            } else if (screen instanceof GameMenuScreen gameMenu && minecraft.getServer() != null) {
+                addGameMenuButton(minecraft, gameMenu, width, height);
             }
         });
         ClientTickEvents.END_CLIENT_TICK.register(WebRtcCommunityClient::tick);
@@ -282,6 +285,17 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
             directory.close();
             directory = null;
         }
+    }
+
+    private static void addGameMenuButton(MinecraftClient minecraft, GameMenuScreen screen,
+                                          int width, int height) {
+        String label = "WebRTC community (experimental)";
+        if (findButtonByLabel(screen, label) != null) {
+            return;
+        }
+        Screens.getButtons(screen).add(ButtonWidget.builder(Text.literal(label),
+                        button -> openCommunityServers(minecraft, screen))
+                .dimensions(width / 2 - 102, height - 28, 204, 20).build());
     }
 
     private static void addConnectButton(MinecraftClient minecraft, MultiplayerScreen screen,

@@ -34,8 +34,12 @@ running Gradle. The release JAR is the self-contained option.
 The JAR also contains a separate **WebRTC servers (experimental)** screen. It
 uses signed Nostr events for discovery/signaling and WebRTC data channels inside
 the Minecraft JVM. The original Tailcat flow remains the default community
-flow. The experimental host is an integrated single-player world, not a
-dedicated server, and has not passed a two-peer cross-network test.
+flow. To host, open the current single-player world, press **Esc**, choose
+**WebRTC community (experimental)**, then **Host current world (WebRTC)**. To
+join, open **Multiplayer → WebRTC servers (experimental)** on the other client
+and select the announced world. The experimental host is an integrated
+single-player world, not a dedicated server, and has not passed a two-peer
+cross-network test.
 
 Direct signaling uses NIP-44 encryption between ephemeral Nostr identities;
 public announcements are signed but readable by relays. STUN is enabled by
