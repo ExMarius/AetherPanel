@@ -38,6 +38,19 @@ running Gradle. A source build without those generated resources falls back to
 `tailcat`/`tailcat.exe` in `PATH` or `AETHER_TAILCAT`; the release JAR is the
 self-contained option.
 
+## Optional automatic server list
+
+Set `AETHER_REGISTRY_URL` (or `-Daether.registry.url`) to the address of the
+prototype registry in `registry/`. The Multiplayer button then opens a list of
+published servers instead of requesting an invitation code. Automatic connect
+and reconnect run on a 15-second cycle when no world or manual screen is active; disable them
+with `AETHER_AUTO_CONNECT=false` or `-Daether.autoConnect=false`.
+
+Without a registry URL, the original invitation screen remains available. The
+registry is an in-memory prototype without authentication, TLS, persistence, or
+rate limiting; a public cross-PC deployment needs those controls and a reachable
+HTTPS endpoint.
+
 ## Prototype limits
 
 - Only Minecraft 1.21.1/Fabric and Windows/Linux x64 runtimes are targeted.

@@ -10,7 +10,7 @@ use tokio::sync::mpsc;
 use crate::{
     config::{AppConfig, AppPaths, build_create_request, load_server_config},
     models::*,
-    server_manager,
+    registry, server_manager,
     ui::{
         console::{self, LogEntry},
         create_server::CreateDialog,
@@ -69,6 +69,7 @@ pub struct ServerUi {
     pub tab: ServerTab,
     pub community_invite: Option<String>,
     pub community_loading: bool,
+    pub community_auto_started: bool,
     pub community_error: Option<String>,
 }
 
@@ -88,6 +89,7 @@ impl ServerUi {
             tab: ServerTab::Console,
             community_invite: None,
             community_loading: false,
+            community_auto_started: false,
             community_error: None,
         }
     }
@@ -103,6 +105,7 @@ pub struct CreatingState {
 pub struct AetherApp {
     pub paths: AppPaths,
     pub app_config: AppConfig,
+    pub community_registry: bool,
     pub cmd_tx: mpsc::UnboundedSender<UiCommand>,
     events_rx: Receiver<DaemonEvent>,
     pub servers: Vec<ServerUi>,
@@ -163,6 +166,7 @@ impl AetherApp {
         Self {
             paths,
             app_config,
+            community_registry: registry::is_configured(),
             cmd_tx,
             events_rx,
             servers,
@@ -295,6 +299,7 @@ impl AetherApp {
                 if let Some(server) = self.server_mut(&id) {
                     server.community_invite = Some(address);
                     server.community_loading = false;
+                    server.community_auto_started = true;
                     server.community_error = None;
                 }
                 self.push_log(&id, "[Aether] Player invitation ready.".to_string());
@@ -303,6 +308,7 @@ impl AetherApp {
                 if let Some(server) = self.server_mut(&id) {
                     server.community_invite = None;
                     server.community_loading = false;
+                    server.community_auto_started = true;
                     server.community_error = Some(message.clone());
                 }
                 self.push_log(&id, format!("[Aether] ERROR {message}"));
@@ -311,6 +317,7 @@ impl AetherApp {
                 if let Some(server) = self.server_mut(&id) {
                     server.community_invite = None;
                     server.community_loading = false;
+                    server.community_auto_started = true;
                     server.community_error = None;
                 }
                 self.push_log(&id, "[Aether] Player invitation stopped.".to_string());
@@ -318,6 +325,11 @@ impl AetherApp {
             DaemonEvent::Status { id, status } => {
                 if let Some(server) = self.server_mut(&id) {
                     server.status = status;
+                    if status == ServerStatus::Offline {
+                        server.community_invite = None;
+                        server.community_loading = false;
+                        server.community_auto_started = false;
+                    }
                 }
             }
             DaemonEvent::Resources {
@@ -459,6 +471,36 @@ impl AetherApp {
     }
 }
 
+impl AetherApp {
+    /// Publish each online server once per run when the optional registry is
+    /// configured. This runs independently of which tab is visible.
+    fn auto_publish_community_servers(&mut self) {
+        if !self.community_registry {
+            return;
+        }
+        let mut requests = Vec::new();
+        for server in &mut self.servers {
+            if server.status.accepts_commands()
+                && !server.community_loading
+                && server.community_invite.is_none()
+                && !server.community_auto_started
+            {
+                server.community_auto_started = true;
+                server.community_loading = true;
+                server.community_error = None;
+                requests.push(UiCommand::CreateCommunityInvite {
+                    id: server.id.clone(),
+                    name: server.config.name.clone(),
+                    port: server.config.port,
+                });
+            }
+        }
+        for request in requests {
+            let _ = self.cmd_tx.send(request);
+        }
+    }
+}
+
 impl eframe::App for AetherApp {
     /// Called before every pass. Draining events here keeps the UI state fresh
     /// even when the window is hidden.
@@ -466,6 +508,7 @@ impl eframe::App for AetherApp {
         while let Ok(event) = self.events_rx.try_recv() {
             self.handle_event(event);
         }
+        self.auto_publish_community_servers();
 
         // The executable was replaced: start the new binary and close this one.
         if self.update_ready.take().is_some() {

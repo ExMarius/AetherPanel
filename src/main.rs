@@ -8,6 +8,7 @@ mod files;
 mod java;
 mod models;
 mod paper;
+mod registry;
 mod server_manager;
 mod ui;
 mod update;

@@ -61,6 +61,26 @@ build made without those generated resources falls back to `PATH` or
 The host and client use the same raw Tailcat address format; no `mcl1_` wrapper
 is needed for the CLI-based client.
 
+## Optional automatic registry prototype
+
+Set `AETHER_REGISTRY_URL` on the panel and client to enable the next prototype
+step. The registry implementation and its tests are in `registry/`.
+
+- With a registry configured, the panel starts Tailcat for online servers and
+  publishes their names and Tailcat addresses automatically, independently of
+  the visible tab.
+- The client's Multiplayer button opens a list of published servers instead of
+  asking for an invitation code. The client can also auto-connect and retry on
+  a 15-second registry cycle when no world or manual screen is active.
+- Set `AETHER_AUTO_CONNECT=false` (or `-Daether.autoConnect=false`) to keep the
+  list but disable automatic connection.
+- Without `AETHER_REGISTRY_URL`, the original invitation flow is unchanged.
+
+The registry is intentionally a small in-memory prototype. It has no
+authentication, TLS, persistence, or rate limiting, and this repository does not
+deploy a public registry. A cross-PC deployment needs a reachable HTTPS registry
+with an identity/authorization layer before it can be considered production-ready.
+
 ## Security and limitations
 
 - Treat the invitation as a secret. Do not publish it in public DNS, chat, or

@@ -20,7 +20,7 @@ use tokio::{
 
 use crate::{
     config::{AIKAR_FLAGS, ZGC_FLAGS, save_server_config, slugify, write_base_files},
-    community, files, java,
+    community, files, java, registry,
     models::*,
     paper, update,
 };
@@ -85,6 +85,8 @@ struct Manager {
     running: HashMap<ServerId, Running>,
     restart_queue: HashMap<ServerId, (PathBuf, ServerConfig)>,
     community: HashMap<ServerId, community::Session>,
+    community_hosts: HashMap<ServerId, (String, u16)>,
+    registry: Option<registry::RegistryClient>,
     system: Option<System>,
 }
 
@@ -104,6 +106,8 @@ impl Manager {
             running: HashMap::new(),
             restart_queue: HashMap::new(),
             community: HashMap::new(),
+            community_hosts: HashMap::new(),
+            registry: registry::RegistryClient::from_env(),
             system: System::new().ok(),
         }
     }
@@ -148,7 +152,32 @@ impl Manager {
                         Some(InternalEvent::CommunityAddress { id, address }) => {
                             if let Some(session) = self.community.get_mut(&id) {
                                 session.address = Some(address.clone());
-                                self.events.emit(DaemonEvent::CommunityInvite { id, address });
+                                self.events.emit(DaemonEvent::CommunityInvite {
+                                    id: id.clone(),
+                                    address: address.clone(),
+                                });
+                                if let (Some(registry_client), Some((name, port))) = (
+                                    self.registry.clone(),
+                                    self.community_hosts.get(&id).cloned(),
+                                ) {
+                                    let entry = registry::entry(&id, name, address, port);
+                                    let events = self.events.clone();
+                                    tokio::spawn(async move {
+                                        match registry_client.register(&entry).await {
+                                            Ok(()) => events.emit(DaemonEvent::Log {
+                                                id: id.clone(),
+                                                line: "[Community] Server published to the registry."
+                                                    .to_string(),
+                                            }),
+                                            Err(err) => events.emit(DaemonEvent::Log {
+                                                id,
+                                                line: format!(
+                                                    "[Community] ERROR registry publication failed: {err:#}"
+                                                ),
+                                            }),
+                                        }
+                                    });
+                                }
                             }
                         }
                         Some(InternalEvent::CommunityLog { id, line }) => {
@@ -195,8 +224,8 @@ impl Manager {
             UiCommand::SendCommand { id, line } => {
                 self.send_line(&id, &line).await;
             }
-            UiCommand::CreateCommunityInvite { id, port } => {
-                self.create_community_invite(id, port).await;
+            UiCommand::CreateCommunityInvite { id, name, port } => {
+                self.create_community_invite(id, name, port).await;
             }
             UiCommand::StopCommunityInvite { id } => {
                 self.stop_community_invite(&id);
@@ -306,7 +335,7 @@ impl Manager {
         false
     }
 
-    async fn create_community_invite(&mut self, id: ServerId, port: u16) {
+    async fn create_community_invite(&mut self, id: ServerId, name: String, port: u16) {
         if self.community.contains_key(&id) {
             self.events.emit(DaemonEvent::CommunityInviteError {
                 id,
@@ -315,6 +344,7 @@ impl Manager {
             });
             return;
         }
+        self.community_hosts.insert(id.clone(), (name, port));
         match community::start(port).await {
             Ok((session, mut lines)) => {
                 self.community.insert(id.clone(), session);
@@ -345,6 +375,7 @@ impl Manager {
                 });
             }
             Err(err) => {
+                self.community_hosts.remove(&id);
                 self.events.emit(DaemonEvent::CommunityInviteError {
                     id,
                     message: format!("{err:#}"),
@@ -353,15 +384,34 @@ impl Manager {
         }
     }
 
+    fn unregister_community(&self, id: &ServerId) {
+        if let Some(registry_client) = self.registry.clone() {
+            let registry_id = registry::registry_id(id);
+            tokio::spawn(async move {
+                if let Err(err) = registry_client.unregister(&registry_id).await {
+                    tracing::warn!("cannot unregister community server: {err:#}");
+                }
+            });
+        }
+    }
+
     fn stop_community_session(&mut self, id: &ServerId) {
+        self.unregister_community(id);
+        self.community_hosts.remove(id);
         if let Some(mut session) = self.community.remove(id) {
             let _ = session.child.start_kill();
         }
     }
 
     fn stop_community_invite(&mut self, id: &ServerId) {
-        if self.community.contains_key(id) {
+        let had_session = self.community.contains_key(id);
+        if had_session {
             self.stop_community_session(id);
+        } else {
+            self.unregister_community(id);
+            self.community_hosts.remove(id);
+        }
+        if had_session {
             self.events
                 .emit(DaemonEvent::CommunityInviteStopped { id: id.clone() });
         }
@@ -742,7 +792,7 @@ impl Manager {
         }
 
         for (id, message) in community_errors {
-            self.community.remove(&id);
+            self.stop_community_session(&id);
             self.events
                 .emit(DaemonEvent::CommunityInviteError { id, message });
         }
@@ -847,10 +897,19 @@ impl Manager {
     }
 
     async fn shutdown_all(&mut self) {
-        for session in self.community.values_mut() {
-            let _ = session.child.start_kill();
+        let community_ids: Vec<ServerId> = self.community.keys().cloned().collect();
+        for id in community_ids {
+            if let Some(registry_client) = self.registry.clone() {
+                let _ = registry_client
+                    .unregister(&registry::registry_id(&id))
+                    .await;
+            }
+            if let Some(mut session) = self.community.remove(&id) {
+                let _ = session.child.start_kill();
+            }
         }
         self.community.clear();
+        self.community_hosts.clear();
         for running in self.running.values_mut() {
             let _ = running.child.start_kill();
         }

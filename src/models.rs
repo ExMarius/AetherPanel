@@ -173,6 +173,7 @@ pub enum UiCommand {
     /// Start the host-side Tailcat process for the community prototype.
     CreateCommunityInvite {
         id: ServerId,
+        name: String,
         port: u16,
     },
     StopCommunityInvite {

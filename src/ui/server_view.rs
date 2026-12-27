@@ -20,6 +20,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
     };
 
     let cmd_tx = app.cmd_tx.clone();
+    let registry_mode = app.community_registry;
     let server = &mut app.servers[index];
     let status = server.status;
 
@@ -173,7 +174,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
             );
         }
         ServerTab::Community => {
-            crate::ui::community::show(ui, server, &cmd_tx);
+            crate::ui::community::show(ui, server, &cmd_tx, registry_mode);
         }
     }
 }
