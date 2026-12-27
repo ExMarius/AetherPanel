@@ -27,6 +27,7 @@ You do not need to install Java: when no Java 25 is found, the app offers a one-
 - Live console: stdout and stderr, ANSI colors removed, INFO/WARN/ERROR colors, auto-scroll, circular buffer limited to 5000 lines, command input with history (Up / Down).
 - Live RAM/CPU for the Java process of the selected server.
 - Everything blocking (processes, logs, downloads, sysinfo) runs on a separate `tokio` runtime; the UI never blocks. UI and runtime talk through `tokio::sync::mpsc` (UI to runtime) and `crossbeam-channel` (runtime to UI).
+- Community prototype: a per-server **Community (prototype)** tab starts Tailcat and copies a player invitation. The matching Fabric client prototype is in `client/`; see `docs/community-prototype.md` for build steps, prerequisites, and security limits.
 
 Planned next steps (architecture already supports them): server settings tab, file manager and editor, `.zip` backups, more eggs (Purpur, Vanilla, Fabric), plugin/version management.
 
@@ -43,17 +44,24 @@ src/
   files.rs             safe server folder paths, list/read/write/delete
   update.rs            GitHub release check + self-replace update
   server_manager.rs    async actor: child processes, stdin, stdout/stderr, stop/kill/restart, sysinfo, server creation, Java install, file ops, update
+  community.rs         Tailcat child process, fresh invitation key and output parser (prototype)
   app.rs               AetherApp state, event handling, eframe::App implementation
   ui/
     mod.rs
     theme.rs           dark theme, colors, card frame
     sidebar.rs         server list, New Server button, update banner
-    server_view.rs     header, Start/Restart/Stop/Kill, RAM/CPU cards, Console/Files tabs
+    server_view.rs     header, Start/Restart/Stop/Kill, RAM/CPU cards, Console/Files/Community tabs
+    community.rs       Community prototype invitation controls
     console.rs         circular log buffer, log colors, command input
     files.rs           Files tab, delete confirmation, text editor window
     dialogs.rs         Java 21 install popup, update confirmation and progress
     create_server.rs   New Server dialog + progress window
     folder_picker.rs   small in-app folder browser
+
+client/                 Fabric 1.21.1 client prototype (Tailcat forward + join UI)
+  src/main/java/        Multiplayer invitation screen and Tailcat process management
+  src/test/java/        Tailcat forward output parser tests
+  README.md             client build, install, and test instructions
 ```
 
 ## Files written on disk

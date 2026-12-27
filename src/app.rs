@@ -26,6 +26,7 @@ const EVENT_CHANNEL_CAPACITY: usize = 16_384;
 pub enum ServerTab {
     Console,
     Files,
+    Community,
 }
 
 /// State of the Files tab for the selected server.
@@ -66,6 +67,9 @@ pub struct ServerUi {
     pub history: Vec<String>,
     pub history_index: Option<usize>,
     pub tab: ServerTab,
+    pub community_invite: Option<String>,
+    pub community_loading: bool,
+    pub community_error: Option<String>,
 }
 
 impl ServerUi {
@@ -82,6 +86,9 @@ impl ServerUi {
             history: Vec::new(),
             history_index: None,
             tab: ServerTab::Console,
+            community_invite: None,
+            community_loading: false,
+            community_error: None,
         }
     }
 }
@@ -284,6 +291,30 @@ impl AetherApp {
     fn handle_event(&mut self, event: DaemonEvent) {
         match event {
             DaemonEvent::Log { id, line } => self.push_log(&id, line),
+            DaemonEvent::CommunityInvite { id, address } => {
+                if let Some(server) = self.server_mut(&id) {
+                    server.community_invite = Some(address);
+                    server.community_loading = false;
+                    server.community_error = None;
+                }
+                self.push_log(&id, "[Aether] Player invitation ready.".to_string());
+            }
+            DaemonEvent::CommunityInviteError { id, message } => {
+                if let Some(server) = self.server_mut(&id) {
+                    server.community_invite = None;
+                    server.community_loading = false;
+                    server.community_error = Some(message.clone());
+                }
+                self.push_log(&id, format!("[Aether] ERROR {message}"));
+            }
+            DaemonEvent::CommunityInviteStopped { id } => {
+                if let Some(server) = self.server_mut(&id) {
+                    server.community_invite = None;
+                    server.community_loading = false;
+                    server.community_error = None;
+                }
+                self.push_log(&id, "[Aether] Player invitation stopped.".to_string());
+            }
             DaemonEvent::Status { id, status } => {
                 if let Some(server) = self.server_mut(&id) {
                     server.status = status;

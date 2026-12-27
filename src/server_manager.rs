@@ -20,7 +20,7 @@ use tokio::{
 
 use crate::{
     config::{AIKAR_FLAGS, ZGC_FLAGS, save_server_config, slugify, write_base_files},
-    files, java,
+    community, files, java,
     models::*,
     paper, update,
 };
@@ -31,6 +31,8 @@ const PROCESS_TICK: Duration = Duration::from_millis(250);
 const RESOURCE_TICK: Duration = Duration::from_secs(1);
 /// Time a server gets to stop gracefully after the `stop` command.
 const STOP_TIMEOUT: Duration = Duration::from_secs(20);
+/// Tailcat should print its invitation immediately after startup.
+const COMMUNITY_START_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Start the manager task. Must be called inside a tokio runtime.
 pub fn spawn(events: EventSink, data_dir: PathBuf) -> mpsc::UnboundedSender<UiCommand> {
@@ -64,6 +66,14 @@ enum InternalEvent {
         config: ServerConfig,
         java_path: PathBuf,
     },
+    CommunityAddress {
+        id: ServerId,
+        address: String,
+    },
+    CommunityLog {
+        id: ServerId,
+        line: String,
+    },
 }
 
 struct Manager {
@@ -74,6 +84,7 @@ struct Manager {
     data_dir: PathBuf,
     running: HashMap<ServerId, Running>,
     restart_queue: HashMap<ServerId, (PathBuf, ServerConfig)>,
+    community: HashMap<ServerId, community::Session>,
     system: Option<System>,
 }
 
@@ -92,6 +103,7 @@ impl Manager {
             data_dir,
             running: HashMap::new(),
             restart_queue: HashMap::new(),
+            community: HashMap::new(),
             system: System::new().ok(),
         }
     }
@@ -133,6 +145,18 @@ impl Manager {
                             });
                             self.start_server(id, dir, config).await;
                         }
+                        Some(InternalEvent::CommunityAddress { id, address }) => {
+                            if let Some(session) = self.community.get_mut(&id) {
+                                session.address = Some(address.clone());
+                                self.events.emit(DaemonEvent::CommunityInvite { id, address });
+                            }
+                        }
+                        Some(InternalEvent::CommunityLog { id, line }) => {
+                            self.events.emit(DaemonEvent::Log {
+                                id,
+                                line: format!("[Tailcat] {line}"),
+                            });
+                        }
                         None => {}
                     }
                 }
@@ -170,6 +194,12 @@ impl Manager {
             }
             UiCommand::SendCommand { id, line } => {
                 self.send_line(&id, &line).await;
+            }
+            UiCommand::CreateCommunityInvite { id, port } => {
+                self.create_community_invite(id, port).await;
+            }
+            UiCommand::StopCommunityInvite { id } => {
+                self.stop_community_invite(&id);
             }
             UiCommand::CreateServer {
                 request_id,
@@ -274,6 +304,67 @@ impl Manager {
             }
         }
         false
+    }
+
+    async fn create_community_invite(&mut self, id: ServerId, port: u16) {
+        if self.community.contains_key(&id) {
+            self.events.emit(DaemonEvent::CommunityInviteError {
+                id,
+                message: "An invitation is already active. Stop it before creating a new one."
+                    .to_string(),
+            });
+            return;
+        }
+        match community::start(port).await {
+            Ok((session, mut lines)) => {
+                self.community.insert(id.clone(), session);
+                let tx = self.internal_tx.clone();
+                let event_id = id.clone();
+                tokio::spawn(async move {
+                    while let Some(line) = lines.recv().await {
+                        if let Some(address) = community::extract_address(&line) {
+                            if tx
+                                .send(InternalEvent::CommunityAddress {
+                                    id: event_id.clone(),
+                                    address,
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        } else if tx
+                            .send(InternalEvent::CommunityLog {
+                                id: event_id.clone(),
+                                line,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+            }
+            Err(err) => {
+                self.events.emit(DaemonEvent::CommunityInviteError {
+                    id,
+                    message: format!("{err:#}"),
+                });
+            }
+        }
+    }
+
+    fn stop_community_session(&mut self, id: &ServerId) {
+        if let Some(mut session) = self.community.remove(id) {
+            let _ = session.child.start_kill();
+        }
+    }
+
+    fn stop_community_invite(&mut self, id: &ServerId) {
+        if self.community.contains_key(id) {
+            self.stop_community_session(id);
+            self.events
+                .emit(DaemonEvent::CommunityInviteStopped { id: id.clone() });
+        }
     }
 
     fn spawn_java_install(&self, id: ServerId, dir: PathBuf, config: ServerConfig) {
@@ -505,6 +596,7 @@ impl Manager {
 
     /// Ask the server to stop by writing `stop` into its stdin.
     async fn request_stop(&mut self, id: &ServerId) {
+        self.stop_community_invite(id);
         let Some(running) = self.running.get_mut(id) else {
             return;
         };
@@ -537,6 +629,7 @@ impl Manager {
     }
 
     fn kill_server(&mut self, id: &ServerId) {
+        self.stop_community_invite(id);
         let Some(running) = self.running.get_mut(id) else {
             return;
         };
@@ -619,9 +712,44 @@ impl Manager {
                 self.handle_exit(id, status).await;
             }
         }
+
+        let mut community_errors = Vec::new();
+        for (id, session) in self.community.iter_mut() {
+            match session.child.try_wait() {
+                Ok(Some(status)) => {
+                    community_errors
+                        .push((id.clone(), format!("Tailcat exited with status {status}.")));
+                }
+                Err(err) => {
+                    community_errors
+                        .push((id.clone(), format!("Cannot check Tailcat process: {err}")));
+                }
+                Ok(None)
+                    if session.address.is_none()
+                        && session.started_at.elapsed() >= COMMUNITY_START_TIMEOUT =>
+                {
+                    let _ = session.child.start_kill();
+                    community_errors.push((
+                        id.clone(),
+                        format!(
+                            "Tailcat did not create an invitation within {} seconds. Check that the executable and port are valid.",
+                            COMMUNITY_START_TIMEOUT.as_secs()
+                        ),
+                    ));
+                }
+                Ok(None) => {}
+            }
+        }
+
+        for (id, message) in community_errors {
+            self.community.remove(&id);
+            self.events
+                .emit(DaemonEvent::CommunityInviteError { id, message });
+        }
     }
 
     async fn handle_exit(&mut self, id: ServerId, status: std::process::ExitStatus) {
+        self.stop_community_invite(&id);
         self.running.remove(&id);
         let code = status
             .code()
@@ -719,6 +847,10 @@ impl Manager {
     }
 
     async fn shutdown_all(&mut self) {
+        for session in self.community.values_mut() {
+            let _ = session.child.start_kill();
+        }
+        self.community.clear();
         for running in self.running.values_mut() {
             let _ = running.child.start_kill();
         }

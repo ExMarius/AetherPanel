@@ -3,3 +3,5 @@
 *.log
 /aetherpanel-data
 /servers
+/client/build/
+/client/.gradle/

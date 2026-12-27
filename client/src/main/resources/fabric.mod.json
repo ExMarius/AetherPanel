@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "aetherpanel-community",
+  "version": "${version}",
+  "name": "AetherPanel Community (prototype)",
+  "description": "Join an AetherPanel server through the official Tailcat CLI.",
+  "authors": ["AetherPanel"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["com.aetherpanel.community.AetherCommunityClient"]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.10",
+    "minecraft": "~1.21.1",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

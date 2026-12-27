@@ -170,6 +170,14 @@ pub enum UiCommand {
         id: ServerId,
         line: String,
     },
+    /// Start the host-side Tailcat process for the community prototype.
+    CreateCommunityInvite {
+        id: ServerId,
+        port: u16,
+    },
+    StopCommunityInvite {
+        id: ServerId,
+    },
     CreateServer {
         request_id: u64,
         request: CreateRequest,
@@ -217,6 +225,17 @@ pub enum DaemonEvent {
     Log {
         id: ServerId,
         line: String,
+    },
+    CommunityInvite {
+        id: ServerId,
+        address: String,
+    },
+    CommunityInviteError {
+        id: ServerId,
+        message: String,
+    },
+    CommunityInviteStopped {
+        id: ServerId,
     },
     Status {
         id: ServerId,
