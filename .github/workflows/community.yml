@@ -1,57 +1,248 @@
 name: Community prototype
 
 on:
+  push:
+    branches: [arena/7730864a-aetherpanel]
   workflow_dispatch:
+    inputs:
+      test_jar_only:
+        description: 'Publish only the client JAR to a separate test release'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
-  actions: read
 
 concurrency:
-  group: publish-initial-community-prototype
+  group: community-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  publish:
-    name: Publish initial panel and mod artifacts
+  rust-tests:
+    name: Rust tests
     runs-on: ubuntu-latest
     steps:
-      - name: Download initial Fabric client
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test AetherPanel
+        run: cargo test --locked
+      - name: Test community registry
+        run: python3 -m unittest discover -s registry -p 'test_*.py'
+
+  tailcat-runtime:
+    name: Prepare Tailcat runtime
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download and verify official Tailcat archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/aether-tailcat-runtime
+          mkdir -p /tmp/aether-tailcat-runtime/linux /tmp/aether-tailcat-runtime/windows runtime
+          curl -fL --retry 3 "https://github.com/tailscale/tailcat/releases/download/v0.8.0/tailcat_0.8.0_linux_amd64.tar.gz" -o /tmp/aether-tailcat-runtime/linux.tar.gz
+          echo "46a243659c28249f42702ecad4af136a388d5c8f7a77a7eaaa77f98495d5ba61  /tmp/aether-tailcat-runtime/linux.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/aether-tailcat-runtime/linux.tar.gz -C /tmp/aether-tailcat-runtime/linux
+          linux_binary=$(find /tmp/aether-tailcat-runtime/linux -type f -name tailcat -perm -u+x -print -quit)
+          test -n "$linux_binary"
+          cp "$linux_binary" runtime/tailcat-linux-x86_64
+          chmod +x runtime/tailcat-linux-x86_64
+
+          curl -fL --retry 3 "https://github.com/tailscale/tailcat/releases/download/v0.8.0/tailcat_0.8.0_windows_amd64.zip" -o /tmp/aether-tailcat-runtime/windows.zip
+          echo "55d8c33f474fb2ecac31bc433ab9d713844e2bf80605737b1de9448ada747243  /tmp/aether-tailcat-runtime/windows.zip" | sha256sum -c -
+          unzip -q /tmp/aether-tailcat-runtime/windows.zip -d /tmp/aether-tailcat-runtime/windows
+          windows_binary=$(find /tmp/aether-tailcat-runtime/windows -type f -name tailcat.exe -print -quit)
+          test -n "$windows_binary"
+          cp "$windows_binary" runtime/tailcat-windows-x86_64.exe
+
+          runtime/tailcat-linux-x86_64 --help >/dev/null
+      - name: Upload Tailcat runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: tailcat-runtime
+          path: runtime/*
+          if-no-files-found: error
+          retention-days: 14
+
+  panel-build:
+    name: Panel (${{ matrix.package }})
+    runs-on: ${{ matrix.os }}
+    needs: tailcat-runtime
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            binary: target/release/aetherpanel.exe
+            panel_name: aetherpanel.exe
+            tailcat_name: tailcat.exe
+            tailcat_binary: tailcat-runtime/tailcat-windows-x86_64.exe
+            package: aetherpanel-community-windows-x86_64.zip
+          - os: ubuntu-latest
+            binary: target/release/aetherpanel
+            panel_name: aetherpanel
+            tailcat_name: tailcat
+            tailcat_binary: tailcat-runtime/tailcat-linux-x86_64
+            package: aetherpanel-community-linux-x86_64.tar.gz
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Download Tailcat runtime
         uses: actions/download-artifact@v4
         with:
-          name: aetherpanel-community-client
-          path: dist
-          repository: ExMarius/AetherPanel
-          run-id: "52043322256"
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          name: tailcat-runtime
+          path: tailcat-runtime
+      - name: Build AetherPanel
+        run: cargo build --release --locked
+      - name: Prepare Windows panel package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (Test-Path "package") { Remove-Item -Recurse -Force "package" }
+          New-Item -ItemType Directory -Path "package" | Out-Null
+          Copy-Item "${{ matrix.binary }}" "package/${{ matrix.panel_name }}"
+          Copy-Item "${{ matrix.tailcat_binary }}" "package/${{ matrix.tailcat_name }}"
+          Compress-Archive -Path "package/*" -DestinationPath "${{ matrix.package }}" -Force
+      - name: Prepare Linux panel package
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf package
+          mkdir package
+          cp "${{ matrix.binary }}" "package/${{ matrix.panel_name }}"
+          cp "${{ matrix.tailcat_binary }}" "package/${{ matrix.tailcat_name }}"
+          chmod +x "package/${{ matrix.panel_name }}" "package/${{ matrix.tailcat_name }}"
+          tar -czf "${{ matrix.package }}" -C package .
+      - name: Upload complete panel package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.package }}
+          path: ${{ matrix.package }}
+          if-no-files-found: error
+          retention-days: 14
 
-      - name: Download initial Windows panel
+  client-build:
+    name: Build Fabric client
+    runs-on: ubuntu-latest
+    needs: tailcat-runtime
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Download bundled Tailcat runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: tailcat-runtime
+          path: client/src/main/resources/tailcat
+      - name: Test and build client
+        working-directory: client
+        shell: bash
+        run: |
+          set +e
+          ./gradlew --no-daemon clean test build --console=plain > /tmp/aetherpanel-gradle.log 2>&1
+          status=$?
+          if [ "$status" -ne 0 ]; then
+            mkdir -p build
+            cp /tmp/aetherpanel-gradle.log build/gradle-failure.log
+            {
+              echo "## Gradle failure"
+              grep -E -C 4 'error:|symbol:|location:|FAILURE:|What went wrong|Execution failed|Caused by|Exception|FAILED|Could not|Cannot|Duplicate|duplicate|failed' /tmp/aetherpanel-gradle.log | tail -200
+              echo "## Last log lines"
+              tail -80 /tmp/aetherpanel-gradle.log
+            } >> "$GITHUB_STEP_SUMMARY"
+            grep -E 'error:|symbol:|location:|FAILURE:|What went wrong|Execution failed|Caused by|Exception|FAILED|Could not|Cannot|Duplicate|duplicate|failed' /tmp/aetherpanel-gradle.log | head -50 | while IFS= read -r line; do
+              echo "::error::${line//%/\%25}"
+            done
+          fi
+          exit "$status"
+      - name: Upload Gradle failure log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-failure-log
+          path: client/build/gradle-failure.log
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Verify bundled Tailcat resources
+        working-directory: client
+        shell: bash
+        run: |
+          set -euo pipefail
+          jar tf build/libs/aetherpanel-community-0.1.0.jar | grep -q '^tailcat/tailcat-linux-x86_64$'
+          jar tf build/libs/aetherpanel-community-0.1.0.jar | grep -q '^tailcat/tailcat-windows-x86_64.exe$'
+          for native in \
+            libwebrtc-java-linux-x86_64.so \
+            libwebrtc-java-linux-aarch64.so \
+            webrtc-java-windows-x86_64.dll \
+            webrtc-java-windows-aarch64.dll \
+            libwebrtc-java-macos-x86_64.dylib \
+            libwebrtc-java-macos-aarch64.dylib; do
+            jar tf build/libs/aetherpanel-community-0.1.0.jar | grep -qx "natives/$native"
+          done
+      - name: Upload client JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: aetherpanel-community-client
+          path: client/build/libs/aetherpanel-community-0.1.0.jar
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish prototype release
+    # Keep the unvalidated WebRTC prototype out of automatic prerelease assets.
+    # A maintainer can still publish explicitly through workflow_dispatch.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.test_jar_only != true }}
+    needs: [rust-tests, panel-build, client-build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows panel package
         uses: actions/download-artifact@v4
         with:
           name: aetherpanel-community-windows-x86_64.zip
           path: dist
-          repository: ExMarius/AetherPanel
-          run-id: "52043322256"
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Download initial Linux panel
+      - name: Download Linux panel package
         uses: actions/download-artifact@v4
         with:
           name: aetherpanel-community-linux-x86_64.tar.gz
           path: dist
-          repository: ExMarius/AetherPanel
-          run-id: "52043322256"
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: List release files
-        run: ls -laR dist
-
-      - name: Publish public initial prototype release
+      - name: Download client JAR
+        uses: actions/download-artifact@v4
+        with:
+          name: aetherpanel-community-client
+          path: dist
+      - name: Publish prototype release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: community-initial-prototype
-          name: AetherPanel Initial Community Prototype
+          tag_name: community-prototype
+          name: AetherPanel Community Prototype
           prerelease: true
           files: dist/*
+          generate_release_notes: true
+          make_latest: false
+
+  publish-test-jar:
+    name: Publish test client JAR
+    # Manual test builds use a separate release so existing panel assets stay intact.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.test_jar_only == true }}
+    needs: [client-build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download client JAR
+        uses: actions/download-artifact@v4
+        with:
+          name: aetherpanel-community-client
+          path: dist
+      - name: Publish separate test JAR
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: community-webrtc-test-${{ github.run_id }}
+          name: AetherPanel WebRTC Test ${{ github.run_id }}
+          prerelease: true
+          files: dist/*.jar
           generate_release_notes: true
           make_latest: false
