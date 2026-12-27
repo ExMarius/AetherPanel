@@ -57,14 +57,10 @@ public final class CommunityServerScreen extends Screen {
         addDrawableChild(ButtonWidget.builder(
                         Text.literal("Refresh"), button ->
                                 AetherCommunityClient.openCommunityServers(client, parent))
-                .dimensions(width / 2 - 220, bottom, 120, 20)
-                .build());
-        addDrawableChild(ButtonWidget.builder(Text.translatable("aethercommunity.join_with_code"),
-                        button -> client.setScreen(new TailcatJoinScreen(CommunityServerScreen.this)))
-                .dimensions(width / 2 - 90, bottom, 180, 20)
+                .dimensions(width / 2 - 152, bottom, 150, 20)
                 .build());
         addDrawableChild(ButtonWidget.builder(Text.translatable("gui.cancel"), button -> close())
-                .dimensions(width / 2 + 100, bottom, 120, 20)
+                .dimensions(width / 2 + 2, bottom, 150, 20)
                 .build());
     }
 
