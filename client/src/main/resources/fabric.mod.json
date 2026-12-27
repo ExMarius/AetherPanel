@@ -3,12 +3,15 @@
   "id": "aetherpanel-community",
   "version": "${version}",
   "name": "AetherPanel Community (prototype)",
-  "description": "Join an AetherPanel server through the official Tailcat CLI.",
+  "description": "Tailcat community flow plus an experimental in-mod WebRTC/Nostr transport.",
   "authors": ["AetherPanel"],
   "license": "MIT",
   "environment": "client",
   "entrypoints": {
-    "client": ["com.aetherpanel.community.AetherCommunityClient"]
+    "client": [
+      "com.aetherpanel.community.AetherCommunityClient",
+      "com.aetherpanel.community.WebRtcCommunityClient"
+    ]
   },
   "depends": {
     "fabricloader": ">=0.16.10",

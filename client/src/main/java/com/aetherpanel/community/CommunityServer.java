@@ -1,0 +1,23 @@
+package com.aetherpanel.community;
+
+/** A server announced by another AetherPanel Fabric instance. */
+public record CommunityServer(String id, String name, String hostKey, int port, long lastSeen) {
+    public CommunityServer {
+        if (id == null || id.isBlank() || id.length() > 256) {
+            throw new IllegalArgumentException("Invalid community server id");
+        }
+        if (name == null || name.isBlank() || name.length() > 80) {
+            throw new IllegalArgumentException("Invalid community server name");
+        }
+        if (hostKey == null || !hostKey.matches("[0-9a-f]{64}")) {
+            throw new IllegalArgumentException("Invalid community host key");
+        }
+        if (port < 1 || port > 65535) {
+            throw new IllegalArgumentException("Invalid community server port");
+        }
+    }
+
+    public CommunityServer withLastSeen(long seen) {
+        return new CommunityServer(id, name, hostKey, port, seen);
+    }
+}

@@ -9,6 +9,21 @@ base { archivesName = project.archives_base_name }
 
 repositories { mavenCentral() }
 
+def webrtcVersion = '1.4.2'
+def webrtcNatives = [
+        'linux-x86_64', 'linux-aarch64',
+        'windows-x86_64', 'windows-aarch64',
+        'macos-x86_64', 'macos-aarch64'
+]
+
+// Native classifiers are unpacked as resources instead of being nested as JARs.
+// WebRtcRuntime gives these bytes to webrtc-java's NativeLibrary stager.
+def webrtcNativeConfiguration = configurations.detachedConfiguration()
+webrtcNatives.each { classifier ->
+    webrtcNativeConfiguration.dependencies.add(dependencies.create(
+            "com.saga-it.webrtc:webrtc-java:${webrtcVersion}:${classifier}"))
+}
+
 dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
     mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
@@ -16,12 +31,42 @@ dependencies {
     modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
     implementation 'com.google.code.gson:gson:2.11.0'
     include 'com.google.code.gson:gson:2.11.0'
+
+    // WebRTC runs inside the Minecraft JVM. Platform native libraries are
+    // unpacked by processResources below, not loaded as helper executables.
+    implementation "com.saga-it.webrtc:webrtc-java:${webrtcVersion}"
+    include "com.saga-it.webrtc:webrtc-java:${webrtcVersion}"
+
+    // Nostr provides BIP-340 signing and NIP-44 encryption primitives.
+    implementation 'xyz.tcheeric:nostr-java-core:2.4.5'
+    include 'xyz.tcheeric:nostr-java-core:2.4.5'
+    include 'org.bouncycastle:bcprov-jdk18on:1.81'
+    include 'org.apache.commons:commons-lang3:3.18.0'
+    include 'org.slf4j:slf4j-api:2.0.17'
+    include 'com.fasterxml.jackson.core:jackson-annotations:2.18.1'
+    include 'com.fasterxml.jackson.core:jackson-core:2.18.1'
+    include 'com.fasterxml.jackson.core:jackson-databind:2.18.1'
+    include 'com.fasterxml.jackson.module:jackson-module-blackbird:2.18.1'
+
     testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
 }
 
 processResources {
     inputs.property 'version', project.version
     filesMatching('fabric.mod.json') { expand 'version': project.version }
+
+    from({
+        webrtcNativeConfiguration.files.collect { archive -> zipTree(archive) }
+    }) {
+        include '*.so', '*.dll', '*.dylib'
+        into 'natives'
+    }
+    from({
+        webrtcNativeConfiguration.files.collect { archive -> zipTree(archive) }
+    }) {
+        include 'META-INF/licenses/**', 'META-INF/LICENSE*', 'META-INF/NOTICE*'
+        into 'META-INF/webrtc'
+    }
 }
 
 tasks.withType(JavaCompile).configureEach { options.release = 21 }

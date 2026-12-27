@@ -1,0 +1,313 @@
+package com.aetherpanel.community;
+
+import dev.kastle.webrtc.CreateSessionDescriptionObserver;
+import dev.kastle.webrtc.PeerConnectionObserver;
+import dev.kastle.webrtc.RTCAnswerOptions;
+import dev.kastle.webrtc.RTCDataChannel;
+import dev.kastle.webrtc.RTCDataChannelInit;
+import dev.kastle.webrtc.RTCIceCandidate;
+import dev.kastle.webrtc.RTCIceConnectionState;
+import dev.kastle.webrtc.RTCPeerConnection;
+import dev.kastle.webrtc.RTCPeerConnectionState;
+import dev.kastle.webrtc.RTCOfferOptions;
+import dev.kastle.webrtc.RTCSessionDescription;
+import dev.kastle.webrtc.RTCSdpType;
+import dev.kastle.webrtc.SetSessionDescriptionObserver;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/** One WebRTC peer connection and its Nostr signaling callbacks. */
+final class WebRtcPeer implements AutoCloseable {
+    interface Listener {
+        void onSignal(NostrProtocol.Message message);
+
+        void onOpen(DataChannelBridge bridge);
+
+        void onError(Throwable error);
+    }
+
+    private static final int MAX_PENDING_CANDIDATES = 256;
+
+    private final String localKey;
+    private final String remoteKey;
+    private final String session;
+    private final boolean initiator;
+    private final Listener listener;
+    private final RTCPeerConnection connection;
+    private final ExecutorService callbacks;
+    private final Object candidateLock = new Object();
+    private final List<NostrProtocol.Message> pendingCandidates = new ArrayList<>();
+    private final AtomicBoolean closed = new AtomicBoolean();
+    private final AtomicBoolean errorReported = new AtomicBoolean();
+    private volatile boolean remoteDescriptionSet;
+    private volatile DataChannelBridge bridge;
+
+    WebRtcPeer(String localKey, String remoteKey, String session, boolean initiator,
+               Listener listener) throws IOException {
+        this.localKey = localKey;
+        this.remoteKey = remoteKey;
+        this.session = session;
+        this.initiator = initiator;
+        this.listener = listener;
+        this.callbacks = Executors.newSingleThreadExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "aether-webrtc-callbacks");
+            thread.setDaemon(true);
+            return thread;
+        });
+        RTCPeerConnection created = null;
+        try {
+            created = WebRtcRuntime.createPeer(new Observer());
+            this.connection = created;
+            if (initiator) {
+                RTCDataChannelInit init = new RTCDataChannelInit();
+                init.ordered = true;
+                init.protocol = "aetherpanel-v1";
+                setChannel(created.createDataChannel("aetherpanel", init));
+            }
+        } catch (IOException | RuntimeException e) {
+            if (created != null) {
+                created.close();
+            }
+            callbacks.shutdownNow();
+            throw e;
+        }
+    }
+
+    void startOffer() {
+        if (closed.get() || !initiator) {
+            return;
+        }
+        try {
+            connection.createOffer(new RTCOfferOptions(), new CreateSessionDescriptionObserver() {
+                @Override
+                public void onSuccess(RTCSessionDescription description) {
+                    setLocal(description, "offer");
+                }
+
+                @Override
+                public void onFailure(String error) {
+                    reportError(new IOException("WebRTC offer failed: " + error));
+                }
+            });
+        } catch (RuntimeException e) {
+            reportError(e);
+        }
+    }
+
+    void setRemoteDescription(String type, String sdp) {
+        if (closed.get() || sdp == null || !("offer".equals(type) || "answer".equals(type))) {
+            return;
+        }
+        try {
+            RTCSdpType sdpType = "answer".equals(type) ? RTCSdpType.ANSWER : RTCSdpType.OFFER;
+            connection.setRemoteDescription(new RTCSessionDescription(sdpType, sdp),
+                    new SetSessionDescriptionObserver() {
+                        @Override
+                        public void onSuccess() {
+                            List<NostrProtocol.Message> candidates;
+                            synchronized (candidateLock) {
+                                remoteDescriptionSet = true;
+                                candidates = List.copyOf(pendingCandidates);
+                                pendingCandidates.clear();
+                            }
+                            for (NostrProtocol.Message candidate : candidates) {
+                                addCandidateNow(candidate);
+                            }
+                            if (!initiator) {
+                                createAnswer();
+                            }
+                        }
+
+                        @Override
+                        public void onFailure(String error) {
+                            reportError(new IOException("Cannot set remote WebRTC description: " + error));
+                        }
+                    });
+        } catch (RuntimeException e) {
+            reportError(e);
+        }
+    }
+
+    void addCandidate(NostrProtocol.Message message) {
+        if (closed.get() || message == null || message.candidate() == null) {
+            return;
+        }
+        synchronized (candidateLock) {
+            if (!remoteDescriptionSet) {
+                if (pendingCandidates.size() < MAX_PENDING_CANDIDATES) {
+                    pendingCandidates.add(message);
+                }
+                return;
+            }
+        }
+        addCandidateNow(message);
+    }
+
+    private void addCandidateNow(NostrProtocol.Message message) {
+        if (closed.get()) {
+            return;
+        }
+        try {
+            int index = message.sdpMLineIndex() == null ? 0 : message.sdpMLineIndex();
+            connection.addIceCandidate(new RTCIceCandidate(message.sdpMid(), index,
+                    message.candidate(), message.serverUrl()));
+        } catch (RuntimeException e) {
+            reportError(e);
+        }
+    }
+
+    private void createAnswer() {
+        if (closed.get() || initiator) {
+            return;
+        }
+        try {
+            connection.createAnswer(new RTCAnswerOptions(), new CreateSessionDescriptionObserver() {
+                @Override
+                public void onSuccess(RTCSessionDescription description) {
+                    setLocal(description, "answer");
+                }
+
+                @Override
+                public void onFailure(String error) {
+                    reportError(new IOException("WebRTC answer failed: " + error));
+                }
+            });
+        } catch (RuntimeException e) {
+            reportError(e);
+        }
+    }
+
+    private void setLocal(RTCSessionDescription description, String type) {
+        if (closed.get()) {
+            return;
+        }
+        try {
+            connection.setLocalDescription(description, new SetSessionDescriptionObserver() {
+                @Override
+                public void onSuccess() {
+                    send(NostrProtocol.Message.description(type, localKey, remoteKey,
+                            session, type, description.sdp));
+                }
+
+                @Override
+                public void onFailure(String error) {
+                    reportError(new IOException("Cannot set local WebRTC description: " + error));
+                }
+            });
+        } catch (RuntimeException e) {
+            reportError(e);
+        }
+    }
+
+    private void setChannel(RTCDataChannel channel) {
+        if (closed.get() || channel == null) {
+            return;
+        }
+        if (bridge != null) {
+            channel.close();
+            return;
+        }
+        DataChannelBridge created = new DataChannelBridge(channel);
+        bridge = created;
+        created.open().whenComplete((ignored, error) -> callbacks.execute(() -> {
+            if (closed.get()) {
+                created.close();
+                return;
+            }
+            if (error != null) {
+                reportError(error);
+            } else {
+                try {
+                    listener.onOpen(created);
+                } catch (RuntimeException e) {
+                    reportError(e);
+                }
+            }
+        }));
+    }
+
+    private void send(NostrProtocol.Message message) {
+        if (closed.get()) {
+            return;
+        }
+        try {
+            listener.onSignal(message);
+        } catch (RuntimeException e) {
+            reportError(e);
+        }
+    }
+
+    private void reportError(Throwable error) {
+        if (closed.get() || !errorReported.compareAndSet(false, true)) {
+            return;
+        }
+        callbacks.execute(() -> {
+            if (!closed.get()) {
+                listener.onError(error);
+            }
+        });
+    }
+
+    @Override
+    public void close() {
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
+        DataChannelBridge currentBridge = bridge;
+        if (currentBridge != null) {
+            currentBridge.close();
+        }
+        synchronized (candidateLock) {
+            pendingCandidates.clear();
+        }
+        // RTCPeerConnection.close() must not run on a libwebrtc observer thread.
+        Thread.ofVirtual().name("aether-webrtc-close").start(() -> {
+            try {
+                connection.close();
+            } catch (RuntimeException ignored) {
+            } finally {
+                callbacks.shutdown();
+            }
+        });
+    }
+
+    private final class Observer implements PeerConnectionObserver {
+        @Override
+        public void onIceCandidate(RTCIceCandidate candidate) {
+            if (!closed.get() && candidate != null) {
+                send(NostrProtocol.Message.ice("candidate", localKey, remoteKey, session,
+                        candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex, candidate.serverUrl));
+            }
+        }
+
+        @Override
+        public void onDataChannel(RTCDataChannel channel) {
+            if (closed.get() || initiator) {
+                if (channel != null) {
+                    channel.close();
+                }
+                return;
+            }
+            setChannel(channel);
+        }
+
+        @Override
+        public void onConnectionChange(RTCPeerConnectionState state) {
+            if (state == RTCPeerConnectionState.FAILED || state == RTCPeerConnectionState.CLOSED) {
+                reportError(new IOException("WebRTC connection " + state.name().toLowerCase()));
+            }
+        }
+
+        @Override
+        public void onIceConnectionChange(RTCIceConnectionState state) {
+            if (state == RTCIceConnectionState.FAILED || state == RTCIceConnectionState.CLOSED) {
+                reportError(new IOException("WebRTC ICE " + state.name().toLowerCase()));
+            }
+        }
+    }
+}

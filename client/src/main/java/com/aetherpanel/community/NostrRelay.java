@@ -1,0 +1,263 @@
+package com.aetherpanel.community;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.WebSocket;
+import java.time.Duration;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+
+/** A small Nostr relay pool. No account, API key or external signaling service is required. */
+public final class NostrRelay implements AutoCloseable {
+    private static final List<String> DEFAULT_RELAYS = List.of(
+            "wss://nos.lol", "wss://relay.primal.net", "wss://nostr.mom");
+    private static final int MAX_PENDING_EVENTS = 256;
+    private static final int MAX_EVENTS_IN_MEMORY = 16 * 1024;
+
+    private final NostrProtocol.Identity identity;
+    private final Consumer<NostrProtocol.Event> eventListener;
+    private final Consumer<String> errorListener;
+    private final Set<String> seen = ConcurrentHashMap.newKeySet();
+    private final ScheduledExecutorService scheduler;
+    private final List<RelayConnection> connections;
+    private volatile boolean closed;
+
+    public NostrRelay(NostrProtocol.Identity identity, Consumer<NostrProtocol.Event> eventListener,
+                      Consumer<String> errorListener) {
+        this(identity, DEFAULT_RELAYS, eventListener, errorListener);
+    }
+
+    NostrRelay(NostrProtocol.Identity identity, List<String> relayUrls,
+               Consumer<NostrProtocol.Event> eventListener, Consumer<String> errorListener) {
+        this.identity = identity;
+        this.eventListener = eventListener;
+        this.errorListener = errorListener;
+        this.scheduler = Executors.newSingleThreadScheduledExecutor(new DaemonThreadFactory());
+        this.connections = relayUrls.stream().map(RelayConnection::new).toList();
+        for (RelayConnection connection : connections) {
+            connection.connect();
+        }
+    }
+
+    public void publish(NostrProtocol.Event event) {
+        if (closed || event == null) {
+            return;
+        }
+        JsonArray message = new JsonArray();
+        message.add("EVENT");
+        message.add(event.toJson());
+        String json = message.toString();
+        for (RelayConnection connection : connections) {
+            connection.publish(json);
+        }
+    }
+
+    private void accept(String json) {
+        if (closed || json == null || json.length() > 128 * 1024) {
+            return;
+        }
+        try {
+            JsonArray message = JsonParser.parseString(json).getAsJsonArray();
+            if (message.size() != 2 || !"EVENT".equals(message.get(0).getAsString())) {
+                return;
+            }
+            NostrProtocol.Event event = NostrProtocol.parseEvent(message.get(1).getAsJsonObject().toString());
+            if (event.topic() == null || !NostrProtocol.verify(event, event.topic())) {
+                return;
+            }
+            if (!seen.add(event.id())) {
+                return;
+            }
+            if (seen.size() > MAX_EVENTS_IN_MEMORY) {
+                seen.clear();
+                seen.add(event.id());
+            }
+            eventListener.accept(event);
+        } catch (RuntimeException ignored) {
+            // Relays are untrusted input; malformed events must not affect the game thread.
+        }
+    }
+
+    private void reportError(String message) {
+        if (!closed && errorListener != null) {
+            errorListener.accept(message);
+        }
+    }
+
+    @Override
+    public void close() {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        scheduler.shutdownNow();
+        for (RelayConnection connection : connections) {
+            connection.close();
+        }
+        seen.clear();
+    }
+
+    private final class RelayConnection implements WebSocket.Listener {
+        private final String url;
+        private final HttpClient client = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(10))
+                .build();
+        private final ConcurrentLinkedQueue<String> pending = new ConcurrentLinkedQueue<>();
+        private final AtomicBoolean reconnectScheduled = new AtomicBoolean();
+        private volatile WebSocket socket;
+        private volatile boolean connectionClosed;
+        private StringBuilder fragmented = new StringBuilder();
+        private long generation;
+
+        private RelayConnection(String url) {
+            this.url = url;
+        }
+
+        private synchronized void connect() {
+            if (closed || connectionClosed) {
+                return;
+            }
+            long current = ++generation;
+            client.newWebSocketBuilder()
+                    .connectTimeout(Duration.ofSeconds(10))
+                    .buildAsync(URI.create(url), this)
+                    .whenComplete((webSocket, error) -> {
+                        if (current != generation || closed || connectionClosed) {
+                            if (webSocket != null) {
+                                webSocket.abort();
+                            }
+                            return;
+                        }
+                        if (error != null) {
+                            scheduleReconnect();
+                            return;
+                        }
+                        reconnectScheduled.set(false);
+                        socket = webSocket;
+                        webSocket.request(1);
+                        subscribe(webSocket, "root", NostrProtocol.rootTopic());
+                        subscribe(webSocket, "self", NostrProtocol.selfTopic(identity.publicKey()));
+                        flushPending(webSocket);
+                    });
+        }
+
+        private void subscribe(WebSocket webSocket, String suffix, String topic) {
+            JsonObject filter = new JsonObject();
+            JsonArray kinds = new JsonArray();
+            kinds.add(NostrProtocol.kindForTopic(topic));
+            filter.add("kinds", kinds);
+            JsonArray topics = new JsonArray();
+            topics.add(topic);
+            filter.add("#x", topics);
+            filter.addProperty("since", Math.max(0, System.currentTimeMillis() / 1000L - 120));
+            filter.addProperty("limit", 100);
+            JsonArray request = new JsonArray();
+            request.add("REQ");
+            request.add("aether-" + identity.publicKey().substring(0, 16) + "-" + suffix);
+            request.add(filter);
+            webSocket.sendText(request.toString(), true);
+        }
+
+        private void publish(String json) {
+            WebSocket current = socket;
+            if (current == null) {
+                if (pending.size() < MAX_PENDING_EVENTS) {
+                    pending.add(json);
+                }
+                return;
+            }
+            current.sendText(json, true);
+        }
+
+        private void flushPending(WebSocket webSocket) {
+            String json;
+            while ((json = pending.poll()) != null) {
+                webSocket.sendText(json, true);
+            }
+        }
+
+        @Override
+        public void onOpen(WebSocket webSocket) {
+            // buildAsync's completion callback performs subscription and pending-event flushing.
+            webSocket.request(1);
+        }
+
+        @Override
+        public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
+            synchronized (this) {
+                fragmented.append(data);
+                if (last) {
+                    String json = fragmented.toString();
+                    fragmented.setLength(0);
+                    accept(json);
+                }
+            }
+            webSocket.request(1);
+            return null;
+        }
+
+        @Override
+        public CompletionStage<?> onBinary(WebSocket webSocket, java.nio.ByteBuffer data, boolean last) {
+            webSocket.request(1);
+            return null;
+        }
+
+        @Override
+        public void onError(WebSocket webSocket, Throwable error) {
+            socket = null;
+            reportError("Nostr relay unavailable: " + url);
+            scheduleReconnect();
+        }
+
+        @Override
+        public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
+            socket = null;
+            scheduleReconnect();
+            return null;
+        }
+
+        private void scheduleReconnect() {
+            if (closed || connectionClosed || !reconnectScheduled.compareAndSet(false, true)) {
+                return;
+            }
+            scheduler.schedule(() -> {
+                reconnectScheduled.set(false);
+                connect();
+            }, 2, TimeUnit.SECONDS);
+        }
+
+        private void close() {
+            connectionClosed = true;
+            generation++;
+            WebSocket current = socket;
+            socket = null;
+            if (current != null) {
+                current.sendClose(WebSocket.NORMAL_CLOSURE, "AetherPanel closed");
+            }
+            pending.clear();
+        }
+    }
+
+    private static final class DaemonThreadFactory implements ThreadFactory {
+        @Override
+        public Thread newThread(Runnable runnable) {
+            Thread thread = new Thread(runnable, "aether-nostr-reconnect");
+            thread.setDaemon(true);
+            return thread;
+        }
+    }
+}

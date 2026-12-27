@@ -67,10 +67,36 @@ For a separate shared HTTP registry, set `AETHER_REGISTRY_URL` or
 - Backups, Auto-Sleep, Host Migration, and the other production requirements
   are not implemented by this prototype.
 
+## Experimental in-mod WebRTC transport
+
+The same client JAR also contains an **experimental** WebRTC data-channel
+prototype, isolated behind **Multiplayer → WebRTC servers (experimental)**.
+The original Tailcat/LAN/registry flow remains available and is not replaced
+by this change.
+
+- The experimental host is the current integrated single-player world. Open
+  **Host current world (WebRTC)** from that screen. It uses the normal Minecraft
+  LAN listener internally and bridges one loopback TCP connection per WebRTC
+  data channel; it is not a dedicated-server or production hosting solution.
+- Discovery and signaling use signed ephemeral Nostr events on public relays.
+  Announcements are public; direct signaling uses NIP-44 encryption between
+  ephemeral identities. There is no invitation code and no application-wide
+  encryption secret.
+- WebRTC uses `webrtc-java-slim` 1.4.2 JNI libraries. The build unpacks the
+  platform native libraries into the mod JAR; no Tailcat executable is needed
+  for this experimental path.
+- STUN is configured by default. For a TURN server, set `aether.turn.url`,
+  `aether.turn.username` and `aether.turn.password` (or `AETHER_TURN_URL`,
+  `AETHER_TURN_USERNAME`, `AETHER_TURN_PASSWORD`). No public TURN credential is
+  embedded in the mod.
+- Public relays can refuse, rate-limit or lose events. NAT traversal, relay
+  availability, reconnects, multiple players, and cross-network play remain
+  unvalidated. Do not treat this screen as a production community service.
+
 ## Validation
 
-CI runs the Rust tests, registry HTTP tests, client JSON and discovery tests,
-builds both complete panel packages, builds and tests the Fabric client, and
-verifies that the client JAR contains both Tailcat runtimes. A real two-PC LAN
-and reconnect test is still required before calling the prototype end-to-end
-validated.
+CI runs the Rust tests, registry HTTP tests, client JSON, discovery and Nostr
+protocol tests, builds both complete panel packages, builds and tests the
+Fabric client, and verifies that the client JAR contains both Tailcat runtimes.
+A real two-peer WebRTC test and a two-PC LAN/reconnect test are still required
+before calling either prototype end-to-end validated.

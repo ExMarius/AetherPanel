@@ -1,0 +1,341 @@
+package com.aetherpanel.community;
+
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+import net.fabricmc.fabric.api.client.screen.v1.Screens;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.gui.screen.multiplayer.ConnectScreen;
+import net.minecraft.client.gui.screen.multiplayer.MultiplayerScreen;
+import net.minecraft.client.gui.widget.ButtonWidget;
+import net.minecraft.client.network.ServerAddress;
+import net.minecraft.client.network.ServerInfo;
+import net.minecraft.client.toast.SystemToast;
+import net.minecraft.server.integrated.IntegratedServer;
+import net.minecraft.text.Text;
+import net.minecraft.world.GameMode;
+
+import java.io.IOException;
+import java.net.ServerSocket;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+
+/** Experimental in-mod WebRTC/Nostr transport. The Tailcat entry point remains available. */
+public final class WebRtcCommunityClient implements ClientModInitializer {
+    private static final long UI_POLL_INTERVAL_MS = 2_000L;
+    private static final Map<String, CommunityClientConnection> CONNECTIONS = new ConcurrentHashMap<>();
+
+    private static MinecraftClient client;
+    private static CommunityDirectory directory;
+    private static volatile CommunityHost host;
+    private static volatile List<CommunityServer> servers = List.of();
+    private static volatile String status = "";
+    private static volatile String lastError;
+    private static volatile long hostGeneration;
+    private static boolean hostStarting;
+    private static boolean joinInFlight;
+    private static boolean manualStop;
+    private static long nextUiPoll;
+
+    @Override
+    public void onInitializeClient() {
+        client = MinecraftClient.getInstance();
+        // Do not open public relay connections until the experimental screen is used.
+        ScreenEvents.AFTER_INIT.register((minecraft, screen, width, height) -> {
+            if (screen instanceof MultiplayerScreen multiplayer) {
+                addConnectButton(minecraft, multiplayer, width, height);
+            }
+        });
+        ClientTickEvents.END_CLIENT_TICK.register(WebRtcCommunityClient::tick);
+        ClientLifecycleEvents.CLIENT_STOPPING.register(minecraft -> closeAll());
+    }
+
+    private static void tick(MinecraftClient minecraft) {
+        long now = System.currentTimeMillis();
+        if (directory != null && now >= nextUiPoll) {
+            nextUiPoll = now + UI_POLL_INTERVAL_MS;
+            refreshServers();
+        }
+        CONNECTIONS.entrySet().removeIf(entry -> entry.getValue().isClosed());
+        if (host != null && minecraft.getServer() == null) {
+            closeHost();
+        }
+        String error = lastError;
+        lastError = null;
+        if (error != null) {
+            SystemToast.add(minecraft.getToastManager(), SystemToast.Type.PERIODIC_NOTIFICATION,
+                    Text.literal("AetherPanel WebRTC (experimental)"), Text.literal(error));
+        }
+    }
+
+    private static synchronized CommunityDirectory ensureDirectory() {
+        if (directory != null) {
+            return directory;
+        }
+        try {
+            directory = new CommunityDirectory(
+                    server -> refreshFromNetwork(),
+                    WebRtcCommunityClient::routeSignal,
+                    error -> {
+                        status = error;
+                        refreshFromNetwork();
+                    });
+            status = "";
+        } catch (RuntimeException e) {
+            status = "WebRTC discovery could not start: " + rootMessage(e);
+            lastError = status;
+        }
+        return directory;
+    }
+
+    private static void routeSignal(NostrProtocol.Message message) {
+        CommunityHost currentHost = host;
+        if (currentHost != null) {
+            currentHost.handleSignal(message);
+        }
+        for (CommunityClientConnection connection : CONNECTIONS.values()) {
+            connection.handleSignal(message);
+        }
+    }
+
+    private static void refreshFromNetwork() {
+        refreshServers();
+    }
+
+    private static void refreshServers() {
+        servers = directory == null ? List.of() : directory.entries();
+        MinecraftClient minecraft = client;
+        if (minecraft != null) {
+            minecraft.execute(() -> refreshCommunityScreen(minecraft));
+        }
+    }
+
+    /** Opens the automatically discovered WebRTC server list. */
+    public static void openCommunityServers(MinecraftClient minecraft, Screen parent) {
+        manualStop = false;
+        ensureDirectory();
+        refreshServers();
+        minecraft.setScreen(new WebRtcCommunityServerScreen(parent, servers,
+                Text.literal(communityStatus())));
+    }
+
+    /** Called by the experimental screen so new entries appear without a manual refresh. */
+    public static void refreshCommunityScreen(MinecraftClient minecraft) {
+        if (minecraft.currentScreen instanceof WebRtcCommunityServerScreen screen) {
+            screen.update(servers, Text.literal(communityStatus()));
+        }
+    }
+
+    private static String communityStatus() {
+        if (!status.isBlank()) {
+            return status;
+        }
+        if (host != null) {
+            return "Hosting your world through the experimental WebRTC transport.";
+        }
+        if (directory == null) {
+            return "WebRTC discovery is not started.";
+        }
+        return servers.isEmpty() ? "Discovering community servers..." : "";
+    }
+
+    /** Connects to one discovered server without an invitation code. */
+    public static void join(MinecraftClient minecraft, Screen parent, CommunityServer server) {
+        CommunityDirectory currentDirectory = ensureDirectory();
+        if (server == null || currentDirectory == null) {
+            return;
+        }
+        final CommunityClientConnection connection;
+        final String key = server.hostKey() + ":" + server.id();
+        synchronized (WebRtcCommunityClient.class) {
+            if (joinInFlight || CONNECTIONS.containsKey(key)) {
+                return;
+            }
+            manualStop = false;
+            joinInFlight = true;
+            try {
+                connection = new CommunityClientConnection(currentDirectory.identity(),
+                        currentDirectory.relay(), server, error -> {
+                            lastError = rootMessage(error);
+                            refreshFromNetwork();
+                        });
+                CONNECTIONS.put(key, connection);
+            } catch (IOException | RuntimeException e) {
+                joinInFlight = false;
+                lastError = "Could not connect to the community server: " + rootMessage(e);
+                return;
+            }
+        }
+
+        connection.ready().orTimeout(30, TimeUnit.SECONDS).whenComplete((port, error) -> {
+            synchronized (WebRtcCommunityClient.class) {
+                joinInFlight = false;
+            }
+            if (error != null) {
+                CONNECTIONS.remove(key, connection);
+                connection.close();
+                lastError = "Could not connect to " + server.name() + ": " + rootMessage(error);
+                refreshFromNetwork();
+                return;
+            }
+            int localPort = port;
+            minecraft.execute(() -> {
+                if (connection.isClosed() || manualStop) {
+                    connection.close();
+                    return;
+                }
+                ServerInfo info = new ServerInfo(server.name(), "127.0.0.1:" + localPort,
+                        ServerInfo.ServerType.OTHER);
+                ConnectScreen.connect(parent, minecraft,
+                        ServerAddress.parse("127.0.0.1:" + localPort), info, false, null);
+            });
+        });
+    }
+
+    /** Opens the current integrated world to experimental WebRTC players. */
+    public static void hostCurrentWorld(MinecraftClient minecraft) {
+        IntegratedServer server = minecraft.getServer();
+        CommunityDirectory currentDirectory = ensureDirectory();
+        if (server == null) {
+            lastError = "Open a single-player world before hosting it through WebRTC.";
+            return;
+        }
+        if (currentDirectory == null || host != null || hostStarting) {
+            return;
+        }
+        final long request = ++hostGeneration;
+        hostStarting = true;
+        final int port;
+        try (ServerSocket socket = new ServerSocket(0)) {
+            port = socket.getLocalPort();
+        } catch (IOException e) {
+            hostStarting = false;
+            lastError = "Cannot allocate a community port: " + rootMessage(e);
+            return;
+        }
+        server.execute(() -> {
+            if (request != hostGeneration || !hostStarting) {
+                return;
+            }
+            final boolean opened;
+            try {
+                // Do not grant cheats to remote players as part of this prototype.
+                opened = server.openToLan(GameMode.SURVIVAL, false, port);
+            } catch (RuntimeException e) {
+                hostStarting = false;
+                lastError = "Could not open the world: " + rootMessage(e);
+                return;
+            }
+            if (!opened) {
+                hostStarting = false;
+                lastError = "The world could not be opened for community connections.";
+                return;
+            }
+            try {
+                CommunityHost created = new CommunityHost(currentDirectory.identity(),
+                        currentDirectory.relay(), "AetherPanel WebRTC World", port, error -> {
+                            status = error;
+                            refreshFromNetwork();
+                        });
+                minecraft.execute(() -> {
+                    if (request != hostGeneration) {
+                        created.close();
+                        return;
+                    }
+                    host = created;
+                    hostStarting = false;
+                    status = "";
+                    // Announce only after the host is visible to the signaling router.
+                    created.start();
+                    refreshCommunityScreen(minecraft);
+                });
+            } catch (RuntimeException e) {
+                hostStarting = false;
+                lastError = "Could not publish the world: " + rootMessage(e);
+            }
+        });
+    }
+
+    public static void stopHosting() {
+        closeHost();
+    }
+
+    public static boolean isHosting() {
+        return host != null;
+    }
+
+    private static void closeHost() {
+        hostGeneration++;
+        hostStarting = false;
+        CommunityHost current = host;
+        host = null;
+        if (current != null) {
+            current.close();
+        }
+        refreshFromNetwork();
+    }
+
+    /** Stops outgoing connections when the user leaves the experimental screen. */
+    public static void stop() {
+        manualStop = true;
+        for (CommunityClientConnection connection : CONNECTIONS.values()) {
+            connection.close();
+        }
+        CONNECTIONS.clear();
+        synchronized (WebRtcCommunityClient.class) {
+            joinInFlight = false;
+        }
+    }
+
+    private static void closeAll() {
+        stop();
+        closeHost();
+        if (directory != null) {
+            directory.close();
+            directory = null;
+        }
+    }
+
+    private static void addConnectButton(MinecraftClient minecraft, MultiplayerScreen screen,
+                                         int width, int height) {
+        String label = "WebRTC servers (experimental)";
+        if (findButtonByLabel(screen, label) != null) {
+            return;
+        }
+        ButtonWidget existing = findButtonByLabel(screen,
+                Text.translatable("aethercommunity.join").getString());
+        ButtonWidget direct = findButton(screen, "selectServer.direct");
+        int y = existing != null ? existing.getY() + 24
+                : direct != null ? direct.getY() + 24 : height - 52;
+        Screens.getButtons(screen).add(ButtonWidget.builder(Text.literal(label),
+                        button -> openCommunityServers(minecraft, screen))
+                .dimensions(width / 2 - 102, y, 204, 20).build());
+    }
+
+    private static ButtonWidget findButton(Screen screen, String translationKey) {
+        return findButtonByLabel(screen, Text.translatable(translationKey).getString());
+    }
+
+    private static ButtonWidget findButtonByLabel(Screen screen, String label) {
+        return Screens.getButtons(screen).stream()
+                .filter(ButtonWidget.class::isInstance)
+                .map(ButtonWidget.class::cast)
+                .filter(button -> button.getMessage().getString().equals(label))
+                .findFirst().orElse(null);
+    }
+
+    private static String rootMessage(Throwable error) {
+        if (error == null) {
+            return "unknown error";
+        }
+        Throwable current = error;
+        while (current.getCause() != null) {
+            current = current.getCause();
+        }
+        return current.getMessage() == null ? current.toString() : current.getMessage();
+    }
+}
