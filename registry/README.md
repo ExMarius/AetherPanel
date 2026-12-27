@@ -1,14 +1,15 @@
 # AetherPanel community registry (prototype)
 
-A tiny in-memory HTTP registry used by the automatic community prototype.
-It has no third-party dependencies.
+A tiny in-memory HTTP registry for the optional shared-registry mode of the
+community prototype. It has no third-party dependencies. The default LAN flow
+does not require this service or any environment variable.
 
 ```sh
 python3 registry/server.py --host 127.0.0.1 --port 8787
 ```
 
-For a local two-process test, set this on both the panel and the Minecraft
-client launch environment:
+For the optional shared-registry mode, set this on both the panel and the
+Minecraft client launch environment:
 
 ```text
 AETHER_REGISTRY_URL=http://127.0.0.1:8787

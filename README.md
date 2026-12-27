@@ -27,7 +27,7 @@ You do not need to install Java: when no Java 25 is found, the app offers a one-
 - Live console: stdout and stderr, ANSI colors removed, INFO/WARN/ERROR colors, auto-scroll, circular buffer limited to 5000 lines, command input with history (Up / Down).
 - Live RAM/CPU for the Java process of the selected server.
 - Everything blocking (processes, logs, downloads, sysinfo) runs on a separate `tokio` runtime; the UI never blocks. UI and runtime talk through `tokio::sync::mpsc` (UI to runtime) and `crossbeam-channel` (runtime to UI).
-- Community prototype: a per-server **Community** tab can publish online servers to an optional shared registry. The matching Fabric client prototype in `client/` displays the online server list; see `docs/community-prototype.md` for setup, prerequisites, and security limits.
+- Community prototype: online servers are published automatically when they reach **Online**. The matching Fabric client in `client/` discovers them automatically on a trusted LAN, with an optional shared HTTP registry; no invitation code is used. See `docs/community-prototype.md` for security limits.
 
 Planned next steps (architecture already supports them): server settings tab, file manager and editor, `.zip` backups, more eggs (Purpur, Vanilla, Fabric), plugin/version management.
 
@@ -45,6 +45,7 @@ src/
   update.rs            GitHub release check + self-replace update
   server_manager.rs    async actor: child processes, stdin, stdout/stderr, stop/kill/restart, sysinfo, server creation, Java install, file ops, update
   community.rs         Tailcat child process and output parser (prototype)
+  discovery.rs         automatic LAN announcements for community servers
   registry.rs          optional HTTP client for the community server registry
   app.rs               AetherApp state, event handling, eframe::App implementation
   ui/

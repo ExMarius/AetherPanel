@@ -14,7 +14,7 @@ eframe = { version = "0.38.1", default-features = false, features = ["glow", "x1
 egui = { version = "0.38.1", default-features = false }
 
 # Async runtime for process I/O, resource sampling and downloads
-tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time", "fs"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time", "fs", "net"] }
 
 # Process resource monitoring (CPU / RAM per Java process)
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }

@@ -12,16 +12,33 @@ public final class CommunityServerScreen extends Screen {
     private static final int MAX_VISIBLE_SERVERS = 6;
 
     private final Screen parent;
-    private final List<RegistryClient.ServerEntry> servers;
-    private final Text status;
-    private final boolean showEmptyMessage;
+    private List<RegistryClient.ServerEntry> servers;
+    private Text status;
+    private boolean showEmptyMessage;
 
     public CommunityServerScreen(Screen parent, List<RegistryClient.ServerEntry> servers, Text status) {
         super(Text.literal("AetherPanel Community"));
         this.parent = parent;
-        this.servers = servers;
+        this.servers = List.copyOf(servers);
         this.showEmptyMessage = status == null || status.getString().isBlank();
         this.status = status == null ? Text.empty() : status;
+    }
+
+    public void update(List<RegistryClient.ServerEntry> newServers, Text newStatus) {
+        String newStatusText = newStatus == null ? "" : newStatus.getString();
+        if (servers.equals(newServers) && status.getString().equals(newStatusText)) {
+            return;
+        }
+        this.servers = List.copyOf(newServers);
+        this.status = newStatus == null ? Text.empty() : newStatus;
+        this.showEmptyMessage = this.status.getString().isBlank();
+        clearChildren();
+        init();
+    }
+
+    @Override
+    public void tick() {
+        AetherCommunityClient.refreshCommunityScreen(client);
     }
 
     @Override

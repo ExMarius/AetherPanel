@@ -10,7 +10,7 @@ use tokio::sync::mpsc;
 use crate::{
     config::{AppConfig, AppPaths, build_create_request, load_server_config},
     models::*,
-    registry, server_manager,
+    server_manager,
     ui::{
         console::{self, LogEntry},
         create_server::CreateDialog,
@@ -105,7 +105,6 @@ pub struct CreatingState {
 pub struct AetherApp {
     pub paths: AppPaths,
     pub app_config: AppConfig,
-    pub community_registry: bool,
     pub cmd_tx: mpsc::UnboundedSender<UiCommand>,
     events_rx: Receiver<DaemonEvent>,
     pub servers: Vec<ServerUi>,
@@ -166,7 +165,6 @@ impl AetherApp {
         Self {
             paths,
             app_config,
-            community_registry: registry::is_configured(),
             cmd_tx,
             events_rx,
             servers,
@@ -302,7 +300,7 @@ impl AetherApp {
                     server.community_auto_started = true;
                     server.community_error = None;
                 }
-                self.push_log(&id, "[Aether] Player invitation ready.".to_string());
+                self.push_log(&id, "[Community] Tailcat is ready.".to_string());
             }
             DaemonEvent::CommunityInviteError { id, message } => {
                 if let Some(server) = self.server_mut(&id) {
@@ -320,7 +318,7 @@ impl AetherApp {
                     server.community_auto_started = true;
                     server.community_error = None;
                 }
-                self.push_log(&id, "[Aether] Player invitation stopped.".to_string());
+                self.push_log(&id, "[Community] Tailcat stopped.".to_string());
             }
             DaemonEvent::Status { id, status } => {
                 if let Some(server) = self.server_mut(&id) {
@@ -472,12 +470,9 @@ impl AetherApp {
 }
 
 impl AetherApp {
-    /// Publish each online server once per run when the optional registry is
-    /// configured. This runs independently of which tab is visible.
+    /// Publish each online server once per run. This runs independently of
+    /// which tab is visible and also enables automatic LAN discovery.
     fn auto_publish_community_servers(&mut self) {
-        if !self.community_registry {
-            return;
-        }
         let mut requests = Vec::new();
         for server in &mut self.servers {
             if server.status == ServerStatus::Online

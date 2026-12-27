@@ -1,27 +1,26 @@
-# Community prototype: panel + client mod + online server list
+# Community prototype: automatic panel + client discovery
 
 ## Status
 
 This is an early, non-production prototype of the **direct community list** flow.
-AetherPanel can publish online servers to a shared registry, and the Fabric
-client can display those servers instead of asking for an invitation code.
+AetherPanel starts Tailcat automatically when a server reaches **Online**, and
+the Fabric client displays those servers without asking for an invitation code.
 
-The registry is a separate, small prototype service in `registry/`. It is not
-deployed publicly by this repository. A reachable registry URL is required for
-cross-PC discovery; `127.0.0.1` on each computer refers to that computer itself,
-so the panel and client must use the same address of the registry host.
+The default zero-configuration flow uses automatic LAN discovery. The optional
+HTTP registry in `registry/` can additionally be used when panels and clients
+need a shared registry across networks.
 
 ## Host: AetherPanel
 
 - Download and extract the complete Windows `.zip` or Linux `.tar.gz` package.
   Tailcat is included next to the panel executable.
-- Set `AETHER_REGISTRY_URL` to the registry endpoint.
-- The **Community** tab publishes servers automatically when they reach the
-  **Online** state and the registry is configured, independently of the visible tab.
-- Tailcat is started as a child process and its address is registered with the
-  server name and port. Stopping the server removes the registry entry.
-- Without a registry URL the panel shows a configuration message; it does not
-  display an invitation screen.
+- Start a server in AetherPanel. When it reaches **Online**, the panel starts
+  Tailcat and broadcasts the server entry automatically; no Community tab
+  click and no environment variable are required.
+- The panel sends discovery announcements every five seconds on UDP port
+  `47823`. Stopping the server removes the announcement.
+- The optional `AETHER_REGISTRY_URL` setting is only needed if you also want to
+  publish to a separate shared HTTP registry.
 
 ## Client: Fabric mod
 
@@ -29,39 +28,38 @@ Download `aetherpanel-community-0.1.0.jar` from the `community-prototype`
 release and install it in a Minecraft 1.21.1 Fabric installation with Fabric
 Loader and Fabric API. The JAR includes the Windows and Linux Tailcat runtimes.
 
-Set the registry endpoint in the client launch environment:
+No registry URL is required for the automatic LAN flow. Open **Multiplayer** and
+choose **Community servers**; the list updates as panels announce themselves.
+Automatic connection and reconnection run on a 15-second cycle when no world or
+manual screen is active. Set `AETHER_AUTO_CONNECT=false` or
+`-Daether.autoConnect=false` to disable only automatic connection.
 
-```text
-AETHER_REGISTRY_URL=<registry-url>
-```
+For a separate shared HTTP registry, set `AETHER_REGISTRY_URL` or
+`-Daether.registry.url=<registry-url>`. This is optional for the LAN flow.
 
-The Java client also accepts `-Daether.registry.url=<registry-url>`.
-The Multiplayer button opens the online server list. Automatic connection and
-reconnection run on a 15-second cycle when no world or manual screen is active.
-Set `AETHER_AUTO_CONNECT=false` or `-Daether.autoConnect=false` to disable only
-automatic connection.
+## Automatic flow
 
-Without a registry URL the client shows a configuration message, not an
-invitation form.
-
-## Intended flow
-
-1. Start or deploy the registry from `registry/`.
-2. Configure the same registry URL on the panel and client.
-3. Start a server in AetherPanel; it is published automatically.
-4. Start Minecraft with the mod. The client discovers published servers and can
-   connect without a manual invitation code.
-5. Use the server list to choose another online server when needed.
+1. Start AetherPanel.
+2. Start a server in the panel. It is published automatically when Online.
+3. Start Minecraft with the mod on another PC in the same LAN.
+4. The client discovers the server and can connect without an invitation code.
+5. Stop the server to remove it from the list.
 
 ## Security and limitations
 
-- Tailcat addresses are credentials and must not be treated as public data.
-  A production registry needs authentication, authorization, TLS, persistence,
-  rate limiting, and a Tailcat client allowlist.
-- The included registry is in-memory and has no authentication, TLS,
+- LAN discovery broadcasts Tailcat addresses, which are connection
+  capabilities. Anyone who can receive those announcements on the LAN may be
+  able to use them. This prototype is intended only for a trusted LAN and must
+  not be exposed to untrusted networks.
+- A zero-configuration internet-wide registry cannot be provided by this
+  repository alone. Cross-network use requires a hosted registry with
+  authentication, authorization, TLS, persistence, rate limiting, and a
+  Tailcat client allowlist.
+- The included HTTP registry is in-memory and has no authentication, TLS,
   persistence, or rate limiting. Do not expose it publicly as-is.
 - Only Minecraft 1.21.1/Fabric and Windows/Linux x64 Tailcat runtimes are
-  targeted by this prototype.
+  targeted by this prototype. LAN discovery depends on UDP broadcast being
+  allowed by the network and host firewall.
 - Public Tailcat DERP relays are rate-limited and best-effort. Direct P2P is
   preferred for latency; relayed connections can be slower.
 - No claim is made about Digi/CGNAT compatibility on every network, 25+ players,
@@ -71,7 +69,8 @@ invitation form.
 
 ## Validation
 
-CI runs the Rust tests, registry HTTP tests, client JSON tests, builds both
-complete panel packages, builds and tests the Fabric client, and verifies that
-the client JAR contains both Tailcat runtimes. The automatic cross-PC registry
-flow still needs a real deployment and an end-to-end test on two computers.
+CI runs the Rust tests, registry HTTP tests, client JSON and discovery tests,
+builds both complete panel packages, builds and tests the Fabric client, and
+verifies that the client JAR contains both Tailcat runtimes. A real two-PC LAN
+and reconnect test is still required before calling the prototype end-to-end
+validated.

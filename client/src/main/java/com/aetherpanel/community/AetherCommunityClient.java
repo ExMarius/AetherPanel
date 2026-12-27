@@ -16,7 +16,9 @@ import net.minecraft.client.toast.SystemToast;
 import net.minecraft.text.Text;
 
 import java.io.IOException;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -26,14 +28,18 @@ public final class AetherCommunityClient implements ClientModInitializer {
     private static final long REGISTRY_POLL_INTERVAL_MS = 15_000L;
 
     private static TailcatProcess process;
+    private static LanDiscovery discovery;
     private static volatile String lastError;
     private static volatile String lastAddress;
+    private static volatile List<RegistryClient.ServerEntry> sharedEntries = List.of();
+    private static volatile String sharedError = "";
     private static boolean registryPollInFlight;
     private static boolean manualStop;
     private static long nextRegistryPoll;
 
     @Override
     public void onInitializeClient() {
+        discovery = LanDiscovery.start();
         ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
             if (screen instanceof MultiplayerScreen multiplayer) {
                 nextRegistryPoll = 0;
@@ -49,7 +55,13 @@ public final class AetherCommunityClient implements ClientModInitializer {
                         Text.literal("Tailcat connection failed"), Text.literal(error));
             }
         });
-        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> stop());
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            stop();
+            if (discovery != null) {
+                discovery.close();
+                discovery = null;
+            }
+        });
     }
 
     public static CompletableFuture<Void> join(MinecraftClient client, Screen parent, String invitation, int port) {
@@ -90,31 +102,82 @@ public final class AetherCommunityClient implements ClientModInitializer {
                 });
     }
 
-    /** Opens the registry-backed server list, or the original invite screen. */
+    /** Opens the automatically discovered community server list. */
     public static void openCommunityServers(MinecraftClient client, Screen parent) {
+        synchronized (AetherCommunityClient.class) {
+            manualStop = false;
+        }
+        client.setScreen(new CommunityServerScreen(parent, combinedEntries(),
+                Text.literal(communityStatus())));
+        loadSharedRegistry(client);
+    }
+
+    /** Called by the community screen so new LAN entries appear without a manual refresh. */
+    public static void refreshCommunityScreen(MinecraftClient client) {
+        if (client.currentScreen instanceof CommunityServerScreen screen) {
+            screen.update(combinedEntries(), Text.literal(communityStatus()));
+        }
+    }
+
+    private static List<RegistryClient.ServerEntry> localEntries() {
+        return discovery == null ? List.of() : discovery.entries();
+    }
+
+    private static List<RegistryClient.ServerEntry> combinedEntries() {
+        Map<String, RegistryClient.ServerEntry> byAddress = new LinkedHashMap<>();
+        for (RegistryClient.ServerEntry entry : localEntries()) {
+            byAddress.putIfAbsent(entry.address(), entry);
+        }
+        for (RegistryClient.ServerEntry entry : sharedEntries) {
+            byAddress.putIfAbsent(entry.address(), entry);
+        }
+        return List.copyOf(byAddress.values());
+    }
+
+    private static String communityStatus() {
+        if (!sharedError.isEmpty()) {
+            return sharedError;
+        }
+        return combinedEntries().isEmpty() ? "Discovering community servers..." : "";
+    }
+
+    private static void loadSharedRegistry(MinecraftClient client) {
         final Optional<RegistryClient> registry;
         try {
             registry = RegistryClient.fromEnvironment();
         } catch (RuntimeException e) {
-            lastError = "Invalid community registry URL: " + rootMessage(e);
+            sharedError = "Invalid shared registry URL: " + rootMessage(e);
+            client.execute(() -> refreshCommunityScreen(client));
             return;
         }
         if (registry.isEmpty()) {
-            client.setScreen(new CommunityServerScreen(parent, List.of(),
-                    Text.literal("Community registry is not configured.")));
+            sharedEntries = List.of();
+            sharedError = "";
+            client.execute(() -> refreshCommunityScreen(client));
             return;
         }
 
-        client.setScreen(new CommunityServerScreen(parent, List.of(),
-                Text.literal("Loading community servers...")));
-        registry.get().listAsync().whenComplete((servers, error) -> client.execute(() -> {
-            if (error != null) {
-                client.setScreen(new CommunityServerScreen(parent, List.of(),
-                        Text.literal("Could not load servers: " + rootMessage(error))));
-            } else {
-                client.setScreen(new CommunityServerScreen(parent, servers, Text.empty()));
+        synchronized (AetherCommunityClient.class) {
+            if (registryPollInFlight) {
+                return;
             }
-        }));
+            registryPollInFlight = true;
+        }
+        registry.get().listAsync().whenComplete((servers, error) -> {
+            synchronized (AetherCommunityClient.class) {
+                registryPollInFlight = false;
+            }
+            if (error != null) {
+                sharedError = "Could not load shared registry: " + rootMessage(error);
+            } else {
+                sharedEntries = servers == null ? List.of() : List.copyOf(servers);
+                sharedError = "";
+            }
+            client.execute(() -> {
+                refreshCommunityScreen(client);
+                autoConnect(client, combinedEntries());
+            });
+        });
     }
 
     public static synchronized void stop() {
@@ -150,7 +213,7 @@ public final class AetherCommunityClient implements ClientModInitializer {
                 }
             }
             if (unexpected) {
-                lastError = "Tailcat stopped. Reconnecting on the next registry cycle.";
+                lastError = "Tailcat stopped. Reconnecting on the next community cycle.";
             }
             return;
         }
@@ -166,54 +229,42 @@ public final class AetherCommunityClient implements ClientModInitializer {
         }
     }
 
-    /** Polls the optional registry and reconnects when no world or manual screen is active. */
+    /** Polls LAN announcements and the optional shared registry for reconnection. */
     private static void pollRegistry(MinecraftClient client) {
         long now = System.currentTimeMillis();
         if (now < nextRegistryPoll) {
             return;
         }
         nextRegistryPoll = now + REGISTRY_POLL_INTERVAL_MS;
+        loadSharedRegistry(client);
+        autoConnect(client, combinedEntries());
+    }
 
-        final Optional<RegistryClient> registry;
-        try {
-            registry = RegistryClient.fromEnvironment();
-        } catch (RuntimeException e) {
-            return;
-        }
-        if (registry.isEmpty() || !RegistryClient.autoConnect()) {
+    private static void autoConnect(MinecraftClient client, List<RegistryClient.ServerEntry> servers) {
+        if (!RegistryClient.autoConnect() || servers.isEmpty()) {
             return;
         }
         synchronized (AetherCommunityClient.class) {
-            if (manualStop || registryPollInFlight || process != null) {
+            if (manualStop || process != null) {
                 return;
             }
-            registryPollInFlight = true;
         }
-
-        registry.get().listAsync().whenComplete((servers, error) -> {
+        client.execute(() -> {
             synchronized (AetherCommunityClient.class) {
-                registryPollInFlight = false;
-            }
-            if (error != null || servers.isEmpty()) {
-                return;
-            }
-            client.execute(() -> {
-                synchronized (AetherCommunityClient.class) {
-                    if (manualStop || process != null) {
-                        return;
-                    }
+                if (manualStop || process != null) {
+                    return;
                 }
-                if (client.world == null && client.currentScreen != null
-                        && !(client.currentScreen instanceof ConnectScreen)
-                        && !(client.currentScreen instanceof CommunityServerScreen)) {
-                    Screen parent = client.currentScreen;
-                    RegistryClient.ServerEntry selected = servers.stream()
-                            .filter(entry -> entry.address().equals(lastAddress))
-                            .findFirst()
-                            .orElse(servers.get(0));
-                    join(client, parent, selected.address(), selected.port());
-                }
-            });
+            }
+            if (client.world == null && client.currentScreen != null
+                    && !(client.currentScreen instanceof ConnectScreen)
+                    && !(client.currentScreen instanceof CommunityServerScreen)) {
+                Screen parent = client.currentScreen;
+                RegistryClient.ServerEntry selected = servers.stream()
+                        .filter(entry -> entry.address().equals(lastAddress))
+                        .findFirst()
+                        .orElse(servers.get(0));
+                join(client, parent, selected.address(), selected.port());
+            }
         });
     }
 
