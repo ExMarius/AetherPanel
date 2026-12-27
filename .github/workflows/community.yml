@@ -4,6 +4,12 @@ on:
   push:
     branches: [arena/7730864a-aetherpanel]
   workflow_dispatch:
+    inputs:
+      test_jar_only:
+        description: 'Publish only the client JAR to a separate test release'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -190,7 +196,7 @@ jobs:
     name: Publish prototype release
     # Keep the unvalidated WebRTC prototype out of automatic prerelease assets.
     # A maintainer can still publish explicitly through workflow_dispatch.
-    if: github.event_name == 'workflow_dispatch'
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.test_jar_only != true }}
     needs: [rust-tests, panel-build, client-build]
     runs-on: ubuntu-latest
     steps:
@@ -216,5 +222,27 @@ jobs:
           name: AetherPanel Community Prototype
           prerelease: true
           files: dist/*
+          generate_release_notes: true
+          make_latest: false
+
+  publish-test-jar:
+    name: Publish test client JAR
+    # Manual test builds use a separate release so existing panel assets stay intact.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.test_jar_only == true }}
+    needs: [client-build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download client JAR
+        uses: actions/download-artifact@v4
+        with:
+          name: aetherpanel-community-client
+          path: dist
+      - name: Publish separate test JAR
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: community-webrtc-test-${{ github.run_id }}
+          name: AetherPanel WebRTC Test ${{ github.run_id }}
+          prerelease: true
+          files: dist/*.jar
           generate_release_notes: true
           make_latest: false
