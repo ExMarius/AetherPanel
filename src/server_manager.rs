@@ -20,7 +20,7 @@ use tokio::{
 
 use crate::{
     config::{AIKAR_FLAGS, ZGC_FLAGS, save_server_config, slugify, write_base_files},
-    community, discovery, direct, files, java, registry,
+    community, discovery, files, java, registry,
     models::*,
     paper, update,
 };
@@ -74,16 +74,6 @@ enum InternalEvent {
         id: ServerId,
         line: String,
     },
-    DirectReady {
-        id: ServerId,
-        token: u64,
-        session: direct::Session,
-    },
-    DirectFailed {
-        id: ServerId,
-        token: u64,
-        message: String,
-    },
 }
 
 struct Manager {
@@ -97,9 +87,6 @@ struct Manager {
     community: HashMap<ServerId, community::Session>,
     community_hosts: HashMap<ServerId, (String, u16)>,
     community_entries: HashMap<ServerId, registry::RegistryEntry>,
-    direct: HashMap<ServerId, direct::Session>,
-    direct_starting: HashMap<ServerId, u64>,
-    next_direct_token: u64,
     discovery: discovery::Discovery,
     registry: Option<registry::RegistryClient>,
     system: Option<System>,
@@ -123,9 +110,6 @@ impl Manager {
             community: HashMap::new(),
             community_hosts: HashMap::new(),
             community_entries: HashMap::new(),
-            direct: HashMap::new(),
-            direct_starting: HashMap::new(),
-            next_direct_token: 1,
             discovery: discovery::Discovery::spawn(),
             registry: registry::RegistryClient::from_env(),
             system: System::new().ok(),
@@ -137,8 +121,6 @@ impl Manager {
         process_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut resource_tick = tokio::time::interval(RESOURCE_TICK);
         resource_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        let mut direct_tick = tokio::time::interval(Duration::from_secs(60));
-        direct_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
         loop {
             tokio::select! {
@@ -209,41 +191,8 @@ impl Manager {
                                 line: format!("[Tailcat] {line}"),
                             });
                         }
-                        Some(InternalEvent::DirectReady { id, token, session }) => {
-                            if self.direct_starting.get(&id) != Some(&token) {
-                                // The user stopped or replaced this request while
-                                // UPnP discovery was in flight.
-                                tokio::spawn(async move {
-                                    let _ = session.stop().await;
-                                });
-                            } else {
-                                self.direct_starting.remove(&id);
-                                if self.running.contains_key(&id) {
-                                    let address = session.address();
-                                    self.direct.insert(id.clone(), session);
-                                    self.events.emit(DaemonEvent::DirectAddress {
-                                        id,
-                                        address,
-                                    });
-                                } else {
-                                    tokio::spawn(async move {
-                                        let _ = session.stop().await;
-                                    });
-                                    self.events.emit(DaemonEvent::DirectStopped { id });
-                                }
-                            }
-                        }
-                        Some(InternalEvent::DirectFailed { id, token, message }) => {
-                            if self.direct_starting.get(&id) == Some(&token) {
-                                self.direct_starting.remove(&id);
-                                self.events.emit(DaemonEvent::DirectError { id, message });
-                            }
-                        }
                         None => {}
                     }
-                }
-                _ = direct_tick.tick() => {
-                    self.renew_direct_mappings();
                 }
                 _ = process_tick.tick() => {
                     self.check_processes().await;
@@ -275,7 +224,7 @@ impl Manager {
             }
             UiCommand::Kill { id } => {
                 self.restart_queue.remove(&id);
-                self.kill_server(&id).await;
+                self.kill_server(&id);
             }
             UiCommand::SendCommand { id, line } => {
                 self.send_line(&id, &line).await;
@@ -285,12 +234,6 @@ impl Manager {
             }
             UiCommand::StopCommunityInvite { id } => {
                 self.stop_community_invite(&id);
-            }
-            UiCommand::StartDirect { id, port } => {
-                self.start_direct(id, port).await;
-            }
-            UiCommand::StopDirect { id } => {
-                self.stop_direct(&id).await;
             }
             UiCommand::CreateServer {
                 request_id,
@@ -483,88 +426,6 @@ impl Manager {
         if had_session {
             self.events
                 .emit(DaemonEvent::CommunityInviteStopped { id: id.clone() });
-        }
-    }
-
-    async fn start_direct(&mut self, id: ServerId, port: u16) {
-        if !self.running.contains_key(&id) {
-            self.events.emit(DaemonEvent::DirectError {
-                id,
-                message: "Start the Minecraft server before enabling direct access.".to_string(),
-            });
-            return;
-        }
-        if self.direct.contains_key(&id) || self.direct_starting.contains_key(&id) {
-            self.events.emit(DaemonEvent::DirectError {
-                id,
-                message: "Direct access is already active for this server.".to_string(),
-            });
-            return;
-        }
-
-        // Direct mode is an alternative to the tunnel, not an additional
-        // exposure of the same server. The existing community flow can resume
-        // when the direct mapping is stopped.
-        self.stop_community_invite(&id);
-        self.next_direct_token += 1;
-        let token = self.next_direct_token;
-        self.direct_starting.insert(id.clone(), token);
-        let internal_tx = self.internal_tx.clone();
-        tokio::spawn(async move {
-            match direct::start(port).await {
-                Ok(session) => {
-                    if internal_tx
-                        .send(InternalEvent::DirectReady {
-                            id: id.clone(),
-                            token,
-                            session: session.clone(),
-                        })
-                        .is_err()
-                    {
-                        let _ = session.stop().await;
-                    }
-                }
-                Err(err) => {
-                    let _ = internal_tx.send(InternalEvent::DirectFailed {
-                        id,
-                        token,
-                        message: format!("{err:#}"),
-                    });
-                }
-            }
-        });
-    }
-
-    async fn stop_direct(&mut self, id: &ServerId) {
-        self.direct_starting.remove(id);
-        if let Some(session) = self.direct.remove(id) {
-            if let Err(err) = session.stop().await {
-                self.events.emit(DaemonEvent::Log {
-                    id: id.clone(),
-                    line: format!("[Direct] WARNING could not remove mapping: {err:#}"),
-                });
-            }
-        }
-        self.events.emit(DaemonEvent::DirectStopped { id: id.clone() });
-    }
-
-    fn renew_direct_mappings(&self) {
-        let due: Vec<(ServerId, direct::Session)> = self
-            .direct
-            .iter()
-            .filter(|(_, session)| session.renew_due())
-            .map(|(id, session)| (id.clone(), session.clone()))
-            .collect();
-        for (id, session) in due {
-            let events = self.events.clone();
-            tokio::spawn(async move {
-                if let Err(err) = session.renew().await {
-                    events.emit(DaemonEvent::Log {
-                        id,
-                        line: format!("[Direct] WARNING could not renew mapping: {err:#}"),
-                    });
-                }
-            });
         }
     }
 
@@ -797,7 +658,6 @@ impl Manager {
 
     /// Ask the server to stop by writing `stop` into its stdin.
     async fn request_stop(&mut self, id: &ServerId) {
-        self.stop_direct(id).await;
         self.stop_community_invite(id);
         let Some(running) = self.running.get_mut(id) else {
             return;
@@ -830,8 +690,7 @@ impl Manager {
         }
     }
 
-    async fn kill_server(&mut self, id: &ServerId) {
-        self.stop_direct(id).await;
+    fn kill_server(&mut self, id: &ServerId) {
         self.stop_community_invite(id);
         let Some(running) = self.running.get_mut(id) else {
             return;
@@ -952,7 +811,6 @@ impl Manager {
     }
 
     async fn handle_exit(&mut self, id: ServerId, status: std::process::ExitStatus) {
-        self.stop_direct(&id).await;
         self.stop_community_invite(&id);
         self.running.remove(&id);
         let code = status
@@ -1055,11 +913,6 @@ impl Manager {
     }
 
     async fn shutdown_all(&mut self) {
-        let direct_ids: Vec<ServerId> = self.direct.keys().cloned().collect();
-        for id in direct_ids {
-            self.stop_direct(&id).await;
-        }
-        self.direct_starting.clear();
         let community_entries: Vec<registry::RegistryEntry> =
             self.community_entries.values().cloned().collect();
         for entry in &community_entries {

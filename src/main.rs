@@ -5,7 +5,6 @@ mod app;
 mod community;
 mod config;
 mod discovery;
-mod direct;
 mod files;
 mod java;
 mod models;

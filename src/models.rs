@@ -179,14 +179,6 @@ pub enum UiCommand {
     StopCommunityInvite {
         id: ServerId,
     },
-    /// Open an optional direct TCP mapping through the router's UPnP service.
-    StartDirect {
-        id: ServerId,
-        port: u16,
-    },
-    StopDirect {
-        id: ServerId,
-    },
     CreateServer {
         request_id: u64,
         request: CreateRequest,
@@ -244,17 +236,6 @@ pub enum DaemonEvent {
         message: String,
     },
     CommunityInviteStopped {
-        id: ServerId,
-    },
-    DirectAddress {
-        id: ServerId,
-        address: String,
-    },
-    DirectError {
-        id: ServerId,
-        message: String,
-    },
-    DirectStopped {
         id: ServerId,
     },
     Status {

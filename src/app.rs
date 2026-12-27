@@ -71,9 +71,6 @@ pub struct ServerUi {
     pub community_loading: bool,
     pub community_auto_started: bool,
     pub community_error: Option<String>,
-    pub direct_address: Option<String>,
-    pub direct_loading: bool,
-    pub direct_error: Option<String>,
 }
 
 impl ServerUi {
@@ -94,9 +91,6 @@ impl ServerUi {
             community_loading: false,
             community_auto_started: false,
             community_error: None,
-            direct_address: None,
-            direct_loading: false,
-            direct_error: None,
         }
     }
 }
@@ -326,33 +320,6 @@ impl AetherApp {
                 }
                 self.push_log(&id, "[Community] Tailcat stopped.".to_string());
             }
-            DaemonEvent::DirectAddress { id, address } => {
-                if let Some(server) = self.server_mut(&id) {
-                    server.direct_address = Some(address);
-                    server.direct_loading = false;
-                    server.direct_error = None;
-                }
-            }
-            DaemonEvent::DirectError { id, message } => {
-                if let Some(server) = self.server_mut(&id) {
-                    server.direct_address = None;
-                    server.direct_loading = false;
-                    server.direct_error = Some(message.clone());
-                    // The direct attempt stopped the Tailcat session. Return to
-                    // the existing community flow when the attempt fails.
-                    server.community_auto_started = false;
-                }
-                self.push_log(&id, format!("[Direct] ERROR {message}"));
-            }
-            DaemonEvent::DirectStopped { id } => {
-                if let Some(server) = self.server_mut(&id) {
-                    server.direct_address = None;
-                    server.direct_loading = false;
-                    server.direct_error = None;
-                    server.community_auto_started = false;
-                }
-                self.push_log(&id, "[Direct] UPnP mapping stopped.".to_string());
-            }
             DaemonEvent::Status { id, status } => {
                 if let Some(server) = self.server_mut(&id) {
                     server.status = status;
@@ -360,9 +327,6 @@ impl AetherApp {
                         server.community_invite = None;
                         server.community_loading = false;
                         server.community_auto_started = false;
-                        server.direct_address = None;
-                        server.direct_loading = false;
-                        server.direct_error = None;
                     }
                 }
             }
@@ -515,8 +479,6 @@ impl AetherApp {
                 && !server.community_loading
                 && server.community_invite.is_none()
                 && !server.community_auto_started
-                && !server.direct_loading
-                && server.direct_address.is_none()
             {
                 server.community_auto_started = true;
                 server.community_loading = true;
