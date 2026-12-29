@@ -52,7 +52,8 @@ public final class RegistryClient {
         if (value == null || value.isBlank()) {
             value = System.getenv("AETHER_AUTO_CONNECT");
         }
-        return value == null || value.isBlank() || Boolean.parseBoolean(value);
+        // Off by default: the player chooses the server in the list.
+        return value != null && !value.isBlank() && Boolean.parseBoolean(value.trim());
     }
 
     public CompletableFuture<List<ServerEntry>> listAsync() {

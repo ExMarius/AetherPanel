@@ -93,6 +93,8 @@ struct Manager {
     nostr_announcers: HashMap<ServerId, (std::sync::Arc<nostr_publish::Announcer>, tokio::task::JoinHandle<()>)>,
     nostr_enabled: bool,
     nostr_relays: Vec<String>,
+    /// Servers whose owner turned public listing on.
+    community_publish: std::collections::HashSet<ServerId>,
     discovery: discovery::Discovery,
     registry: Option<registry::RegistryClient>,
     system: Option<System>,
@@ -122,6 +124,7 @@ impl Manager {
             nostr_announcers: HashMap::new(),
             nostr_enabled: nostr_publish::enabled_from_env(),
             nostr_relays: nostr_publish::relays_from_env(),
+            community_publish: std::collections::HashSet::new(),
             discovery: discovery::Discovery::spawn(),
             registry: registry::RegistryClient::from_env(),
             system: System::new().ok(),
@@ -173,28 +176,9 @@ impl Manager {
                                     id: id.clone(),
                                     address: address.clone(),
                                 });
-                                if let Some((name, port)) = self.community_hosts.get(&id).cloned() {
-                                    self.start_nostr_announcements(&id, name.clone(), port, address.clone());
-                                    let entry = registry::entry(&id, name, address, port);
-                                    self.community_entries.insert(id.clone(), entry.clone());
-                                    self.discovery.put(entry.clone());
-                                    if let Some(registry_client) = self.registry.clone() {
-                                        let events = self.events.clone();
-                                        tokio::spawn(async move {
-                                            match registry_client.register(&entry).await {
-                                                Ok(()) => events.emit(DaemonEvent::Log {
-                                                    id: id.clone(),
-                                                    line: "[Community] Server published to the registry."
-                                                        .to_string(),
-                                                }),
-                                                Err(err) => events.emit(DaemonEvent::Log {
-                                                    id,
-                                                    line: format!(
-                                                        "[Community] ERROR registry publication failed: {err:#}"
-                                                    ),
-                                                }),
-                                            }
-                                        });
+                                if self.community_publish.contains(&id) {
+                                    if let Some((name, port)) = self.community_hosts.get(&id).cloned() {
+                                        self.start_nostr_announcements(&id, name, port);
                                     }
                                 }
                             }
@@ -244,6 +228,9 @@ impl Manager {
             }
             UiCommand::SendCommand { id, line } => {
                 self.send_line(&id, &line).await;
+            }
+            UiCommand::SetCommunityPublish { id, dir, enabled } => {
+                self.set_community_publish(id, dir, enabled);
             }
             UiCommand::CreateCommunityInvite { id, name, port } => {
                 self.create_community_invite(id, name, port).await;
@@ -405,6 +392,38 @@ impl Manager {
         }
     }
 
+    fn set_community_publish(&mut self, id: ServerId, dir: PathBuf, enabled: bool) {
+        match crate::config::load_server_config(&dir) {
+            Ok(mut config) => {
+                config.community_publish = enabled;
+                if let Err(err) = save_server_config(&dir, &config) {
+                    tracing::warn!("cannot save server.toml: {err:#}");
+                }
+            }
+            Err(err) => tracing::warn!("cannot read server.toml: {err:#}"),
+        }
+        if enabled {
+            self.community_publish.insert(id.clone());
+            let invited = self
+                .community
+                .get(&id)
+                .and_then(|session| session.address.clone())
+                .is_some();
+            if invited {
+                if let Some((name, port)) = self.community_hosts.get(&id).cloned() {
+                    self.start_nostr_announcements(&id, name, port);
+                }
+            }
+        } else {
+            self.community_publish.remove(&id);
+            self.stop_nostr_announcements(&id);
+        }
+        self.events.emit(DaemonEvent::Log {
+            id,
+            line: format!("[Community] Public listing {}.", if enabled { "on" } else { "off" }),
+        });
+    }
+
     fn unregister_community(&self, id: &ServerId) {
         if let Some(registry_client) = self.registry.clone() {
             let registry_id = registry::registry_id(id);
@@ -423,12 +442,27 @@ impl Manager {
         self.unregister_community(id);
     }
 
-    fn start_nostr_announcements(&mut self, id: &ServerId, name: String, port: u16, address: String) {
+    fn start_nostr_announcements(&mut self, id: &ServerId, name: String, port: u16) {
         if !self.nostr_enabled {
             return;
         }
         self.stop_nostr_announcements(id);
-        let announcer = match nostr_publish::Announcer::new(registry::registry_id(id), self.nostr_relays.clone()) {
+        let key_path = self.data_dir.join("community").join("panel.key");
+        let identity = match nostr_publish::load_or_create_identity(&key_path) {
+            Ok(identity) => identity,
+            Err(err) => {
+                self.events.emit(DaemonEvent::Log {
+                    id: id.clone(),
+                    line: format!("[Community] ERROR panel key unavailable: {err:#}"),
+                });
+                return;
+            }
+        };
+        let announcer = match nostr_publish::Announcer::new(
+            registry::registry_id(id),
+            self.nostr_relays.clone(),
+            identity,
+        ) {
             Ok(announcer) => std::sync::Arc::new(announcer),
             Err(err) => {
                 self.events.emit(DaemonEvent::Log {
@@ -445,7 +479,7 @@ impl Manager {
             // Log state changes only, so a relay outage does not flood the console.
             let mut known: Option<bool> = None;
             loop {
-                match task_announcer.announce(&name, port, &address).await {
+                match task_announcer.announce(&name, port).await {
                     Ok(_) => {
                         if known != Some(true) {
                             known = Some(true);
@@ -558,6 +592,11 @@ impl Manager {
     async fn start_server(&mut self, id: ServerId, dir: PathBuf, config: ServerConfig) {
         if self.running.contains_key(&id) {
             return;
+        }
+        if config.community_publish {
+            self.community_publish.insert(id.clone());
+        } else {
+            self.community_publish.remove(&id);
         }
 
         let jar_path = dir.join(&config.jar_file);
@@ -1078,7 +1117,7 @@ async fn create_server(
         let client = paper::http_client();
 
         match client {
-            Ok(client) => match paper::fetch_latest_build(&client).await {
+            Ok(client) => match paper::fetch_build_for_version(&client, paper::TARGET_VERSION).await {
                 Ok(build) => {
                     config.mc_version = Some(build.version.clone());
                     config.paper_build = Some(build.build);

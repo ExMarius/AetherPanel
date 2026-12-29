@@ -86,6 +86,9 @@ pub struct ServerConfig {
     pub mc_version: Option<String>,
     #[serde(default)]
     pub paper_build: Option<u32>,
+    /// Public listing for other AetherPanel users. Off by default.
+    #[serde(default)]
+    pub community_publish: bool,
 }
 
 impl Default for ServerConfig {
@@ -101,6 +104,7 @@ impl Default for ServerConfig {
             server_type: ServerType::Basic,
             mc_version: None,
             paper_build: None,
+            community_publish: false,
         }
     }
 }
@@ -178,6 +182,12 @@ pub enum UiCommand {
     },
     StopCommunityInvite {
         id: ServerId,
+    },
+    /// Turns public listing on or off for one server and saves it in server.toml.
+    SetCommunityPublish {
+        id: ServerId,
+        dir: PathBuf,
+        enabled: bool,
     },
     CreateServer {
         request_id: u64,

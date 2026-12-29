@@ -82,7 +82,8 @@ final class CommunityDirectory implements AutoCloseable {
         }
         // One host identity has one current announcement. A restarted host gets
         // a new session, but must replace the old entry instead of duplicating it.
-        String key = message.from();
+        // One key per panel and server: a panel running several servers must not overwrite them.
+        String key = message.from() + "\n" + message.session();
         if ("bye".equals(message.type())) {
             entries.computeIfPresent(key, (ignored, timed) ->
                     message.session() == null || timed.server().id().equals(message.session()) ? null : timed);

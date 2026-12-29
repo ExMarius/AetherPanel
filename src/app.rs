@@ -480,6 +480,7 @@ impl AetherApp {
         let mut requests = Vec::new();
         for server in &mut self.servers {
             if server.status == ServerStatus::Online
+                && server.config.community_publish
                 && !server.community_loading
                 && server.community_invite.is_none()
                 && !server.community_auto_started

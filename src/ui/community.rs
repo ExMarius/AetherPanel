@@ -21,16 +21,30 @@ pub fn show(
     );
     ui.add_space(4.0);
     ui.label(
-        RichText::new("LAN servers appear automatically. For other networks, copy the invitation below.")
+        RichText::new("Public listing is off by default. Turn it on to show this server to other AetherPanel users.")
             .small()
             .color(theme::TEXT_DIM),
     );
     ui.add_space(8.0);
     show_friend_servers(ui);
 
+    let mut publish = server.config.community_publish;
+    if ui
+        .checkbox(&mut publish, "List this server publicly for AetherPanel users")
+        .changed()
+    {
+        server.config.community_publish = publish;
+        let _ = cmd_tx.send(UiCommand::SetCommunityPublish {
+            id: server.id.clone(),
+            dir: server.dir.clone(),
+            enabled: publish,
+        });
+    }
+    ui.add_space(8.0);
+
     if server.status != ServerStatus::Online {
         ui.label(
-            RichText::new("Start the server; Tailcat and community discovery will start automatically.")
+            RichText::new("Start the server to create an invitation code or list it publicly.")
                 .small()
                 .color(theme::TEXT_DIM),
         );
@@ -98,10 +112,19 @@ pub fn show(
     }
 
     ui.label(
-        RichText::new("Starting community discovery...")
+        RichText::new("Invitation codes are a manual fallback for other networks.")
             .small()
             .color(theme::TEXT_DIM),
     );
+    if ui.button("Create invitation code").clicked() {
+        server.community_loading = true;
+        server.community_error = None;
+        let _ = cmd_tx.send(UiCommand::CreateCommunityInvite {
+            id: server.id.clone(),
+            name: server.config.name.clone(),
+            port: server.config.port,
+        });
+    }
 }
 
 /// Lists servers announced by other AetherPanel installations that are online now.
@@ -120,8 +143,7 @@ fn show_friend_servers(ui: &mut egui::Ui) {
         );
     } else {
         for remote in servers {
-            ui.label(RichText::new(format!("{} (port {})", remote.name, remote.port)).color(theme::TEXT));
-            ui.add(egui::Label::new(RichText::new(remote.address.clone()).small().monospace().color(theme::TEXT_DIM)).wrap());
+            ui.label(RichText::new(remote.name.clone()).color(theme::TEXT));
         }
     }
     ui.ctx().request_repaint_after(std::time::Duration::from_secs(5));

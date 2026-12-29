@@ -96,6 +96,33 @@ impl Identity {
     }
 }
 
+/// The public `announce` payload: name and status only. No address, port or invitation.
+pub(crate) fn announcement_payload(pubkey: &str, session: &str, name: &str) -> Value {
+    let name: String = name.chars().take(MAX_NAME_CHARS).collect();
+    json!({ "v": 1, "type": "announce", "from": pubkey, "session": session, "name": name })
+}
+
+/// The panel's permanent Nostr key, stored as hex in `path` and created on first use.
+pub fn load_or_create_identity(path: &std::path::Path) -> Result<Identity> {
+    if let Ok(text) = std::fs::read_to_string(path) {
+        let text = text.trim();
+        if text.len() == 64 && text.is_ascii() {
+            let mut secret = [0u8; 32];
+            for (i, byte) in secret.iter_mut().enumerate() {
+                *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).context("invalid panel key")?;
+            }
+            return Identity::from_secret(secret);
+        }
+        bail!("invalid panel key file {}", path.display());
+    }
+    let identity = Identity::generate()?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).context("cannot create the panel key folder")?;
+    }
+    std::fs::write(path, hex(&identity.secret_bytes())).context("cannot save the panel key")?;
+    Ok(identity)
+}
+
 /// Publishes announcements for one server session.
 pub struct Announcer {
     identity: Identity,
@@ -104,14 +131,13 @@ pub struct Announcer {
 }
 
 impl Announcer {
-    pub fn new(session: String, relays: Vec<String>) -> Result<Self> {
+    pub fn new(session: String, relays: Vec<String>, identity: Identity) -> Result<Self> {
         if session.is_empty() || session.len() > 128 {
             bail!("invalid community session");
         }
         if relays.is_empty() {
             bail!("no Nostr relays are configured");
         }
-        let identity = Identity::generate()?;
         crate::remote_directory::register_own(&identity.pubkey);
         Ok(Self {
             identity,
@@ -121,17 +147,9 @@ impl Announcer {
     }
 
     /// Publishes an `announce` event. Returns how many relays accepted it.
-    pub async fn announce(&self, name: &str, port: u16, address: &str) -> Result<usize> {
-        let name: String = name.chars().take(MAX_NAME_CHARS).collect();
-        let mut message = json!({
-            "v": 1,
-            "type": "announce",
-            "from": self.identity.pubkey,
-            "session": self.session,
-            "name": name,
-            "port": port,
-            "address": address,
-        });
+    pub async fn announce(&self, name: &str, port: u16) -> Result<usize> {
+        // The port only selects the local server to read; it is never published.
+        let mut message = announcement_payload(&self.identity.pubkey, &self.session, name);
         // Server-list details (players, MOTD, version, latency) are read from the local server.
         match crate::minecraft_status::query(port).await {
             Ok(status) => {
@@ -248,6 +266,14 @@ fn hex(bytes: &[u8]) -> String {
 mod tests {
     use super::{Identity, kind_for_topic, root_topic, sign_event};
     use serde_json::json;
+
+    #[test]
+    fn announcement_has_no_address_or_port() {
+        let payload = super::announcement_payload("aa", "session", "Survival");
+        assert!(payload.get("address").is_none());
+        assert!(payload.get("port").is_none());
+        assert_eq!(payload["name"], "Survival");
+    }
 
     #[test]
     fn topic_and_kind_match_the_fabric_client() {

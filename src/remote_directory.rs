@@ -28,8 +28,6 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone, Debug)]
 pub struct RemoteServer {
     pub name: String,
-    pub address: String,
-    pub port: u16,
     pub seen: Instant,
 }
 
@@ -154,12 +152,15 @@ fn handle_event(value: &Value) {
                 return;
             };
             if let Ok(mut map) = store().lock() {
-                map.insert(event.pubkey.clone(), server);
+                // One panel key runs several servers: the session tells them apart.
+                let session = message.get("session").and_then(Value::as_str).unwrap_or_default();
+                map.insert(format!("{}/{}", event.pubkey, session), server);
             }
         }
         Some("bye") => {
             if let Ok(mut map) = store().lock() {
-                map.remove(&event.pubkey);
+                let session = message.get("session").and_then(Value::as_str).unwrap_or_default();
+                map.remove(&format!("{}/{}", event.pubkey, session));
             }
         }
         _ => {}
@@ -168,20 +169,12 @@ fn handle_event(value: &Value) {
 
 fn announced_server(message: &Value) -> Option<RemoteServer> {
     let name = message.get("name")?.as_str()?.trim().to_string();
-    let port = u16::try_from(message.get("port")?.as_u64()?).ok()?;
-    let address = message.get("address")?.as_str()?.trim().to_string();
     let valid_name = !name.is_empty() && name.chars().count() <= 80;
-    let valid_address = address.len() >= 12
-        && address.len() <= 512
-        && address.starts_with("tc")
-        && !address.chars().any(char::is_whitespace);
-    if !valid_name || !valid_address || port == 0 {
+    if !valid_name {
         return None;
     }
     Some(RemoteServer {
         name,
-        address,
-        port,
         seen: Instant::now(),
     })
 }

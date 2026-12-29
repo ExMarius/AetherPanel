@@ -101,18 +101,13 @@ async fn get_json<T: for<'de> Deserialize<'de>>(
         .with_context(|| format!("invalid JSON from {url}"))
 }
 
-/// Find the newest PaperMC version and its newest stable build.
-///
-/// If the newest version has no stable build yet, the newest build of any
-/// channel (BETA/ALPHA) is used.
-pub async fn fetch_latest_build(client: &reqwest::Client) -> Result<PaperBuild> {
-    let versions: VersionsResponse = get_json(client, &format!("{API_BASE}/versions")).await?;
-    let version = versions
-        .versions
-        .into_iter()
-        .next()
-        .map(|entry| entry.version.id)
-        .ok_or_else(|| anyhow!("PaperMC returned an empty version list"))?;
+/// Minecraft version of new Paper servers. Must match the Fabric client (1.21.1).
+pub const TARGET_VERSION: &str = "1.21.1";
+
+/// Newest stable build of `version`, or the newest build of any channel
+/// (BETA/ALPHA) when that version has no stable build yet.
+pub async fn fetch_build_for_version(client: &reqwest::Client, version: &str) -> Result<PaperBuild> {
+    let version = version.to_string();
 
     let builds: Vec<BuildEntry> =
         get_json(client, &format!("{API_BASE}/versions/{version}/builds")).await?;
