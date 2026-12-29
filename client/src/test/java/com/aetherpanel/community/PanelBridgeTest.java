@@ -75,9 +75,9 @@ class PanelBridgeTest {
                 ExecutionException failure = org.junit.jupiter.api.Assertions.assertThrows(ExecutionException.class,
                         () -> {
                             try {
-                                return connection.ready().get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                                connection.ready().get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
                             } catch (java.util.concurrent.TimeoutException timeout) {
-                                throw org.junit.jupiter.api.Assertions.fail("no refusal or answer within "
+                                org.junit.jupiter.api.Assertions.fail("no refusal or answer within "
                                         + TIMEOUT_SECONDS + " s: " + connection.diagnostics());
                             }
                         });
