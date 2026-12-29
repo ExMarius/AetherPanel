@@ -99,12 +99,11 @@ jobs:
         if: always()
         run: python3 interop/check_junit.py 'client/build/test-results/test/*PanelBridgeTest*.xml' 2
 
-      - name: Show panel and stub logs
+      - name: Show panel, stub and relay logs
         if: always()
         run: |
-          for f in /tmp/bridge/panel.log /tmp/bridge/stub.log /tmp/bridge/relay.log; do
-            echo "== $f"; sed 's/\x1b\[[0-9;]*m//g' "$f" 2>/dev/null | tail -n 150 | while IFS= read -r line; do echo "::notice::${line:0:300}"; done
-          done
+          grep -E "Community|WARN|ERROR|Exception|bridge-test|PanelBridge" /tmp/bridge/gradle.log > /tmp/bridge/gradle-filtered.log || true
+          python3 interop/dump_logs.py /tmp/bridge/stub.log /tmp/bridge/panel.log /tmp/bridge/relay.log /tmp/bridge/gradle-filtered.log
 
       - name: Collect logs
         if: always()
