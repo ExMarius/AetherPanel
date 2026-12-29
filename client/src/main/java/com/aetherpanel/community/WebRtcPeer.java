@@ -157,6 +157,7 @@ final class WebRtcPeer implements AutoCloseable {
             return;
         }
         try {
+            LOGGER.info("WebRTC remote candidate: {}", candidateType(message.candidate()));
             int index = message.sdpMLineIndex() == null ? 0 : message.sdpMLineIndex();
             connection.addIceCandidate(new RTCIceCandidate(message.sdpMid(), index,
                     message.candidate(), message.serverUrl()));
@@ -281,9 +282,26 @@ final class WebRtcPeer implements AutoCloseable {
         });
     }
 
+    /** The candidate type only (host, srflx, prflx, relay). Addresses are never logged. */
+    static String candidateType(String sdp) {
+        if (sdp == null) {
+            return "unknown";
+        }
+        String[] tokens = sdp.trim().split("\\s+");
+        for (int i = 0; i + 1 < tokens.length; i++) {
+            if ("typ".equals(tokens[i])) {
+                return tokens[i + 1];
+            }
+        }
+        return "unknown";
+    }
+
     private final class Observer implements PeerConnectionObserver {
         @Override
         public void onIceCandidate(RTCIceCandidate candidate) {
+            if (candidate != null) {
+                LOGGER.info("WebRTC local candidate: {}", candidateType(candidate.sdp));
+            }
             if (!closed.get() && candidate != null) {
                 send(NostrProtocol.Message.ice("candidate", localKey, remoteKey, session,
                         candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex, candidate.serverUrl));
@@ -310,8 +328,12 @@ final class WebRtcPeer implements AutoCloseable {
 
         @Override
         public void onIceConnectionChange(RTCIceConnectionState state) {
-            if (state == RTCIceConnectionState.FAILED || state == RTCIceConnectionState.CLOSED) {
-                reportError(new IOException("WebRTC ICE " + state.name().toLowerCase()));
+            LOGGER.info("WebRTC ICE {}", state.name().toLowerCase());
+            if (state == RTCIceConnectionState.FAILED) {
+                reportError(new IOException("Direct connection failed: the two networks could not reach "
+                        + "each other and no relay is configured"));
+            } else if (state == RTCIceConnectionState.CLOSED) {
+                reportError(new IOException("WebRTC ICE closed"));
             }
         }
     }

@@ -48,11 +48,17 @@ Se pune în **JVM Arguments** la profilul Fabric din Minecraft Launcher, sau ca
 variabilă de mediu. Este **identic pe ambele PC-uri**, cu excepția TURN-ului
 (adăugat doar dacă P2P-ul eșuează — vezi §5).
 
-### Minim (STUN default — Google + Cloudflare)
+### Minim (STUN implicit: stun.l.google.com:19302 și stun.cloudflare.com:3478)
 ```
 -Daether.webrtc.enabled=true
 ```
 sau env: `AETHER_WEBRTC_ENABLED=true`
+
+STUN e folosit implicit pe ambele PC-uri (și în mod, și în panel). Schimbi lista cu
+`-Daether.stun.urls=stun:...,stun:...` sau env `AETHER_STUN_URLS` (max 4, CSV,
+trebuie să înceapă cu `stun:`/`stuns:`). `AETHER_STUN_URLS=none` îl dezactivează.
+STUN doar află adresa publică; nu transmite trafic. Nu există TURN implicit.
+Panelul (PC A) citește același `AETHER_STUN_URLS`; pentru test lasă-l nesetat.
 
 ### Dacă vrei să forțezi alte relee Nostr (opțional; astea sunt default-urile)
 ```
@@ -62,7 +68,7 @@ sau env: `AETHER_WEBRTC_ENABLED=true`
 sau env: `AETHER_NOSTR_RELAYS=wss://nos.lol,wss://relay.primal.net,wss://nostr.mom`
 (CSV, `ws://` sau `wss://`; dacă un relay e căzut, înlocuiește-l.)
 
-### Dacă P2P-ul eșuează pe NAT simetric (adică adaugi un TURN)
+### Dacă conexiunea directă eșuează (adaugi un TURN, opțional)
 ```
 -Daether.webrtc.enabled=true
 -Daether.turn.url=turn:HOST:3478?transport=udp
@@ -110,7 +116,8 @@ niciun credential în mod.
 | Simptom | Cauză probabilă | Rezolvă |
 |---|---|---|
 | Serverul nu apare în listă (PC B) | Relay Nostr căzut/blocat | Înlocuiește `-Daether.nostr.relays` cu un relay funcțional |
-| Click → toast „Could not connect…” după ~30s | ICE FAILED (NAT simetric, fără rute directe) | Adaugă TURN (§3) și reîncearcă |
+| Click → mesaj „no direct path between the networks (no relay configured)” sau „Direct connection failed…” | ICE a eșuat: NAT restrictiv, fără rută directă, fără TURN | Adaugă TURN (§3) și reîncearcă; sau alt tip de rețea |
+| Click → „Could not connect… timed out” după ~30s | Semnalizare pierdută (relay) sau gazda nu răspunde | Verifică relay-urile și logurile panelului |
 | Toast „WebRTC is not supported on this OS/arch” | Native lib WebRTC lipsă pentru OS-ul tău | Doar Windows/Linux x64 sunt vizate în prototype |
 | Eroare la pornire despre TURN | `url` pus fără `username`+`password` | Completează toate 3 proprietățile TURN |
 
@@ -129,7 +136,7 @@ niciun credential în mod.
 ## 7. Ce raportezi înapoi
 
 Pentru fiecare combinație testată, notează:
-- Configul folosit (doar STUN, sau STUN+TURN).
+- Configul folosit (STUN implicit, STUN personalizat, sau + TURN).
 - PC-urile erau pe rețele diferite? (da/nu + tip NAT dacă știi).
 - A apărut serverul în listă? (da/nu, după câte secunde)
 - PC B a intrat în lume? (da/nu)
@@ -148,6 +155,9 @@ Modulul nu afișează un indicator UI. Metode:
   sigur **P2P** (ALTrefl XOR nu e disponibil fără TURN).
 - **Cu TURN adăugat + conectare reușită** după ce fără TURN eșua → cel mai probabil
   **relay** (libwebrtc cade pe TURN când P2P eșuează).
-- (Opțional) logare DEBUG pe pachetul `com.aetherpanel.community` pentru a vedea
-  candidații ICE (`aether-webrtc-callbacks`); prezența unui candidat `typ relay`
-  în SDP indică folosirea TURN-ului.
+- **Log-uri (fără adrese):** atât panelul (`RUST_LOG=aetherpanel=info`, sau
+  `aetherpanel=debug`) cât și modul (`latest.log`, logger `com.aetherpanel.community`)
+  scriu tipul fiecărui candidat (`webrtc local candidate: host|srflx`,
+  `webrtc remote candidate: ...`), starea ICE (`webrtc ICE connected|failed`, respectiv
+  `WebRTC ICE ...`) și `webrtc STUN servers: N`. Un candidat `srflx` înseamnă că STUN a
+  funcționat. `relay` nu apare niciodată: nu există TURN.

@@ -10,8 +10,10 @@
 //! signature, NIP-44 decryption, addressee). Limits: concurrent sessions, offers
 //! per sender per minute, frame size, setup and idle timeouts.
 //!
-//! No STUN or TURN is configured here, so only host candidates are offered:
-//! this path works on one network, not through NAT between networks.
+//! STUN is used by default (see `stun_urls`) so that server-reflexive candidates
+//! are offered. STUN only discovers public addresses; it never relays traffic.
+//! There is no TURN, so when no direct path exists the session fails with the
+//! reason `direct_connection_failed`. `AETHER_STUN_URLS=none` disables STUN.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -39,7 +41,8 @@ use webrtc::api::APIBuilder;
 use webrtc::data_channel::RTCDataChannel;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
 use webrtc::ice_transport::ice_candidate::{RTCIceCandidate, RTCIceCandidateInit};
-use webrtc::peer_connection::configuration::RTCConfiguration;
+use webrtc::ice_transport::ice_connection_state::RTCIceConnectionState;
+use webrtc::peer_connection::configuration::{RTCConfiguration, RTCIceServer};
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 
@@ -73,6 +76,10 @@ const MAX_PENDING_CANDIDATES: usize = 128;
 const MAX_FRAME_BYTES: usize = 64 * 1024;
 const TCP_CHUNK_BYTES: usize = 16 * 1024;
 const CHANNEL_QUEUE: usize = 256;
+/// Public STUN servers, used when `AETHER_STUN_URLS` is not set.
+const DEFAULT_STUN_URLS: &str = "stun:stun.l.google.com:19302,stun:stun.cloudflare.com:3478";
+/// Reason sent to the player when no direct path could be built.
+const REASON_DIRECT_FAILED: &str = "direct_connection_failed";
 const OUTBOX_QUEUE: usize = 512;
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -370,6 +377,9 @@ fn accept_offer(identity: &Arc<Identity>, from: &str, session: &str, key: String
     tokio::spawn(async move {
         let reason = run_session(&identity, &peer, &session, port, rx).await;
         tracing::info!("webrtc session ended: {reason}");
+        if reason == REASON_DIRECT_FAILED {
+            send_bye(&identity, &peer, &session, REASON_DIRECT_FAILED);
+        }
         state().sessions.remove(&key);
     });
 }
@@ -433,6 +443,27 @@ fn idle_for(activity: &Activity) -> Duration {
         .elapsed()
 }
 
+/// STUN URLs from `AETHER_STUN_URLS` (comma separated). Unset means the defaults;
+/// an empty value or `none` disables STUN, which is what CI uses.
+fn stun_urls() -> Vec<String> {
+    let raw = std::env::var("AETHER_STUN_URLS").unwrap_or_else(|_| DEFAULT_STUN_URLS.to_string());
+    let raw = raw.trim();
+    if raw.is_empty() || raw.eq_ignore_ascii_case("none") {
+        return Vec::new();
+    }
+    raw.split(',')
+        .map(str::trim)
+        .filter(|url| url.starts_with("stun:") || url.starts_with("stuns:"))
+        .take(4)
+        .map(str::to_string)
+        .collect()
+}
+
+/// The candidate type (`host`, `srflx`, `prflx`, `relay`). The address is never logged.
+fn candidate_type(candidate: &str) -> &str {
+    candidate.split_whitespace().skip_while(|token| *token != "typ").nth(1).unwrap_or("unknown")
+}
+
 /// Runs one WebRTC session until either side leaves. Returns the reason it ended.
 async fn run_session(
     identity: &Arc<Identity>,
@@ -460,8 +491,13 @@ async fn session_body(
     signals: &mut mpsc::UnboundedReceiver<Signal>,
     tasks: &Tasks,
 ) -> Result<String> {
-    // No ICE servers: host candidates only, so no STUN or TURN traffic.
-    let pc = Arc::new(api().new_peer_connection(RTCConfiguration::default()).await?);
+    let mut configuration = RTCConfiguration::default();
+    let urls = stun_urls();
+    tracing::info!("webrtc STUN servers: {}", urls.len());
+    if !urls.is_empty() {
+        configuration.ice_servers.push(RTCIceServer { urls, ..Default::default() });
+    }
+    let pc = Arc::new(api().new_peer_connection(configuration).await?);
     let outcome = drive(&pc, identity, peer, session, port, signals, tasks).await;
     let _ = pc.close().await;
     outcome
@@ -484,10 +520,21 @@ async fn drive(
         Box::pin(async move {
             if let Some(candidate) = candidate {
                 if let Ok(init) = candidate.to_json() {
+                    tracing::info!("webrtc local candidate: {}", candidate_type(&init.candidate));
                     let _ = tx.send(init);
                 }
+            } else {
+                tracing::info!("webrtc local candidates gathered");
             }
         })
+    }));
+
+    pc.on_ice_connection_state_change(Box::new(move |state: RTCIceConnectionState| {
+        tracing::info!("webrtc ICE {state}");
+        if matches!(state, RTCIceConnectionState::Failed) {
+            tracing::warn!("webrtc ICE failed: no direct path between the two networks");
+        }
+        Box::pin(async {})
     }));
 
     let (state_tx, mut state_rx) = mpsc::unbounded_channel::<RTCPeerConnectionState>();
@@ -539,13 +586,16 @@ async fn drive(
             Some(signal) = signals.recv() => match signal.kind.as_str() {
                 "candidate" => {
                     if let Some(candidate) = signal.value["candidate"].as_str() {
+                        tracing::info!("webrtc remote candidate: {}", candidate_type(candidate));
                         let init = RTCIceCandidateInit {
                             candidate: candidate.to_string(),
                             sdp_mid: signal.value["sdpMid"].as_str().map(str::to_string),
                             sdp_mline_index: signal.value["sdpMLineIndex"].as_u64().map(|i| i as u16),
                             username_fragment: None,
                         };
-                        let _ = pc.add_ice_candidate(init).await;
+                        if pc.add_ice_candidate(init).await.is_err() {
+                            tracing::debug!("webrtc remote candidate rejected");
+                        }
                     }
                 }
                 "bye" => break "player left".to_string(),
@@ -553,8 +603,8 @@ async fn drive(
             },
             Some(state) = state_rx.recv() => match state {
                 RTCPeerConnectionState::Connected => connected = true,
+                RTCPeerConnectionState::Failed => break REASON_DIRECT_FAILED.to_string(),
                 RTCPeerConnectionState::Closed
-                | RTCPeerConnectionState::Failed
                 | RTCPeerConnectionState::Disconnected => {
                     break format!("connection {state}");
                 }

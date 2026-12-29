@@ -98,7 +98,9 @@ not add a launcher or standalone VPN UI.
 - Discovery and signaling use signed Nostr events on public relays. Announcements
   are public; direct signaling uses NIP-44 encryption between ephemeral
   identities. There is no invitation code and no application-wide secret.
-- STUN is configured by default. A custom TURN server can be supplied with
+- STUN is configured by default (`stun.l.google.com:19302` and
+  `stun.cloudflare.com:3478`); override with `AETHER_STUN_URLS` (comma separated,
+  `none` disables). There is no TURN relay. A custom TURN server can be supplied with
   `aether.turn.url`, `aether.turn.username` and `aether.turn.password` (or the
   corresponding `AETHER_TURN_*` environment variables). No public TURN credential
   is embedded in the mod.

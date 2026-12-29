@@ -127,8 +127,14 @@ public final class WebRtcRuntime {
 
     private static RTCConfiguration configuration() throws IOException {
         RTCConfiguration configuration = new RTCConfiguration();
-        // No STUN by default: the default ICE configuration uses host candidates only.
-        // A TURN server is used only when the player configures one explicitly below.
+        // STUN only discovers public addresses; it never relays traffic. Defaults to two
+        // public servers. AETHER_STUN_URLS (comma separated) overrides them; "none" disables.
+        for (String url : stunUrls()) {
+            RTCIceServer stun = new RTCIceServer();
+            stun.urls.add(url);
+            configuration.iceServers.add(stun);
+        }
+        // There is no relay by default. A TURN server is used only when configured below.
 
         String turnUrl = setting("aether.turn.url", "AETHER_TURN_URL");
         if (turnUrl == null || turnUrl.isBlank()) {
@@ -146,6 +152,30 @@ public final class WebRtcRuntime {
         turn.password = password;
         configuration.iceServers.add(turn);
         return configuration;
+    }
+
+    static java.util.List<String> stunUrls() throws IOException {
+        String raw = setting("aether.stun.urls", "AETHER_STUN_URLS");
+        if (raw == null) {
+            raw = "stun:stun.l.google.com:19302,stun:stun.cloudflare.com:3478";
+        }
+        java.util.List<String> urls = new java.util.ArrayList<>();
+        if (raw.isBlank() || raw.equalsIgnoreCase("none")) {
+            return urls;
+        }
+        for (String url : raw.split(",")) {
+            String trimmed = url.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            if (!trimmed.startsWith("stun:") && !trimmed.startsWith("stuns:")) {
+                throw new IOException("STUN URLs must start with stun: or stuns:");
+            }
+            if (urls.size() < 4) {
+                urls.add(trimmed);
+            }
+        }
+        return urls;
     }
 
     private static String setting(String property, String environment) {
