@@ -51,8 +51,24 @@ dependencies {
     testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
 }
 
+// The public release keeps WebRTC opt-in. Only the manual test JAR passes
+// -PwebrtcDefaultEnabled=true, so testers do not need launcher JVM arguments.
+def webrtcDefaultEnabled = (project.findProperty('webrtcDefaultEnabled') ?: 'false').toString()
+def webrtcDefaultsDir = layout.buildDirectory.dir('generated/webrtc-defaults')
+def writeWebRtcDefaults = tasks.register('writeWebRtcDefaults') {
+    inputs.property('webrtcDefaultEnabled', webrtcDefaultEnabled)
+    outputs.dir(webrtcDefaultsDir)
+    doLast {
+        def defaults = webrtcDefaultsDir.get().file('aetherpanel-webrtc.properties').asFile
+        defaults.parentFile.mkdirs()
+        defaults.text = "webrtc.default-enabled=${webrtcDefaultEnabled}\n"
+    }
+}
+sourceSets.main.resources.srcDir(webrtcDefaultsDir)
+
 processResources {
     inputs.property 'version', project.version
+    dependsOn writeWebRtcDefaults
     filesMatching('fabric.mod.json') { expand 'version': project.version }
 
     from({

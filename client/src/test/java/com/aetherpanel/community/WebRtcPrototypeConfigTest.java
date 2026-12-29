@@ -20,4 +20,13 @@ class WebRtcPrototypeConfigTest {
         assertTrue(WebRtcPrototypeConfig.parseEnabled(" TRUE "));
         assertTrue(WebRtcPrototypeConfig.parseEnabled("1"));
     }
+
+    @Test
+    void buildDefaultOnlyAppliesWithoutExplicitValue() {
+        assertTrue(WebRtcPrototypeConfig.resolveEnabled(null, true));
+        assertTrue(WebRtcPrototypeConfig.resolveEnabled("  ", true));
+        assertFalse(WebRtcPrototypeConfig.resolveEnabled("false", true));
+        assertFalse(WebRtcPrototypeConfig.resolveEnabled(null, false));
+        assertTrue(WebRtcPrototypeConfig.resolveEnabled("true", false));
+    }
 }

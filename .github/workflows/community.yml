@@ -144,7 +144,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          ./gradlew --no-daemon clean test build --console=plain > /tmp/aetherpanel-gradle.log 2>&1
+          ./gradlew --no-daemon clean test build ${{ inputs.test_jar_only == true && '-PwebrtcDefaultEnabled=true' || '' }} --console=plain > /tmp/aetherpanel-gradle.log 2>&1
           status=$?
           if [ "$status" -ne 0 ]; then
             mkdir -p build
@@ -232,6 +232,7 @@ jobs:
     needs: [client-build]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - name: Download client JAR
         uses: actions/download-artifact@v4
         with:
@@ -243,6 +244,8 @@ jobs:
           tag_name: community-webrtc-test-${{ github.run_id }}
           name: AetherPanel WebRTC Test ${{ github.run_id }}
           prerelease: true
-          files: dist/*.jar
+          files: |
+            dist/*.jar
+            scripts/instalare-aetherpanel-webrtc.bat
           generate_release_notes: true
           make_latest: false
