@@ -89,10 +89,12 @@ class PanelBridgeTest {
             DataInputStream in = new DataInputStream(socket.getInputStream());
 
             // Handshake (next state 1 = status), status request, then a ping with a payload.
+            System.out.println("[bridge-test] local port connected, sending status ping");
             out.write(packet(varint(0), varint(767), string("localhost"), new byte[]{0x63, (byte) 0xDD}, varint(1)));
             out.write(packet(varint(0)));
             out.write(packet(varint(1), longBytes(4242L)));
             out.flush();
+            System.out.println("[bridge-test] ping sent");
 
             byte[] statusBody = readPacket(in);
             DataInputStream status = new DataInputStream(new ByteArrayInputStream(statusBody));

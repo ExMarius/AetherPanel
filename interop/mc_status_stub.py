@@ -73,18 +73,24 @@ def send_packet(sock, packet_id, payload):
 class Handler(socketserver.BaseRequestHandler):
     def handle(self):
         sock = self.request
+        print(f"[stub] connection from {self.client_address}", flush=True)
         try:
-            packet_id, _ = read_packet(sock)  # handshake, id 0x00
+            packet_id, body = read_packet(sock)  # handshake, id 0x00
+            print(f"[stub] first packet id={packet_id} bytes={len(body)}", flush=True)
             if packet_id != 0:
                 return
-            _, _ = read_packet(sock)  # status request, id 0x00 with no payload
+            packet_id, _ = read_packet(sock)  # status request, id 0x00 with no payload
+            print(f"[stub] status request id={packet_id}", flush=True)
             text = json.dumps(STATUS, separators=(",", ":")).encode("utf-8")
             send_packet(sock, 0, write_varint(len(text)) + text)
             packet_id, payload = read_packet(sock)  # ping, id 0x01 with a long
+            print(f"[stub] ping id={packet_id}", flush=True)
             if packet_id == 1:
                 send_packet(sock, 1, payload[:8])
-        except (EOFError, OSError, ValueError, IndexError):
-            pass
+        except (EOFError, OSError, ValueError, IndexError) as error:
+            print(f"[stub] closed: {error!r}", flush=True)
+            return
+        print("[stub] answered status and ping", flush=True)
 
 
 class Server(socketserver.ThreadingTCPServer):

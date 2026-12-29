@@ -584,6 +584,7 @@ async fn open_bridge(
         }
     };
     let _ = tcp.set_nodelay(true);
+    tracing::debug!("webrtc data channel open, local server connected");
     let (mut reader, mut writer) = tcp.into_split();
 
     let (inbound_tx, mut inbound_rx) = mpsc::channel::<Vec<u8>>(CHANNEL_QUEUE);
@@ -602,6 +603,7 @@ async fn open_bridge(
                 break "data channel closed".to_string();
             };
             touch(&inbound_activity);
+            tracing::debug!("webrtc frame from player: {} bytes", frame.len());
             if frame.len() > MAX_FRAME_BYTES {
                 break "oversized frame".to_string();
             }
@@ -621,6 +623,7 @@ async fn open_bridge(
                 _ => {}
             }
         };
+        tracing::debug!("webrtc inbound stopped: {reason}");
         let _ = inbound_end.send(reason);
     });
 
@@ -648,6 +651,7 @@ async fn open_bridge(
                 break "the data channel failed".to_string();
             }
         };
+        tracing::debug!("webrtc outbound stopped: {reason}");
         let _ = outbound_end.send(reason);
     });
 
