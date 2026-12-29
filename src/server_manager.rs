@@ -20,7 +20,7 @@ use tokio::{
 
 use crate::{
     config::{AIKAR_FLAGS, ZGC_FLAGS, save_server_config, slugify, write_base_files},
-    community, discovery, files, java, registry,
+    community, discovery, files, java, nostr_publish, registry,
     models::*,
     paper, update,
 };
