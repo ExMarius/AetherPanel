@@ -15,7 +15,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, OnceLock},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -106,6 +106,16 @@ pub struct View {
     pub log: Vec<String>,
     pub message: String,
     pub busy: bool,
+    /// Round-trip of the last answered request.
+    pub rtt_ms: Option<u64>,
+    /// How many relays accepted the last request.
+    pub relays: usize,
+    pub last_ok: Option<Instant>,
+    pub last_error: String,
+    /// Set when the server stopped or failed without a stop request from this guest.
+    pub alert: String,
+    prev_status: String,
+    expect_stop: bool,
 }
 
 #[derive(Default)]
@@ -130,6 +140,8 @@ struct HostState {
     seen: VecDeque<String>,
     commands: Option<mpsc::UnboundedSender<UiCommand>>,
     relays: Vec<String>,
+    served: u64,
+    last_served: Option<Instant>,
 }
 
 impl HostState {
@@ -291,6 +303,8 @@ pub fn init(data_dir: &Path, commands: mpsc::UnboundedSender<UiCommand>) -> Resu
         seen: VecDeque::new(),
         commands: Some(commands),
         relays: relays.clone(),
+        served: 0,
+        last_served: None,
     });
     *lock(&GUEST) = Some(GuestState {
         identity: guest_identity,
@@ -476,6 +490,17 @@ fn execute(guest: &Guest, request: &Value) -> Value {
     }
 }
 
+/// Host diagnostics: relays configured, requests answered, time since the last one.
+pub fn host_stats() -> Option<(usize, u64, Option<u64>)> {
+    lock(&HOST).as_ref().map(|host| {
+        (
+            host.relays.len(),
+            host.served,
+            host.last_served.map(|at| at.elapsed().as_secs()),
+        )
+    })
+}
+
 /// Decrypts a request with the first guest key that opens it.
 fn open_request(event: &ParsedEvent) -> Option<(Guest, Value)> {
     let mut guard = lock(&HOST);
@@ -509,6 +534,10 @@ async fn handle_request(event: ParsedEvent) {
     let req_id = request.get("req").and_then(Value::as_str).unwrap_or("").to_string();
     let mut reply = execute(&guest, &request);
     reply["req"] = json!(req_id);
+    if let Some(host) = lock(&HOST).as_mut() {
+        host.served += 1;
+        host.last_served = Some(Instant::now());
+    }
     let Some(cipher) = cipher_for(&guest.secret) else {
         return;
     };
@@ -612,17 +641,22 @@ pub fn request(host: &str, action: &str, server: &str, line: &str) {
         if is_poll && view.busy {
             return;
         }
+        if matches!(action, "stop" | "kill" | "restart") {
+            view.expect_stop = true;
+        }
         view.busy = true;
         shared
     };
     let body = json!({"action": action, "server": server, "line": line});
+    let started = Instant::now();
     handle.spawn(async move {
         let result = ask(&shared, body).await;
-        apply_reply(&shared.host, result);
+        apply_reply(&shared.host, started.elapsed(), result);
     });
 }
 
-async fn ask(shared: &SharedPanel, mut body: Value) -> Result<Value> {
+/// Returns how many relays accepted the request, and the reply.
+async fn ask(shared: &SharedPanel, mut body: Value) -> Result<(usize, Value)> {
     let req_id = random_hex(8)?;
     body["req"] = json!(req_id);
     let cipher = cipher_for(&shared.secret).context("the invitation has invalid keys")?;
@@ -636,17 +670,25 @@ async fn ask(shared: &SharedPanel, mut body: Value) -> Result<Value> {
         guest.pending.insert(req_id.clone(), tx);
         (event, guest.relays.clone())
     };
-    if publish(&relays, &event).await == 0 {
+    let accepted = publish(&relays, &event).await;
+    if accepted == 0 {
         forget_pending(&req_id);
         bail!("no relay accepted the request");
     }
     match tokio::time::timeout(REQUEST_TIMEOUT, rx).await {
-        Ok(Ok(reply)) => Ok(reply),
+        Ok(Ok(reply)) => Ok((accepted, reply)),
         Ok(Err(_)) => bail!("the reply was cancelled"),
         Err(_) => {
             forget_pending(&req_id);
             bail!("the panel did not answer. Is it open and online?")
         }
+    }
+}
+
+/// Clears the crash alert shown for a shared panel.
+pub fn dismiss_alert(host: &str) {
+    if let Some(guest) = lock(&GUEST).as_mut() {
+        guest.views.entry(host.to_string()).or_default().alert.clear();
     }
 }
 
@@ -663,7 +705,7 @@ fn parse_server(value: &Value) -> Option<ServerInfo> {
     Some(ServerInfo { id, name, status })
 }
 
-fn apply_reply(host: &str, result: Result<Value>) {
+fn apply_reply(host: &str, elapsed: Duration, result: Result<(usize, Value)>) {
     let mut guard = lock(&GUEST);
     let Some(guest) = guard.as_mut() else {
         return;
@@ -671,8 +713,15 @@ fn apply_reply(host: &str, result: Result<Value>) {
     let view = guest.views.entry(host.to_string()).or_default();
     view.busy = false;
     match result {
-        Err(err) => view.message = format!("{err:#}"),
-        Ok(reply) => {
+        Err(err) => {
+            view.last_error = format!("{err:#}");
+            view.message = view.last_error.clone();
+        }
+        Ok((accepted, reply)) => {
+            view.relays = accepted;
+            view.rtt_ms = Some(elapsed.as_millis() as u64);
+            view.last_ok = Some(Instant::now());
+            view.last_error.clear();
             if let Some(role) = reply.get("role").and_then(Value::as_str) {
                 view.role = role.to_string();
             }
@@ -684,7 +733,7 @@ fn apply_reply(host: &str, result: Result<Value>) {
                     view.servers = servers.iter().filter_map(parse_server).collect();
                 }
                 if let Some(status) = reply.get("status").and_then(Value::as_str) {
-                    view.status = status.to_string();
+                    track_status(view, status);
                 }
                 if let Some(log) = reply.get("log").and_then(Value::as_array) {
                     view.log = log.iter().filter_map(|line| line.as_str().map(str::to_string)).collect();
@@ -694,6 +743,24 @@ fn apply_reply(host: &str, result: Result<Value>) {
             }
         }
     }
+}
+
+/// Raises an alert when the server goes down without this guest asking for it.
+fn track_status(view: &mut View, status: &str) {
+    let unexpected = !view.expect_stop;
+    if unexpected && view.prev_status == "Online" && status == "Offline" {
+        view.alert = "The server stopped unexpectedly.".to_string();
+    } else if unexpected && view.prev_status == "Starting" && status == "Offline" {
+        view.alert = "The server failed to start.".to_string();
+    }
+    if status == "Offline" {
+        view.expect_stop = false;
+    }
+    if status == "Online" {
+        view.alert.clear();
+    }
+    view.prev_status = status.to_string();
+    view.status = status.to_string();
 }
 
 fn on_reply(event: ParsedEvent) {

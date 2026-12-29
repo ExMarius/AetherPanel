@@ -88,6 +88,19 @@ pub fn show(ui: &mut egui::Ui) {
     if !s.host_error.is_empty() {
         ui.label(RichText::new(&s.host_error).small().color(theme::RED));
     }
+    match remote_access::host_stats() {
+        Some((relays, served, last)) => {
+            let last = last.map_or("never".to_string(), |secs| format!("{secs}s ago"));
+            ui.label(
+                RichText::new(format!(
+                    "Diagnostic · relays: {relays} · requests answered: {served} · last request: {last}"
+                ))
+                .small()
+                .color(theme::TEXT_DIM),
+            );
+        }
+        None => {}
+    }
     for guest in remote_access::guests() {
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("{} · {}", guest.name, guest.role.label())).color(theme::TEXT));
@@ -174,6 +187,37 @@ fn show_remote_panel(ui: &mut egui::Ui, s: &mut UiState, host: &str) {
     });
     if !view.message.is_empty() {
         ui.label(RichText::new(&view.message).small().color(theme::TEXT_DIM));
+    }
+
+    let rtt = view.rtt_ms.map_or("—".to_string(), |ms| format!("{ms} ms"));
+    let answered = view
+        .last_ok
+        .map_or("never".to_string(), |at| format!("{}s ago", at.elapsed().as_secs()));
+    ui.label(
+        RichText::new(format!(
+            "Diagnostic · round-trip {rtt} · relays that accepted: {} · last answer: {answered}",
+            view.relays
+        ))
+        .small()
+        .color(theme::TEXT_DIM),
+    );
+    if !view.last_error.is_empty() {
+        ui.label(RichText::new(&view.last_error).small().color(theme::RED));
+    }
+    if view.last_ok.is_some_and(|at| at.elapsed() > Duration::from_secs(30)) {
+        ui.label(
+            RichText::new("Panel not reachable: no answer for over 30 seconds. Is it open and online?")
+                .strong()
+                .color(theme::RED),
+        );
+    }
+    if !view.alert.is_empty() {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Alert: {}", view.alert)).strong().color(theme::RED));
+            if ui.small_button("Dismiss").clicked() {
+                remote_access::dismiss_alert(host);
+            }
+        });
     }
 
     let can_control = view.role == "control";
