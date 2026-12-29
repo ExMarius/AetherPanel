@@ -32,6 +32,14 @@ def main():
     for root in roots:
         jars += find_jars(root)
     emitted = 0
+    # Report where Loom put Minecraft files, so the target can be found on the next run.
+    seen = []
+    for root in roots:
+        for path in glob.glob(os.path.join(root, "**", "*inecraft*"), recursive=True):
+            if os.path.isfile(path) and len(seen) < 25:
+                seen.append(path)
+    for path in seen:
+        print("::notice::minecraft file " + escape(path))
     print("::notice::sources jars found: " + str(len(jars)))
     for jar in jars[:12]:
         print("::notice::jar " + escape(jar))
