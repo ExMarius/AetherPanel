@@ -15,7 +15,10 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex, MutexGuard, OnceLock},
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -406,9 +409,17 @@ fn publish(identity: &Identity, peer: &str, message: &Value) -> Result<()> {
     let content = nip44::encrypt(&message.to_string(), &key)?;
     let tags = json!([["x", topic], ["p", peer]]);
     let event = nostr_publish::sign_event(identity, now_secs(), kind, &tags, &content)?;
+    tracing::debug!("webrtc publishing {}", message["type"].as_str().unwrap_or("?"));
     // With no relay connected the event is dropped; the player's offer times out and can be retried.
     let _ = outbox().send(json!(["EVENT", event]).to_string());
     Ok(())
+}
+
+/// Counts one finished direction. The second one ends the session.
+fn finish_half(finished: &AtomicUsize, end: &mpsc::UnboundedSender<String>) {
+    if finished.fetch_add(1, Ordering::SeqCst) == 1 {
+        let _ = end.send("both directions finished".to_string());
+    }
 }
 
 fn touch(activity: &Activity) {
@@ -587,6 +598,8 @@ async fn open_bridge(
     tracing::debug!("webrtc data channel open, local server connected");
     let (mut reader, mut writer) = tcp.into_split();
 
+    // Each direction counts once it has finished. The session ends when both have.
+    let finished = Arc::new(AtomicUsize::new(0));
     let (inbound_tx, mut inbound_rx) = mpsc::channel::<Vec<u8>>(CHANNEL_QUEUE);
     channel.on_message(Box::new(move |message: DataChannelMessage| {
         let tx = inbound_tx.clone();
@@ -597,15 +610,17 @@ async fn open_bridge(
 
     let inbound_end = end.clone();
     let inbound_activity = activity.clone();
+    let inbound_finished = finished.clone();
     let inbound = tokio::spawn(async move {
-        let reason = loop {
+        loop {
             let Some(frame) = inbound_rx.recv().await else {
-                break "data channel closed".to_string();
+                let _ = inbound_end.send("data channel closed".to_string());
+                return;
             };
             touch(&inbound_activity);
-            tracing::debug!("webrtc frame from player: {} bytes", frame.len());
             if frame.len() > MAX_FRAME_BYTES {
-                break "oversized frame".to_string();
+                let _ = inbound_end.send("oversized frame".to_string());
+                return;
             }
             let Some((&kind, payload)) = frame.split_first() else {
                 continue;
@@ -613,33 +628,49 @@ async fn open_bridge(
             match kind {
                 KIND_DATA => {
                     if writer.write_all(payload).await.is_err() {
-                        break "the local server closed the connection".to_string();
+                        let _ = inbound_end.send("the local server closed the connection".to_string());
+                        return;
                     }
                 }
                 KIND_EOF => {
+                    // The player finished sending. Half-close toward the server and keep the
+                    // server-to-player direction going until it finishes too.
                     let _ = writer.shutdown().await;
+                    finish_half(&inbound_finished, &inbound_end);
+                    return;
                 }
-                KIND_CLOSE => break "player left".to_string(),
+                KIND_CLOSE => {
+                    let _ = inbound_end.send("player left".to_string());
+                    return;
+                }
                 _ => {}
             }
-        };
-        tracing::debug!("webrtc inbound stopped: {reason}");
-        let _ = inbound_end.send(reason);
+        }
     });
 
     let outbound_end = end.clone();
     let outbound_activity = activity.clone();
     let outbound_channel = channel.clone();
+    let outbound_finished = finished.clone();
     let outbound = tokio::spawn(async move {
         let mut buffer = vec![0u8; TCP_CHUNK_BYTES + 1];
-        let reason = loop {
+        loop {
             let read = match reader.read(&mut buffer[1..]).await {
                 Ok(read) => read,
-                Err(_) => break "the local server read failed".to_string(),
+                Err(_) => {
+                    let _ = outbound_end.send("the local server read failed".to_string());
+                    return;
+                }
             };
             if read == 0 {
-                let _ = outbound_channel.send(&Bytes::from_static(&[KIND_CLOSE])).await;
-                break "the local server closed the connection".to_string();
+                // The server finished. Tell the player with EOF (not CLOSE), so frames still
+                // in flight are delivered before the socket closes on their side.
+                if outbound_channel.send(&Bytes::from_static(&[KIND_EOF])).await.is_err() {
+                    let _ = outbound_end.send("the data channel failed".to_string());
+                    return;
+                }
+                finish_half(&outbound_finished, &outbound_end);
+                return;
             }
             buffer[0] = KIND_DATA;
             touch(&outbound_activity);
@@ -648,11 +679,10 @@ async fn open_bridge(
                 .await
                 .is_err()
             {
-                break "the data channel failed".to_string();
+                let _ = outbound_end.send("the data channel failed".to_string());
+                return;
             }
-        };
-        tracing::debug!("webrtc outbound stopped: {reason}");
-        let _ = outbound_end.send(reason);
+        }
     });
 
     let mut handles = tasks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

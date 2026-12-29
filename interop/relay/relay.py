@@ -50,10 +50,13 @@ async def handler(ws):
                 event = message[1]
                 events.append(event)
                 await send(ws, ["OK", event["id"], True, ""])
+                delivered = 0
                 for peer, subs in list(subscriptions.items()):
                     for sub_id, filters in list(subs.items()):
                         if any(matches(event, f) for f in filters):
+                            delivered += 1
                             await send(peer, ["EVENT", sub_id, event])
+                print(f"[relay] kind {event['kind']} delivered to {delivered} subscription(s)", flush=True)
             elif kind == "REQ":
                 sub_id = message[1]
                 filters = message[2:]
