@@ -10,16 +10,19 @@ import subprocess
 import sys
 
 MULTI = "net.minecraft.client.gui.screen.multiplayer."
-# (class, methods to print with bytecode; "*" = all methods; None = signatures only)
+# Annotations hold only about 15 KB per job, so only the members needed for the mixins are printed.
+# (class, methods with bytecode, or None for no bytecode)
 TARGETS = [
-    (MULTI + "MultiplayerScreen", ["removeEntry", "editEntry", "connect", "select", "updateButtonActivationStates"]),
-    (MULTI + "MultiplayerServerListWidget", ["updateEntries", "keyPressed", "swapEntries", "setSelected"]),
-    (MULTI + "MultiplayerServerListWidget$ServerEntry", ["mouseClicked", "keyPressed", "swapEntries", "getServer", "canConnect"]),
-    ("net.minecraft.client.option.ServerList", "*"),
-    ("net.minecraft.client.network.ServerInfo", None),
+    (MULTI + "MultiplayerScreen", ["removeEntry", "editEntry", "select", "updateButtonActivationStates"]),
+    (MULTI + "MultiplayerServerListWidget$ServerEntry", ["swapEntries", "keyPressed"]),
+    ("net.minecraft.client.option.ServerList", ["remove", "swap", "add"]),
 ]
-CHUNK = 2500
-MAX_ANNOTATIONS = 150
+SIGNATURES = [
+    "net.minecraft.client.option.ServerList",
+    "net.minecraft.client.network.ServerInfo",
+]
+CHUNK = 2400
+MAX_ANNOTATIONS = 12
 MEMBER = re.compile(r"^  \S.*\);$|^  \S.*;$")
 KEEP = re.compile(r"invoke|Field|putfield|getfield|if_|ifeq|ifne|ifnull|ifnonnull|tableswitch|new ")
 
@@ -68,6 +71,17 @@ def summary(text):
                      and not line.strip().startswith("Code") and "static {}" not in line)
 
 
+def compact(text):
+    text = re.sub(r"net/minecraft/client/gui/screen/multiplayer/", "MP/", text)
+    text = re.sub(r"net/minecraft/client/gui/", "gui/", text)
+    text = re.sub(r"net/minecraft/client/", "c/", text)
+    text = re.sub(r"net/minecraft/", "m/", text)
+    text = re.sub(r"\s+(#\d+|\d+)\s+//", "", text)
+    text = re.sub(r"(Method|Field|InterfaceMethod|class) ", "", text)
+    text = re.sub(r":\(.*$", "", text, flags=re.M)
+    return re.sub(r"\n\s*\n", "\n", text)
+
+
 def bytecode(text, names):
     # Names may be given as "name" or with a parameter type list; match on the name only.
     out = []
@@ -85,14 +99,12 @@ def main():
     emit("merged jar: " + str(jar))
     if jar is None:
         return
-    emitted = 0
     pieces = []
+    for cls in SIGNATURES:
+        pieces.append("SIG " + cls.split(".")[-1] + "\n" + summary(javap(jar, cls, False)))
     for cls, names in TARGETS:
-        sig_text = javap(jar, cls, False)
-        pieces.append("SIGNATURES " + cls.split(".")[-1] + "\n" + summary(sig_text))
-        if names is not None:
-            for piece in bytecode(javap(jar, cls, True), names):
-                pieces.append(cls.split(".")[-1] + "\n" + piece)
+        for piece in bytecode(javap(jar, cls, True), names):
+            pieces.append(cls.split(".")[-1] + "\n" + compact(piece))
     chunks = []
     for piece in pieces:
         chunks.extend(piece[i:i + CHUNK] for i in range(0, len(piece), CHUNK))
