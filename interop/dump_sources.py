@@ -1,8 +1,7 @@
-"""CI helper: prints Minecraft 1.21.1 (Yarn-named) class members as annotations.
+"""CI helper: prints Minecraft 1.21.1 (Yarn-named) class members as error annotations.
 
 Minecraft code is not committed. The Yarn-named merged jar that Loom cached is read with
-javap, only so the mixin targets can be checked. Only the listed members are printed.
-Error-level annotations are used because GitHub keeps more of them than notices.
+javap, only to check mixin targets. Nothing from Minecraft is stored in the repository.
 """
 import glob
 import os
@@ -10,22 +9,22 @@ import re
 import subprocess
 import sys
 
-# (class, member names). Only call sites and ServerInfo field accesses are printed.
+MULTI = "net.minecraft.client.gui.screen.multiplayer."
+# (class, methods to print with bytecode; "*" = all methods, filtered to calls and field access)
 TARGETS = [
-    ("net.minecraft.client.gui.screen.multiplayer.MultiplayerServerListWidget",
-     ["updateEntries", "setServers", "setSelected"]),
-    ("net.minecraft.client.gui.screen.multiplayer.MultiplayerServerListWidget$ServerEntry",
-     ["render", "update", "mouseClicked", "canConnect", "getNarration"]),
-    ("net.minecraft.client.gui.screen.multiplayer.MultiplayerScreen",
-     ["connect", "updateButtonActivationStates", "select", "refresh", "init"]),
+    (MULTI + "MultiplayerScreen", "*"),
+    (MULTI + "MultiplayerServerListWidget", "*"),
+    (MULTI + "MultiplayerServerListWidget$ServerEntry", "*"),
+    ("net.minecraft.client.option.ServerList", "*"),
+    ("net.minecraft.client.network.ServerInfo", None),
 ]
 CHUNK = 3000
-MAX_ANNOTATIONS = 40
+MAX_ANNOTATIONS = 120
 MEMBER = re.compile(r"^  \S.*\);$|^  \S.*;$")
+KEEP = re.compile(r"invoke|Field|putfield|getfield|if_|ifeq|ifne|ifnull|ifnonnull|tableswitch|new ")
 
 
 def escape(message):
-    # Workflow commands need %, CR and LF escaped, or the annotation is cut short.
     return message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
@@ -40,14 +39,15 @@ def find_jar(root):
     return None
 
 
-def javap(jar, cls):
-    result = subprocess.run(["javap", "-p", "-c", "-classpath", jar, cls],
-                            capture_output=True, text=True)
+def javap(jar, cls, code):
+    args = ["javap", "-p", "-classpath", jar, cls]
+    if code:
+        args.insert(2, "-c")
+    result = subprocess.run(args, capture_output=True, text=True)
     return result.stdout + result.stderr
 
 
 def members(text):
-    """Splits javap -c output into (signature, body) blocks."""
     blocks, current = [], None
     for line in text.splitlines():
         if MEMBER.match(line) and "(" in line:
@@ -61,17 +61,20 @@ def members(text):
     return [(sig, "\n".join(body)) for sig, body in blocks]
 
 
-KEEP = re.compile(r"invoke|ServerInfo|Pinger|Status|Button|getfield .*Widget|putfield|ifeq|ifne|ifnull|ifnonnull|if_")
+def summary(text):
+    """Field lines and method signatures, without bytecode."""
+    return "\n".join(line.strip() for line in text.splitlines()
+                     if line.startswith("  ") and not line.startswith("    ")
+                     and not line.strip().startswith("Code") and "static {}" not in line)
 
 
-def selected(text, names):
+def bytecode(text, names):
     out = []
     for sig, body in members(text):
         name = sig.split("(")[0].split()[-1]
-        if name in names:
-            lines = [line.strip() for line in body.splitlines() if KEEP.search(line)]
-            short = [re.sub(r"\s+// ", "  // ", line) for line in lines]
-            out.append(sig + "\n" + "\n".join(short))
+        if names == "*" or name in names:
+            lines = [re.sub(r"\s+// ", "  // ", l.strip()) for l in body.splitlines() if KEEP.search(l)]
+            out.append(sig + "\n" + "\n".join(lines))
     return out
 
 
@@ -82,17 +85,20 @@ def main():
     if jar is None:
         return
     emitted = 0
+    pieces = []
     for cls, names in TARGETS:
-        text = javap(jar, cls)
-        pieces = selected(text, names)
-        pieces.insert(0, "CLASS " + cls + " (" + str(len(text)) + " chars)")
-        for piece in pieces:
-            for i in range(0, len(piece), CHUNK):
-                if emitted >= MAX_ANNOTATIONS:
-                    emit("annotation limit reached")
-                    return
-                emitted += 1
-                emit(piece[i:i + CHUNK])
+        sig_text = javap(jar, cls, False)
+        pieces.append("SIGNATURES " + cls.split(".")[-1] + "\n" + summary(sig_text))
+        if names is not None:
+            for piece in bytecode(javap(jar, cls, True), names):
+                pieces.append(cls.split(".")[-1] + "\n" + piece)
+    for piece in pieces:
+        for i in range(0, len(piece), CHUNK):
+            if emitted >= MAX_ANNOTATIONS:
+                emit("annotation limit reached")
+                return
+            emitted += 1
+            emit(piece[i:i + CHUNK])
     emit("emitted " + str(emitted) + " annotations")
 
 
