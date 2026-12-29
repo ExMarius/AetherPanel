@@ -180,7 +180,13 @@ public final class AetherCommunityClient implements ClientModInitializer {
                 try {
                     status = ServerStatusQuery.query(entry.address(), entry.port());
                 } catch (java.io.IOException | RuntimeException e) {
-                    status = new NostrProtocol.Status(false, 0, 0, "", "", 0);
+                    // A late answer must not flip a running server to offline: keep the last good status briefly.
+                    LiveStatus previous = liveStatus.get(key);
+                    boolean recentlyOnline = previous != null && previous.status() != null
+                            && previous.status().online()
+                            && System.currentTimeMillis() - previous.at() < 20_000;
+                    status = recentlyOnline ? previous.status()
+                            : new NostrProtocol.Status(false, 0, 0, "", "", 0);
                 }
                 liveStatus.put(key, new LiveStatus(status, System.currentTimeMillis()));
             });

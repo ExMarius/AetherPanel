@@ -15,7 +15,8 @@ import java.nio.charset.StandardCharsets;
 
 /** Reads the Minecraft server-list status (players, MOTD, version, round-trip) of one server. */
 final class ServerStatusQuery {
-    private static final int TIMEOUT_MS = 1500;
+    /** A busy server can answer late; a short timeout would show it as offline. */
+    private static final int TIMEOUT_MS = 5000;
     private static final int MAX_PACKET = 1 << 20;
     private static final int MOTD_MAX = 120;
 
