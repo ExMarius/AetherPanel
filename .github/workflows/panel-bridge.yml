@@ -1,0 +1,124 @@
+name: Panel WebRTC bridge (Java client <-> panel host)
+
+# Runs the panel's own WebRTC host (src/webrtc_bridge.rs) in self-test mode against a
+# local relay and a Minecraft status stub. The Java client from the mod sends a status
+# ping through the data channel. This runs on one CI machine and does NOT show that the
+# path works between two networks (see docs/validate-webrtc-nostr-cross-network.md).
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'src/webrtc_bridge.rs'
+      - 'src/nip44.rs'
+      - 'src/remote_directory.rs'
+      - 'src/nostr_publish.rs'
+      - 'interop/**'
+      - 'client/src/test/java/com/aetherpanel/community/PanelBridgeTest.java'
+      - 'client/src/main/java/com/aetherpanel/community/**'
+      - '.github/workflows/panel-bridge.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  bridge:
+    name: Java client <-> panel host (status ping)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install relay dependency
+        run: pip install websockets
+
+      - name: Build panel binary (contains the WebRTC host)
+        run: cargo build --locked --bin aetherpanel --color never
+
+      - name: Start local Nostr relay
+        run: |
+          mkdir -p /tmp/bridge
+          setsid python3 interop/relay/relay.py 7777 > /tmp/bridge/relay.log 2>&1 < /dev/null &
+          for i in $(seq 1 30); do
+            (echo > /dev/tcp/127.0.0.1/7777) 2>/dev/null && break
+            sleep 1
+          done
+          (echo > /dev/tcp/127.0.0.1/7777)
+
+      - name: Start Minecraft status stub (stands in for the server)
+        run: |
+          setsid python3 interop/mc_status_stub.py 25575 > /tmp/bridge/stub.log 2>&1 < /dev/null &
+          for i in $(seq 1 30); do
+            (echo > /dev/tcp/127.0.0.1/25575) 2>/dev/null && break
+            sleep 1
+          done
+          (echo > /dev/tcp/127.0.0.1/25575)
+
+      - name: Start panel WebRTC host (self-test mode)
+        run: |
+          rm -f /tmp/bridge/panel.pub
+          setsid target/debug/aetherpanel --webrtc-bridge-selftest ws://127.0.0.1:7777 /tmp/bridge/panel.pub 25575 \
+            > /tmp/bridge/panel.log 2>&1 < /dev/null &
+          for i in $(seq 1 60); do
+            [ -s /tmp/bridge/panel.pub ] && break
+            sleep 1
+          done
+          test -s /tmp/bridge/panel.pub
+
+      - name: Run Java client test through the panel host
+        working-directory: client
+        env:
+          AETHER_INTEROP_RELAY: ws://127.0.0.1:7777
+          AETHER_PANEL_PEER_FILE: /tmp/bridge/panel.pub
+        run: |
+          set +e
+          ./gradlew --no-daemon test --tests 'com.aetherpanel.community.PanelBridgeTest' --console=plain \
+            > /tmp/bridge/gradle.log 2>&1
+          status=$?
+          grep -E "FAILED|PASSED|Exception|AssertionError" /tmp/bridge/gradle.log | head -40 || true
+          if [ "$status" -ne 0 ]; then
+            grep -E "error:|FAILED|Exception|AssertionError|expected|Caused by" /tmp/bridge/gradle.log \
+              | head -15 | while IFS= read -r line; do echo "::error::${line:0:900}"; done
+          fi
+          exit $status
+
+      - name: Check result (no skipped tests)
+        if: always()
+        run: python3 interop/check_junit.py 'client/build/test-results/test/*PanelBridgeTest*.xml' 2
+
+      - name: Show panel and stub logs
+        if: always()
+        run: |
+          for f in /tmp/bridge/panel.log /tmp/bridge/stub.log /tmp/bridge/relay.log; do
+            echo "== $f"; tail -n 40 "$f" 2>/dev/null | while IFS= read -r line; do echo "::notice::${line:0:400}"; done
+          done
+
+      - name: Collect logs
+        if: always()
+        run: |
+          mkdir -p bridge-logs
+          cp /tmp/bridge/*.log bridge-logs/ 2>/dev/null || true
+          cp -r client/build/test-results bridge-logs/ 2>/dev/null || true
+
+      - name: Stop background processes
+        if: always()
+        run: pkill -f "webrtc-bridge-selftest" || true; pkill -f mc_status_stub.py || true; pkill -f relay.py || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: panel-bridge-logs
+          path: bridge-logs

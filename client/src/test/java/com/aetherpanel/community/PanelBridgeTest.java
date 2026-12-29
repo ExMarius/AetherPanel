@@ -1,0 +1,228 @@
+package com.aetherpanel.community;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Java client (the Fabric mod's connection code) <-> the panel's WebRTC host.
+ *
+ * CI starts a relay, the panel binary in bridge self-test mode and a Minecraft
+ * status stub. This test offers a connection to the listed server, sends a
+ * Minecraft status ping through the data channel and checks the answer comes back.
+ * It also checks that an unknown server is refused with a clear message.
+ * It runs on one machine: it does not show that the path works between networks.
+ */
+class PanelBridgeTest {
+    private static final long TIMEOUT_SECONDS = 90;
+    private static final String LISTED_SESSION = "selftest";
+    private static final String STUB_TEXT = "AetherCI status stub";
+
+    @Test
+    void statusPingReachesTheStubThroughThePanelHost() throws Exception {
+        String relayUrl = System.getenv("AETHER_INTEROP_RELAY");
+        String peerFile = System.getenv("AETHER_PANEL_PEER_FILE");
+        Assumptions.assumeTrue(relayUrl != null && !relayUrl.isBlank()
+                && peerFile != null && !peerFile.isBlank(), "bridge relay and panel key file are not set");
+        String panelKey = awaitPanelKey(Path.of(peerFile));
+
+        try (Session session = new Session(relayUrl)) {
+            CommunityClientConnection connection = session.connect(
+                    new CommunityServer(LISTED_SESSION, "CI test server", panelKey, 25565, System.currentTimeMillis()));
+            try {
+                int localPort = connection.ready().get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                assertPingRoundTrip(localPort);
+            } finally {
+                connection.close();
+            }
+        }
+    }
+
+    @Test
+    void unknownServerIsRefusedWithAClearMessage() throws Exception {
+        String relayUrl = System.getenv("AETHER_INTEROP_RELAY");
+        String peerFile = System.getenv("AETHER_PANEL_PEER_FILE");
+        Assumptions.assumeTrue(relayUrl != null && !relayUrl.isBlank()
+                && peerFile != null && !peerFile.isBlank(), "bridge relay and panel key file are not set");
+        String panelKey = awaitPanelKey(Path.of(peerFile));
+
+        try (Session session = new Session(relayUrl)) {
+            CommunityClientConnection connection = session.connect(
+                    new CommunityServer("not-listed", "Offline server", panelKey, 25565, System.currentTimeMillis()));
+            try {
+                ExecutionException failure = org.junit.jupiter.api.Assertions.assertThrows(ExecutionException.class,
+                        () -> connection.ready().get(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+                String message = String.valueOf(failure.getCause().getMessage());
+                assertTrue(message.contains("offline or not listed"), message);
+            } finally {
+                connection.close();
+            }
+        }
+    }
+
+    private static void assertPingRoundTrip(int localPort) throws IOException {
+        try (Socket socket = new Socket("127.0.0.1", localPort)) {
+            socket.setSoTimeout((int) TimeUnit.SECONDS.toMillis(30));
+            OutputStream out = socket.getOutputStream();
+            DataInputStream in = new DataInputStream(socket.getInputStream());
+
+            // Handshake (next state 1 = status), status request, then a ping with a payload.
+            out.write(packet(varint(0), varint(767), string("localhost"), new byte[]{0x63, (byte) 0xDD}, varint(1)));
+            out.write(packet(varint(0)));
+            out.write(packet(varint(1), longBytes(4242L)));
+            out.flush();
+
+            byte[] statusBody = readPacket(in);
+            DataInputStream status = new DataInputStream(new ByteArrayInputStream(statusBody));
+            assertEquals(0, readVarInt(status), "status packet id");
+            String json = readString(status);
+            JsonObject object = JsonParser.parseString(json).getAsJsonObject();
+            assertEquals(STUB_TEXT, object.getAsJsonObject("description").get("text").getAsString());
+
+            byte[] pongBody = readPacket(in);
+            DataInputStream pong = new DataInputStream(new ByteArrayInputStream(pongBody));
+            assertEquals(1, readVarInt(pong), "pong packet id");
+            assertEquals(4242L, pong.readLong(), "pong payload");
+        }
+    }
+
+    private static String awaitPanelKey(Path file) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS);
+        while (System.nanoTime() < deadline) {
+            if (Files.isRegularFile(file)) {
+                String key = Files.readString(file).trim();
+                if (key.matches("[0-9a-f]{64}")) {
+                    return key;
+                }
+            }
+            Thread.sleep(250);
+        }
+        throw new IllegalStateException("panel public key not written to " + file);
+    }
+
+    /** Relay and signaling for one test, built from the mod's own classes. */
+    private static final class Session implements AutoCloseable {
+        private final CommunityDirectory directory;
+        private final Object lock = new Object();
+        private final List<NostrProtocol.Message> early = new ArrayList<>();
+        private CommunityClientConnection connection;
+
+        Session(String relayUrl) {
+            System.setProperty("aether.nostr.relays", relayUrl);
+            this.directory = new CommunityDirectory(server -> { }, this::route, error -> { });
+        }
+
+        CommunityClientConnection connect(CommunityServer server) throws IOException {
+            CommunityClientConnection created = new CommunityClientConnection(
+                    directory.identity(), directory.relay(), server, error -> { });
+            synchronized (lock) {
+                connection = created;
+                for (NostrProtocol.Message message : early) {
+                    created.handleSignal(message);
+                }
+                early.clear();
+            }
+            return created;
+        }
+
+        private void route(NostrProtocol.Message message) {
+            synchronized (lock) {
+                if (connection == null) {
+                    early.add(message);
+                } else {
+                    connection.handleSignal(message);
+                }
+            }
+        }
+
+        @Override
+        public void close() {
+            synchronized (lock) {
+                if (connection != null) {
+                    connection.close();
+                }
+            }
+            directory.close();
+        }
+    }
+
+    private static byte[] readPacket(DataInputStream in) throws IOException {
+        int length = readVarInt(in);
+        assertTrue(length > 0 && length < 65536, "packet length " + length);
+        return in.readNBytes(length);
+    }
+
+    private static int readVarInt(DataInputStream in) throws IOException {
+        int value = 0;
+        for (int shift = 0; shift < 35; shift += 7) {
+            int b = in.readUnsignedByte();
+            value |= (b & 0x7F) << shift;
+            if ((b & 0x80) == 0) {
+                return value;
+            }
+        }
+        throw new IOException("VarInt too long");
+    }
+
+    private static String readString(DataInputStream in) throws IOException {
+        int length = readVarInt(in);
+        return new String(in.readNBytes(length), StandardCharsets.UTF_8);
+    }
+
+    private static byte[] varint(int value) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        int remaining = value;
+        while (true) {
+            if ((remaining & ~0x7F) == 0) {
+                out.write(remaining);
+                return out.toByteArray();
+            }
+            out.write((remaining & 0x7F) | 0x80);
+            remaining >>>= 7;
+        }
+    }
+
+    private static byte[] string(String text) {
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        return concat(varint(bytes.length), bytes);
+    }
+
+    private static byte[] longBytes(long value) {
+        byte[] out = new byte[8];
+        for (int i = 0; i < 8; i++) {
+            out[i] = (byte) (value >>> (56 - 8 * i));
+        }
+        return out;
+    }
+
+    private static byte[] packet(byte[]... parts) {
+        byte[] body = concat(parts);
+        return concat(varint(body.length), body);
+    }
+
+    private static byte[] concat(byte[]... parts) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        for (byte[] part : parts) {
+            out.writeBytes(part);
+        }
+        return out.toByteArray();
+    }
+}
