@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use futures_util::{SinkExt, StreamExt};
 use k256::schnorr::{Signature, VerifyingKey};
 use serde_json::{Value, json};

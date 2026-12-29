@@ -1106,6 +1106,7 @@ async fn create_server(
         server_type: request.server_type,
         mc_version: None,
         paper_build: None,
+        community_publish: false,
     };
 
     write_base_files(&dir, &config)?;
