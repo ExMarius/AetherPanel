@@ -47,7 +47,15 @@ final class CommunityClientConnection implements AutoCloseable {
             }
         });
         peer = created;
-        created.startOffer();
+        // Send the offer only after a relay confirmed the subscription to our own topic,
+        // so the answer or a refusal cannot be sent while nobody is listening.
+        relay.selfSubscribed().whenComplete((ignored, error) -> {
+            try {
+                created.startOffer();
+            } catch (RuntimeException e) {
+                fail(e);
+            }
+        });
     }
 
     CompletableFuture<Integer> ready() {

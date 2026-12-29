@@ -50,12 +50,8 @@ public final class AetherCommunityClient implements ClientModInitializer {
             if (screen instanceof MultiplayerScreen multiplayer) {
                 nextRegistryPoll = 0;
                 addConnectButton(client, multiplayer, width);
-            } else if (screen instanceof TitleScreen) {
-                replaceButton(screen, "menu.multiplayer", () -> openCommunityServers(client, screen));
-            } else if (screen instanceof DisconnectedScreen) {
-                // "Back to server list" after a disconnect returns to our list, not the vanilla one.
-                replaceButton(screen, "gui.toMultiplayer", () -> openCommunityServers(client, new TitleScreen()));
             }
+            // The title and disconnect screens keep vanilla Multiplayer, which lists panel servers.
         });
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             tick(client);

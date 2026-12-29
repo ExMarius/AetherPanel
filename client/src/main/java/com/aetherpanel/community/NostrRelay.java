@@ -36,6 +36,7 @@ public final class NostrRelay implements AutoCloseable {
     private final ScheduledExecutorService scheduler;
     private final List<RelayConnection> connections;
     private volatile boolean closed;
+    private final CompletableFuture<Void> selfSubscribed = new CompletableFuture<>();
 
     public NostrRelay(NostrProtocol.Identity identity, Consumer<NostrProtocol.Event> eventListener,
                       Consumer<String> errorListener) {
@@ -105,8 +106,20 @@ public final class NostrRelay implements AutoCloseable {
         }
     }
 
+    /**
+     * Completes when a relay confirms the subscription to this client's own topic (EOSE).
+     * An offer sent before that can miss the answer or a refusal.
+     */
+    public CompletableFuture<Void> selfSubscribed() {
+        return selfSubscribed;
+    }
+
     private void accept(String json) {
         if (closed) {
+            return;
+        }
+        if (isSelfEndOfStoredEvents(json)) {
+            selfSubscribed.complete(null);
             return;
         }
         try {
@@ -142,6 +155,20 @@ public final class NostrRelay implements AutoCloseable {
             return event;
         } catch (RuntimeException ignored) {
             return null;
+        }
+    }
+
+    /** Relay-to-client EOSE for the subscription named "...-self" (see RelayConnection.subscribe). */
+    static boolean isSelfEndOfStoredEvents(String json) {
+        if (json == null || json.length() > 1024) {
+            return false;
+        }
+        try {
+            JsonArray message = JsonParser.parseString(json).getAsJsonArray();
+            return message.size() == 2 && "EOSE".equals(message.get(0).getAsString())
+                    && message.get(1).getAsString().endsWith("-self");
+        } catch (RuntimeException ignored) {
+            return false;
         }
     }
 

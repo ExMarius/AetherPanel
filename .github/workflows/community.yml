@@ -214,6 +214,9 @@ jobs:
             done
           fi
           exit "$status"
+      - name: Check that panel rows never reach ServerList
+        run: python3 interop/check_panel_rows.py client/build/classes/java/main
+
       - name: Upload Gradle failure log
         if: failure()
         uses: actions/upload-artifact@v4
