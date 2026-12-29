@@ -9,6 +9,7 @@ mod files;
 mod java;
 mod models;
 mod paper;
+mod minecraft_status;
 mod nostr_publish;
 mod remote_directory;
 mod registry;

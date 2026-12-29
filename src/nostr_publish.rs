@@ -123,7 +123,7 @@ impl Announcer {
     /// Publishes an `announce` event. Returns how many relays accepted it.
     pub async fn announce(&self, name: &str, port: u16, address: &str) -> Result<usize> {
         let name: String = name.chars().take(MAX_NAME_CHARS).collect();
-        let content = json!({
+        let mut message = json!({
             "v": 1,
             "type": "announce",
             "from": self.identity.pubkey,
@@ -131,9 +131,20 @@ impl Announcer {
             "name": name,
             "port": port,
             "address": address,
-        })
-        .to_string();
-        self.publish(&content).await
+        });
+        // Server-list details (players, MOTD, version, latency) are read from the local server.
+        match crate::minecraft_status::query(port).await {
+            Ok(status) => {
+                message["online"] = json!(true);
+                message["players"] = json!(status.players);
+                message["max"] = json!(status.max);
+                message["motd"] = json!(status.motd);
+                message["version"] = json!(status.version);
+                message["latency_ms"] = json!(status.latency_ms);
+            }
+            Err(_) => message["online"] = json!(false),
+        }
+        self.publish(&message.to_string()).await
     }
 
     /// Publishes a `bye` event so clients remove the server immediately.
