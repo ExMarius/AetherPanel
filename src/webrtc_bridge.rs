@@ -208,6 +208,7 @@ async fn listen(relay: &str, identity: &Arc<Identity>) -> Result<()> {
         "since": now_secs().saturating_sub(LOOKBACK_SECS),
     }]);
     socket.send(WsMessage::Text(request.to_string().into())).await?;
+    tracing::info!("webrtc signaling subscribed on {relay}");
 
     let mut outgoing = outbox().subscribe();
     loop {
@@ -245,6 +246,7 @@ fn handle_frame(text: &str, identity: &Arc<Identity>) {
         return;
     };
     if !is_hex_key(from) || content.len() > MAX_CONTENT_BYTES {
+        tracing::debug!("webrtc event skipped: malformed sender or size");
         return;
     }
     {
@@ -258,16 +260,20 @@ fn handle_frame(text: &str, identity: &Arc<Identity>) {
         st.seen.insert(id.to_string());
     }
     let Some(parsed) = remote_directory::parse_event(event) else {
+        tracing::debug!("webrtc event skipped: not a valid event");
         return;
     };
     let kind = nostr_publish::kind_for_topic(&self_topic(&identity.pubkey));
     if parsed.kind != u64::from(kind) || !remote_directory::verify(&parsed) {
+        tracing::debug!("webrtc event skipped: wrong kind or bad signature");
         return;
     }
     let Ok(key) = nip44::conversation_key(&identity.secret_bytes(), from) else {
+        tracing::debug!("webrtc event skipped: no conversation key");
         return;
     };
     let Ok(plain) = nip44::decrypt(&key, content) else {
+        tracing::debug!("webrtc event skipped: cannot decrypt");
         return;
     };
     let Ok(message) = serde_json::from_str::<Value>(&plain) else {
@@ -275,6 +281,7 @@ fn handle_frame(text: &str, identity: &Arc<Identity>) {
     };
     // The sender named inside the message must be the signer, and we must be the addressee.
     if message["from"].as_str() != Some(from) || message["to"].as_str() != Some(identity.pubkey.as_str()) {
+        tracing::debug!("webrtc event skipped: sender or addressee mismatch");
         return;
     }
     let Some(session) = message["session"].as_str() else {
@@ -287,6 +294,7 @@ fn handle_frame(text: &str, identity: &Arc<Identity>) {
         kind: message["type"].as_str().unwrap_or_default().to_string(),
         value: message.clone(),
     };
+    tracing::debug!("webrtc {} received", signal.kind);
     let key = format!("{from}/{session}");
     let kind = signal.kind.clone();
     match kind.as_str() {

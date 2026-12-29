@@ -70,7 +70,7 @@ jobs:
       - name: Start panel WebRTC host (self-test mode)
         run: |
           rm -f /tmp/bridge/panel.pub
-          setsid target/debug/aetherpanel --webrtc-bridge-selftest ws://127.0.0.1:7777 /tmp/bridge/panel.pub 25575 \
+          RUST_LOG=aetherpanel=debug,warn setsid target/debug/aetherpanel --webrtc-bridge-selftest ws://127.0.0.1:7777 /tmp/bridge/panel.pub 25575 \
             > /tmp/bridge/panel.log 2>&1 < /dev/null &
           for i in $(seq 1 60); do
             [ -s /tmp/bridge/panel.pub ] && break
@@ -103,7 +103,7 @@ jobs:
         if: always()
         run: |
           for f in /tmp/bridge/panel.log /tmp/bridge/stub.log /tmp/bridge/relay.log; do
-            echo "== $f"; tail -n 40 "$f" 2>/dev/null | while IFS= read -r line; do echo "::notice::${line:0:400}"; done
+            echo "== $f"; sed 's/\x1b\[[0-9;]*m//g' "$f" 2>/dev/null | tail -n 150 | while IFS= read -r line; do echo "::notice::${line:0:300}"; done
           done
 
       - name: Collect logs

@@ -45,6 +45,7 @@ class PanelBridgeTest {
         String panelKey = awaitPanelKey(Path.of(peerFile));
 
         try (Session session = new Session(relayUrl)) {
+            System.out.println("[bridge-test] ping case: offering to the listed test server");
             CommunityClientConnection connection = session.connect(
                     new CommunityServer(LISTED_SESSION, "CI test server", panelKey, 25565, System.currentTimeMillis()));
             try {
@@ -52,6 +53,8 @@ class PanelBridgeTest {
                 assertPingRoundTrip(localPort);
             } finally {
                 connection.close();
+                // The bye is sent asynchronously; give it a moment before the relay socket closes.
+                Thread.sleep(1000);
             }
         }
     }
@@ -65,6 +68,7 @@ class PanelBridgeTest {
         String panelKey = awaitPanelKey(Path.of(peerFile));
 
         try (Session session = new Session(relayUrl)) {
+            System.out.println("[bridge-test] refusal case: offering to an unlisted server");
             CommunityClientConnection connection = session.connect(
                     new CommunityServer("not-listed", "Offline server", panelKey, 25565, System.currentTimeMillis()));
             try {
@@ -144,6 +148,7 @@ class PanelBridgeTest {
         }
 
         private void route(NostrProtocol.Message message) {
+            System.out.println("[bridge-test] signal " + message.type() + " from host");
             synchronized (lock) {
                 if (connection == null) {
                     early.add(message);

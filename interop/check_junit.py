@@ -20,6 +20,11 @@ for path in files:
         for child in case:
             if child.tag in ("failure", "error", "skipped"):
                 print(f"::error::{case.get('name')}: {child.tag} {(child.get('message') or '')[:300]}")
+for path in files:
+    suite = ET.parse(path).getroot()
+    for node in suite.iter("system-out"):
+        for line in (node.text or "").splitlines()[:200]:
+            print("::notice::" + line[:300])
 summary = f"BRIDGE tests={tests} skipped={skipped} failures={failures} errors={errors} expected={expected}"
 print(f"::notice::{summary}")
 print(summary)
