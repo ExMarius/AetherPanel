@@ -10,6 +10,11 @@ on:
         required: false
         default: false
         type: boolean
+      refresh_lockfile:
+        description: 'Resolve new Rust dependencies and publish Cargo.lock as an artifact'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -19,6 +24,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  lockfile:
+    name: Refresh Cargo.lock
+    # Resolves new dependencies without changing existing locked versions.
+    # Commit the artifact so the normal `--locked` builds accept it.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.refresh_lockfile == true }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Resolve new dependencies
+        run: cargo fetch
+      - name: Upload Cargo.lock
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-lock
+          path: Cargo.lock
+          if-no-files-found: error
+          retention-days: 7
+
   rust-tests:
     name: Rust tests
     runs-on: ubuntu-latest
