@@ -1,0 +1,153 @@
+# Validare cross-network — WebRTC/Nostr (#2)
+
+Plan de test pentru varianta opt-in WebRTC/Nostr, ca să confirmi că se conectează
+între două PC-uri pe rețele diferite. **Acest plan se execută de tine, pe 2 PC-uri
+acasă** — nu poate fi rulat din sandboxul de dezvoltare (o singură mașină, fără
+Minecraft/2 PC-uri).
+
+Status la momentul scrierii: branch `arena/7730864a-aetherpanel` @ `e874c33`,
+build + teste CI trecute (run `52118970561`, success). WebRTC rămâne **opt-in**;
+Tailcat e default/fallback.
+
+---
+
+## 1. Ce validează (și ce NU)
+
+| Validat | Nu e validat de acest test |
+|---|---|
+| Modulul WebRTC se pornește când e activat | Latență / 25+ jucători / stabilitate producție |
+| Descoperirea serverului prin releele Nostr | Comportamentul pe fiecare tip de NAT în parte |
+| Handshake-ul WebRTC + conectarea la lumea gazdă | Securitatea anunțurilor (sunt publice, vezi §6) |
+| Jocul real pe lumea gazdă de pe al doilea PC | Mai mult de 2 participanți simultan |
+
+**Important:** ca să fie un test *cross-network* real, cele 2 PC-uri trebuie să fie
+pe **NAT-uri/rețele diferite** (ex. unul pe WiFi de acasă, altul pe hotspot mobil,
+sau două case diferite). Dacă ambele sunt pe aceeași LAN, testezi doar descoperirea
+LAN — trece trivial și nu exercită traversarea NAT.
+
+---
+
+## 2. Prerequisite: build client-ului din branch
+
+Asset-urile de release publice sunt cele Tailcat (netestate WebRTC). Pentru #2 ai
+nevoie de un JAR client build-uit din branch-ul curent:
+
+```
+# din rădăcina repo-ului
+./gradlew :client:build
+# JAR-ul rezultat: client/build/libs/<nume>.jar
+```
+
+Pune acel JAR în instalația Fabric 1.21.1 (Fabric Loader + Fabric API) pe ambele PC-uri.
+
+---
+
+## 3. Config exact (JVM args / env)
+
+Se pune în **JVM Arguments** la profilul Fabric din Minecraft Launcher, sau ca
+variabilă de mediu. Este **identic pe ambele PC-uri**, cu excepția TURN-ului
+(adăugat doar dacă P2P-ul eșuează — vezi §5).
+
+### Minim (STUN default — Google + Cloudflare)
+```
+-Daether.webrtc.enabled=true
+```
+sau env: `AETHER_WEBRTC_ENABLED=true`
+
+### Dacă vrei să forțezi alte relee Nostr (opțional; astea sunt default-urile)
+```
+-Daether.webrtc.enabled=true
+-Daether.nostr.relays=wss://nos.lol,wss://relay.primal.net,wss://nostr.mom
+```
+sau env: `AETHER_NOSTR_RELAYS=wss://nos.lol,wss://relay.primal.net,wss://nostr.mom`
+(CSV, `ws://` sau `wss://`; dacă un relay e căzut, înlocuiește-l.)
+
+### Dacă P2P-ul eșuează pe NAT simetric (adică adaugi un TURN)
+```
+-Daether.webrtc.enabled=true
+-Daether.turn.url=turn:HOST:3478?transport=udp
+-Daether.turn.username=USER
+-Daether.turn.password=PASS
+```
+sau env: `AETHER_TURN_URL` / `AETHER_TURN_USERNAME` / `AETHER_TURN_PASSWORD`.
+**Atenție:** dacă pui `aether.turn.url` fără `username`+`password`, modulul aruncă
+`IOException` la pornire. Furnizează-ți propriul TURN (ex. coturn); nu e încorporat
+niciun credential în mod.
+
+> Descoperirea e pe un **topic global fix** (`aetherpanel-community-servers-v1`),
+> deci cele 2 PC-uri se văd automat — **nu există cod/room de partajat**. (Vezi §6
+> pentru implicații de confidențialitate.)
+
+---
+
+## 4. Pași (host = PC A, client = PC B)
+
+### PC A — gazdă
+1. Deschide o lume single-player (trebuie să fii *în* lumea integrată).
+2. `Esc` → meniul de joc → butonul **„WebRTC community (experimental)”**.
+   - Doar dacă ești într-o lume deschisă apare butonul **„Host current world (WebRTC)”**.
+3. Apasă **„Host current world (WebRTC)”**.
+   - Lumea se leagă **doar pe loopback** (fără anunț LAN) și începe să anunțe
+     prin releele Nostr la fiecare ~10s.
+
+### PC B — client
+1. **Multiplayer** → butonul **„WebRTC servers (experimental)”**.
+2. Lista se actualizează la ~2s. Serverul gazdă ar trebui să apară în ~10–15s
+   (anunț la 10s, TTL intrare 45s). Dacă nu apare, apasă **Refresh**.
+3. Click pe numele serverului → pornește conexiunea (`ready()` are timeout **30s**).
+4. La succes, Minecraft de pe PC B se conectează la `127.0.0.1:<port-local>`
+   (tunelul WebRTC duce traficul la lumea de pe PC A). Ești în lumea gazdă.
+
+### Criterii de succes
+- PC B vede serverul în listă fără cod.
+- PC B intră în lumea PC A-ului și poate merge/interacționa.
+- Fără crash/toast de eroare pe niciun PC.
+
+---
+
+## 5. Troubleshooting
+
+| Simptom | Cauză probabilă | Rezolvă |
+|---|---|---|
+| Serverul nu apare în listă (PC B) | Relay Nostr căzut/blocat | Înlocuiește `-Daether.nostr.relays` cu un relay funcțional |
+| Click → toast „Could not connect…” după ~30s | ICE FAILED (NAT simetric, fără rute directe) | Adaugă TURN (§3) și reîncearcă |
+| Toast „WebRTC is not supported on this OS/arch” | Native lib WebRTC lipsă pentru OS-ul tău | Doar Windows/Linux x64 sunt vizate în prototype |
+| Eroare la pornire despre TURN | `url` pus fără `username`+`password` | Completează toate 3 proprietățile TURN |
+
+---
+
+## 6. Confidențialitate (nu blochează testul, dar știut)
+
+- Anunțurile de server sunt **publice și semnate**, pe topicul global Nostr. Oricine
+  rulează modulul le poate vedea. Semnalizarea directă e criptată (NIP-44) între
+  identități efemere. Pentru un test controlat e OK; nu lăsa o lume „Online” cu
+  conținut sensibil după ce ai terminat.
+- Identitatea e efemeră (nouă la fiecare pornire); nu e nevoie de cont.
+
+---
+
+## 7. Ce raportezi înapoi
+
+Pentru fiecare combinație testată, notează:
+- Configul folosit (doar STUN, sau STUN+TURN).
+- PC-urile erau pe rețele diferite? (da/nu + tip NAT dacă știi).
+- A apărut serverul în listă? (da/nu, după câte secunde)
+- PC B a intrat în lume? (da/nu)
+- A fost **P2P direct** sau **prin TURN**? (metodă în §8)
+- Orice toast/eroare sau log relevant.
+
+---
+
+## 8. Cum deosebești P2P direct de relay TURN
+
+Modulul nu afișează un indicator UI. Metode:
+
+- **Wireshark pe interfața publică a gazdei:** dacă vezi trafic UDP către IP-ul
+  public al clientului → **P2P**. Dacă vezi trafic doar către serverul TURN → **relay**.
+- **Fără TURN adăugat + conectare reușită** între 2 NAT-uri diferite → aproape
+  sigur **P2P** (ALTrefl XOR nu e disponibil fără TURN).
+- **Cu TURN adăugat + conectare reușită** după ce fără TURN eșua → cel mai probabil
+  **relay** (libwebrtc cade pe TURN când P2P eșuează).
+- (Opțional) logare DEBUG pe pachetul `com.aetherpanel.community` pentru a vedea
+  candidații ICE (`aether-webrtc-callbacks`); prezența unui candidat `typ relay`
+  în SDP indică folosirea TURN-ului.

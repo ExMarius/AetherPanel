@@ -1,3 +1,4 @@
+pub mod community;
 pub mod console;
 pub mod create_server;
 pub mod dialogs;

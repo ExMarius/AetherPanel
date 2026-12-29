@@ -1,0 +1,96 @@
+plugins {
+    id 'fabric-loom' version '1.8-SNAPSHOT'
+}
+
+version = project.mod_version
+group = project.maven_group
+
+base { archivesName = project.archives_base_name }
+
+repositories { mavenCentral() }
+
+def webrtcVersion = '1.4.2'
+def webrtcNatives = [
+        'linux-x86_64', 'linux-aarch64',
+        'windows-x86_64', 'windows-aarch64',
+        'macos-x86_64', 'macos-aarch64'
+]
+
+// Native classifiers are unpacked as resources instead of being nested as JARs.
+// WebRtcRuntime gives these bytes to webrtc-java's NativeLibrary stager.
+def webrtcNativeConfiguration = configurations.detachedConfiguration()
+webrtcNatives.each { classifier ->
+    webrtcNativeConfiguration.dependencies.add(dependencies.create(
+            "com.saga-it.webrtc:webrtc-java:${webrtcVersion}:${classifier}"))
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+    implementation 'com.google.code.gson:gson:2.11.0'
+    include 'com.google.code.gson:gson:2.11.0'
+
+    // WebRTC runs inside the Minecraft JVM. Platform native libraries are
+    // unpacked by processResources below, not loaded as helper executables.
+    implementation "com.saga-it.webrtc:webrtc-java:${webrtcVersion}"
+    include "com.saga-it.webrtc:webrtc-java:${webrtcVersion}"
+
+    // Nostr provides BIP-340 signing and NIP-44 encryption primitives.
+    implementation 'xyz.tcheeric:nostr-java-core:2.4.5'
+    include 'xyz.tcheeric:nostr-java-core:2.4.5'
+    include 'org.bouncycastle:bcprov-jdk18on:1.81'
+    include 'org.apache.commons:commons-lang3:3.18.0'
+    include 'org.slf4j:slf4j-api:2.0.17'
+    include 'com.fasterxml.jackson.core:jackson-annotations:2.18.1'
+    include 'com.fasterxml.jackson.core:jackson-core:2.18.1'
+    include 'com.fasterxml.jackson.core:jackson-databind:2.18.1'
+    include 'com.fasterxml.jackson.module:jackson-module-blackbird:2.18.1'
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+}
+
+// The public release keeps WebRTC opt-in. Only the manual test JAR passes
+// -PwebrtcDefaultEnabled=true, so testers do not need launcher JVM arguments.
+def webrtcDefaultEnabled = (project.findProperty('webrtcDefaultEnabled') ?: 'false').toString()
+def webrtcDefaultsDir = layout.buildDirectory.dir('generated/webrtc-defaults')
+def writeWebRtcDefaults = tasks.register('writeWebRtcDefaults') {
+    inputs.property('webrtcDefaultEnabled', webrtcDefaultEnabled)
+    outputs.dir(webrtcDefaultsDir)
+    doLast {
+        def defaults = webrtcDefaultsDir.get().file('aetherpanel-webrtc.properties').asFile
+        defaults.parentFile.mkdirs()
+        defaults.text = "webrtc.default-enabled=${webrtcDefaultEnabled}\n"
+    }
+}
+
+processResources {
+    inputs.property 'version', project.version
+    dependsOn writeWebRtcDefaults
+    from(webrtcDefaultsDir)
+    filesMatching('fabric.mod.json') { expand 'version': project.version }
+
+    from({
+        webrtcNativeConfiguration.files.collect { archive -> zipTree(archive) }
+    }) {
+        include '*.so', '*.dll', '*.dylib'
+        into 'natives'
+    }
+    // Every native classifier ships the same upstream legal texts. Include one
+    // copy instead of producing duplicate entries in the final mod JAR.
+    from({
+        zipTree(webrtcNativeConfiguration.files.first())
+    }) {
+        include 'META-INF/licenses/**', 'META-INF/LICENSE*', 'META-INF/NOTICE*'
+        into 'META-INF/webrtc'
+    }
+}
+
+tasks.withType(JavaCompile).configureEach { options.release = 21 }
+java {
+    withSourcesJar()
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+}
+test { useJUnitPlatform() }

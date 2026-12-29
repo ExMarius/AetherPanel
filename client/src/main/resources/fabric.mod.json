@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "aetherpanel-community",
+  "version": "${version}",
+  "name": "AetherPanel Community (prototype)",
+  "description": "Tailcat community flow plus opt-in experimental WebRTC/Nostr world hosting.",
+  "authors": ["AetherPanel"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.aetherpanel.community.AetherCommunityClient",
+      "com.aetherpanel.community.WebRtcCommunityClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.10",
+    "minecraft": "~1.21.1",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
