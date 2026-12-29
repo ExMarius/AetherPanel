@@ -2,6 +2,7 @@ package com.aetherpanel.community;
 
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.gui.screen.multiplayer.MultiplayerScreen;
 import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.text.Text;
 
@@ -17,6 +18,8 @@ public final class CommunityServerScreen extends Screen {
     private List<RegistryClient.ServerEntry> servers;
     private Text status;
     private boolean showEmptyMessage;
+    private long connectingUntil;
+    private String connectingLabel = "";
 
     public CommunityServerScreen(Screen parent, List<RegistryClient.ServerEntry> servers, Text status) {
         super(Text.literal("AetherPanel Community"));
@@ -27,6 +30,9 @@ public final class CommunityServerScreen extends Screen {
     }
 
     public void update(List<RegistryClient.ServerEntry> newServers, Text newStatus) {
+        if (System.currentTimeMillis() < connectingUntil) {
+            newStatus = Text.literal(connectingLabel);
+        }
         String newStatusText = newStatus == null ? "" : newStatus.getString();
         if (servers.equals(newServers) && status.getString().equals(newStatusText)) {
             return;
@@ -68,6 +74,11 @@ public final class CommunityServerScreen extends Screen {
         addDrawableChild(ButtonWidget.builder(Text.translatable("gui.cancel"), button -> close())
                 .dimensions(width / 2 + 100, bottom, 120, 20)
                 .build());
+        // The vanilla server list (saved servers, direct connect) lives here too.
+        addDrawableChild(ButtonWidget.builder(Text.literal("Saved servers"),
+                        button -> client.setScreen(new MultiplayerScreen(CommunityServerScreen.this)))
+                .dimensions(width / 2 - 150, bottom + 24, 300, 20)
+                .build());
     }
 
     private static String buttonLabel(RegistryClient.ServerEntry entry) {
@@ -99,7 +110,11 @@ public final class CommunityServerScreen extends Screen {
     }
 
     private void connect(RegistryClient.ServerEntry entry) {
-        AetherCommunityClient.join(client, parent, entry.address(), entry.port());
+        // Show progress here; a failed connection returns to this list.
+        connectingLabel = "Connecting to " + entry.name() + "...";
+        connectingUntil = System.currentTimeMillis() + 25_000;
+        status = Text.literal(connectingLabel);
+        AetherCommunityClient.join(client, this, entry.address(), entry.port());
     }
 
     @Override
