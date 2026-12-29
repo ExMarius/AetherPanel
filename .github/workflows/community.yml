@@ -283,7 +283,7 @@ jobs:
     name: Publish test client JAR
     # Manual test builds use a separate release so existing panel assets stay intact.
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.test_jar_only == true }}
-    needs: [client-build]
+    needs: [client-build, panel-build]
     runs-on: ubuntu-latest
     steps:
       - name: Download client JAR
@@ -291,12 +291,25 @@ jobs:
         with:
           name: aetherpanel-community-client
           path: dist
+      - name: Download Windows panel package
+        uses: actions/download-artifact@v4
+        with:
+          name: aetherpanel-community-windows-x86_64.zip
+          path: dist
+      - name: Download Linux panel package
+        uses: actions/download-artifact@v4
+        with:
+          name: aetherpanel-community-linux-x86_64.tar.gz
+          path: dist
       - name: Publish separate test JAR
         uses: softprops/action-gh-release@v2
         with:
           tag_name: community-webrtc-test-${{ github.run_id }}
           name: AetherPanel WebRTC Test ${{ github.run_id }}
           prerelease: true
-          files: dist/*.jar
+          files: |
+            dist/*.jar
+            dist/*.zip
+            dist/*.tar.gz
           generate_release_notes: true
           make_latest: false
