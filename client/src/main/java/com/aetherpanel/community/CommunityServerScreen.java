@@ -105,7 +105,8 @@ public final class CommunityServerScreen extends Screen {
         if (!status.version().isBlank()) {
             line.append(status.version()).append("  ·  ");
         }
-        line.append("server ping ").append(status.latencyMs()).append(" ms");
+        // The ping is measured by a short connection when the player joins, not announced.
+        line.append("ping —");
         return line.toString();
     }
 

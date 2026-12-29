@@ -105,6 +105,7 @@ pub(crate) fn announcement_payload(pubkey: &str, session: &str, name: &str) -> V
 /// The panel's permanent Nostr key, stored as hex in `path` and created on first use.
 pub fn load_or_create_identity(path: &std::path::Path) -> Result<Identity> {
     if let Ok(text) = std::fs::read_to_string(path) {
+        restrict_existing(path);
         let text = text.trim();
         if text.len() == 64 && text.is_ascii() {
             let mut secret = [0u8; 32];
@@ -119,8 +120,44 @@ pub fn load_or_create_identity(path: &std::path::Path) -> Result<Identity> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).context("cannot create the panel key folder")?;
     }
-    std::fs::write(path, hex(&identity.secret_bytes())).context("cannot save the panel key")?;
+    write_secret_file(path, &hex(&identity.secret_bytes()))?;
     Ok(identity)
+}
+
+/// Writes the key readable by the current user only (mode 0600 on Unix).
+/// On Windows the file is created in the user's profile folder, which NTFS
+/// already limits to that user; no extra ACL is set here.
+fn write_secret_file(path: &std::path::Path, text: &str) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .context("cannot save the panel key")?;
+        file.write_all(text.as_bytes()).context("cannot save the panel key")?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, text).context("cannot save the panel key")?;
+    }
+    Ok(())
+}
+
+/// Tightens an existing key file that other users could read.
+fn restrict_existing(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
 }
 
 /// Publishes announcements for one server session.
@@ -158,7 +195,6 @@ impl Announcer {
                 message["max"] = json!(status.max);
                 message["motd"] = json!(status.motd);
                 message["version"] = json!(status.version);
-                message["latency_ms"] = json!(status.latency_ms);
             }
             Err(_) => message["online"] = json!(false),
         }

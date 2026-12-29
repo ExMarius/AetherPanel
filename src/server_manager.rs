@@ -47,6 +47,19 @@ pub fn spawn(events: EventSink, data_dir: PathBuf) -> mpsc::UnboundedSender<UiCo
     cmd_tx
 }
 
+/// Name and port of a saved server, for the public announcement.
+fn config_name_or(dir: &PathBuf) -> String {
+    crate::config::load_server_config(dir)
+        .map(|config| config.name)
+        .unwrap_or_else(|_| "Minecraft Server".to_string())
+}
+
+fn config_port_or(dir: &PathBuf) -> u16 {
+    crate::config::load_server_config(dir)
+        .map(|config| config.port)
+        .unwrap_or(25565)
+}
+
 struct Running {
     child: Child,
     stdin: Option<ChildStdin>,
@@ -93,8 +106,10 @@ struct Manager {
     nostr_announcers: HashMap<ServerId, (std::sync::Arc<nostr_publish::Announcer>, tokio::task::JoinHandle<()>)>,
     nostr_enabled: bool,
     nostr_relays: Vec<String>,
-    /// Servers whose owner turned public listing on.
-    community_publish: std::collections::HashSet<ServerId>,
+    /// Servers whose owner turned public listing on, with the name and port to announce.
+    community_publish: HashMap<ServerId, (String, u16)>,
+    /// Servers that printed "Done" and have not exited yet.
+    online: std::collections::HashSet<ServerId>,
     discovery: discovery::Discovery,
     registry: Option<registry::RegistryClient>,
     system: Option<System>,
@@ -124,7 +139,8 @@ impl Manager {
             nostr_announcers: HashMap::new(),
             nostr_enabled: nostr_publish::enabled_from_env(),
             nostr_relays: nostr_publish::relays_from_env(),
-            community_publish: std::collections::HashSet::new(),
+            community_publish: HashMap::new(),
+            online: std::collections::HashSet::new(),
             discovery: discovery::Discovery::spawn(),
             registry: registry::RegistryClient::from_env(),
             system: System::new().ok(),
@@ -176,11 +192,6 @@ impl Manager {
                                     id: id.clone(),
                                     address: address.clone(),
                                 });
-                                if self.community_publish.contains(&id) {
-                                    if let Some((name, port)) = self.community_hosts.get(&id).cloned() {
-                                        self.start_nostr_announcements(&id, name, port);
-                                    }
-                                }
                             }
                         }
                         Some(InternalEvent::CommunityLog { id, line }) => {
@@ -403,16 +414,10 @@ impl Manager {
             Err(err) => tracing::warn!("cannot read server.toml: {err:#}"),
         }
         if enabled {
-            self.community_publish.insert(id.clone());
-            let invited = self
-                .community
-                .get(&id)
-                .and_then(|session| session.address.clone())
-                .is_some();
-            if invited {
-                if let Some((name, port)) = self.community_hosts.get(&id).cloned() {
-                    self.start_nostr_announcements(&id, name, port);
-                }
+            let target = (config_name_or(&dir), config_port_or(&dir));
+            self.community_publish.insert(id.clone(), target.clone());
+            if self.online.contains(&id) {
+                self.start_nostr_announcements(&id, target.0, target.1);
             }
         } else {
             self.community_publish.remove(&id);
@@ -594,7 +599,8 @@ impl Manager {
             return;
         }
         if config.community_publish {
-            self.community_publish.insert(id.clone());
+            self.community_publish
+                .insert(id.clone(), (config.name.clone(), config.port));
         } else {
             self.community_publish.remove(&id);
         }
@@ -745,10 +751,14 @@ impl Manager {
         };
 
         if became_online {
+            self.online.insert(id.clone());
             self.events.emit(DaemonEvent::Status {
                 id: id.clone(),
                 status: ServerStatus::Online,
             });
+            if let Some((name, port)) = self.community_publish.get(&id).cloned() {
+                self.start_nostr_announcements(&id, name, port);
+            }
         }
 
         // Paper prints this when the configured Java is too old for the
@@ -925,6 +935,8 @@ impl Manager {
     }
 
     async fn handle_exit(&mut self, id: ServerId, status: std::process::ExitStatus) {
+        self.online.remove(&id);
+        self.stop_nostr_announcements(&id);
         self.stop_community_invite(&id);
         self.running.remove(&id);
         let code = status
