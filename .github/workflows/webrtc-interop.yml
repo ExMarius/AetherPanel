@@ -40,6 +40,9 @@ jobs:
       - name: Install relay dependency
         run: pip install websockets
 
+      - name: Rust unit tests (NIP-44 padding, round trip, tamper)
+        run: cargo test --manifest-path interop/rust-peer/Cargo.toml
+
       - name: Build Rust answerer
         run: cargo build --manifest-path interop/rust-peer/Cargo.toml --release
 
