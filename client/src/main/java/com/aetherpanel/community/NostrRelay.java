@@ -205,7 +205,10 @@ public final class NostrRelay implements AutoCloseable {
         private final HttpClient client = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
                 .build();
-        private final ConcurrentLinkedQueue<String> pending = new ConcurrentLinkedQueue<>();
+        // Outgoing frames, sent one at a time. A WebSocket must not get a second sendText
+        // while the previous one is still in flight, or the second frame is lost.
+        private final ConcurrentLinkedQueue<String> outbox = new ConcurrentLinkedQueue<>();
+        private final AtomicBoolean sending = new AtomicBoolean();
         private final AtomicBoolean reconnectScheduled = new AtomicBoolean();
         private volatile WebSocket socket;
         private volatile boolean connectionClosed;
@@ -236,15 +239,16 @@ public final class NostrRelay implements AutoCloseable {
                             return;
                         }
                         reconnectScheduled.set(false);
+                        sending.set(false);
                         socket = webSocket;
                         webSocket.request(1);
-                        subscribe(webSocket, "root", NostrProtocol.rootTopic());
-                        subscribe(webSocket, "self", NostrProtocol.selfTopic(identity.publicKey()));
-                        flushPending(webSocket);
+                        subscribe("root", NostrProtocol.rootTopic());
+                        subscribe("self", NostrProtocol.selfTopic(identity.publicKey()));
+                        drain();
                     });
         }
 
-        private void subscribe(WebSocket webSocket, String suffix, String topic) {
+        private void subscribe(String suffix, String topic) {
             JsonObject filter = new JsonObject();
             JsonArray kinds = new JsonArray();
             kinds.add(NostrProtocol.kindForTopic(topic));
@@ -258,24 +262,45 @@ public final class NostrRelay implements AutoCloseable {
             request.add("REQ");
             request.add("aether-" + identity.publicKey().substring(0, 16) + "-" + suffix);
             request.add(filter);
-            webSocket.sendText(request.toString(), true);
+            enqueue(request.toString());
         }
 
         private void publish(String json) {
+            if (outbox.size() < MAX_PENDING_EVENTS) {
+                enqueue(json);
+            }
+        }
+
+        private void enqueue(String json) {
+            outbox.add(json);
+            drain();
+        }
+
+        /** Sends the next queued frame, if the socket is open and nothing is in flight. */
+        private void drain() {
             WebSocket current = socket;
-            if (current == null) {
-                if (pending.size() < MAX_PENDING_EVENTS) {
-                    pending.add(json);
+            if (current == null || !sending.compareAndSet(false, true)) {
+                return;
+            }
+            String next = outbox.poll();
+            if (next == null) {
+                sending.set(false);
+                if (!outbox.isEmpty()) {
+                    drain();
                 }
                 return;
             }
-            current.sendText(json, true);
-        }
-
-        private void flushPending(WebSocket webSocket) {
-            String json;
-            while ((json = pending.poll()) != null) {
-                webSocket.sendText(json, true);
+            try {
+                current.sendText(next, true).whenComplete((ignored, error) -> {
+                    sending.set(false);
+                    if (error != null) {
+                        reportError("Nostr relay send failed: " + url);
+                    }
+                    drain();
+                });
+            } catch (RuntimeException e) {
+                sending.set(false);
+                reportError("Nostr relay send failed: " + url + " (" + e.getClass().getSimpleName() + ")");
             }
         }
 
@@ -322,7 +347,7 @@ public final class NostrRelay implements AutoCloseable {
         private String diagnostics() {
             return "[" + url + " socketOpen=" + (socket != null) + " generation=" + generation
                     + " reconnectScheduled=" + reconnectScheduled.get() + " connectionClosed=" + connectionClosed
-                    + " pending=" + pending.size() + " selfSubscribedOnRelay=" + selfSubscribed.isDone() + "]";
+                    + " queued=" + outbox.size() + " selfSubscribedOnRelay=" + selfSubscribed.isDone() + "]";
         }
 
         private void scheduleReconnect() {
@@ -343,7 +368,7 @@ public final class NostrRelay implements AutoCloseable {
             if (current != null) {
                 current.sendClose(WebSocket.NORMAL_CLOSURE, "AetherPanel closed");
             }
-            pending.clear();
+            outbox.clear();
         }
     }
 
