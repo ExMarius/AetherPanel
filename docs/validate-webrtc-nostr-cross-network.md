@@ -5,9 +5,23 @@ Plan de test pentru varianta opt-in WebRTC/Nostr, ca să confirmi că se conecte
 acasă** — nu poate fi rulat din sandboxul de dezvoltare (o singură mașină, fără
 Minecraft/2 PC-uri).
 
-Status la momentul scrierii: branch `arena/7730864a-aetherpanel` @ `e874c33`,
-build + teste CI trecute (run `52118970561`, success). WebRTC rămâne **opt-in**;
-Tailcat e default/fallback.
+## Rezultat testat (ce s-a verificat în realitate)
+
+- **Testat de utilizator, pe două rețele diferite:** serverul panelului a apărut în
+  lista WebRTC și un al doilea PC (rețea Digi Fiber, alt ISP) s-a conectat la lume.
+  Conexiunea a mers cu STUN implicit, fără TURN.
+- **Netestat încă:** stabilitatea pe sesiuni lungi (~25 de minute), crash/time-out
+  în timpul jocului, și mai mulți jucători.
+- **Netestat:** lista vanilla Multiplayer (serverele panelului ca servere obișnuite).
+  Lista WebRTC e încă listă separată, opt-in.
+- **Testat în CI (nu pe rețele):** punte WebRTC→panel cu un status ping Minecraft
+  (`panel-bridge.yml`), refuz pentru server nelistat, și build-ul modului cu testele
+  lui (inclusiv: un anunț fără port apare în listă, `CommunityDirectoryTest`).
+
+WebRTC rămâne **opt-in**; Tailcat e default/fallback.
+
+Status CI la scrierea acestui text: branch `arena/7730864a-aetherpanel`, commit
+`9a2f12a`, run `52624150002` (success).
 
 ---
 
