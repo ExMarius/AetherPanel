@@ -291,6 +291,38 @@ public final class NostrProtocol {
      * Returns the Tailcat invitation address announced by an AetherPanel server,
      * or null when the announcement has none or it is malformed.
      */
+    /** Server-list details an announcement carries. {@code online} is false when the local server did not answer. */
+    public record Status(boolean online, int players, int maxPlayers, String motd, String version, int latencyMs) {
+    }
+
+    public static Status announcedStatus(String content) {
+        try {
+            JsonObject object = JsonParser.parseString(content).getAsJsonObject();
+            boolean online = object.has("online") && object.get("online").getAsBoolean();
+            return new Status(online, intField(object, "players"), intField(object, "max"),
+                    stringField(object, "motd"), stringField(object, "version"), intField(object, "latency_ms"));
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static int intField(JsonObject object, String key) {
+        JsonElement value = object.get(key);
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
+            return 0;
+        }
+        return Math.max(0, Math.min(value.getAsInt(), 100_000));
+    }
+
+    private static String stringField(JsonObject object, String key) {
+        JsonElement value = object.get(key);
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
+            return "";
+        }
+        String text = value.getAsString();
+        return text.length() > 120 ? text.substring(0, 120) : text;
+    }
+
     public static String announcedAddress(String content) {
         try {
             JsonElement value = JsonParser.parseString(content).getAsJsonObject().get("address");

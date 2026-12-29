@@ -8,6 +8,7 @@ import net.fabricmc.fabric.api.client.screen.v1.Screens;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.screen.multiplayer.ConnectScreen;
+import net.minecraft.client.gui.screen.TitleScreen;
 import net.minecraft.client.gui.screen.multiplayer.MultiplayerScreen;
 import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.network.ServerAddress;
@@ -48,6 +49,8 @@ public final class AetherCommunityClient implements ClientModInitializer {
             if (screen instanceof MultiplayerScreen multiplayer) {
                 nextRegistryPoll = 0;
                 addConnectButton(client, multiplayer, width);
+            } else if (screen instanceof TitleScreen) {
+                replaceMultiplayerButton(client, screen);
             }
         });
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
@@ -154,7 +157,7 @@ public final class AetherCommunityClient implements ClientModInitializer {
         for (CommunityServer server : nostrEntries()) {
             if (server.tailcatAddress() != null) {
                 byAddress.putIfAbsent(server.tailcatAddress(), new RegistryClient.ServerEntry(
-                        server.id(), server.name(), server.tailcatAddress(), server.port()));
+                        server.id(), server.name(), server.tailcatAddress(), server.port(), server.status()));
             }
         }
         for (RegistryClient.ServerEntry entry : sharedEntries) {
@@ -317,6 +320,19 @@ public final class AetherCommunityClient implements ClientModInitializer {
                         Text.translatable("aethercommunity.join"),
                         button -> openCommunityServers(client, screen))
                 .dimensions(width / 2 - 102, firstRowY, 204, 20).build());
+    }
+
+    /** The AetherPanel server list takes the place of the vanilla Multiplayer button on the title screen. */
+    private static void replaceMultiplayerButton(MinecraftClient client, Screen screen) {
+        ButtonWidget vanilla = findButton(screen, "menu.multiplayer");
+        if (vanilla == null) {
+            return;
+        }
+        Screens.getButtons(screen).remove(vanilla);
+        Screens.getButtons(screen).add(ButtonWidget.builder(Text.translatable("menu.multiplayer"),
+                        button -> openCommunityServers(client, screen))
+                .dimensions(vanilla.getX(), vanilla.getY(), vanilla.getWidth(), vanilla.getHeight())
+                .build());
     }
 
     private static ButtonWidget findButton(Screen screen, String translationKey) {

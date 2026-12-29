@@ -10,6 +10,8 @@ import java.util.List;
 /** Shows discovered servers and offers manual Tailcat invitation join. */
 public final class CommunityServerScreen extends Screen {
     private static final int MAX_VISIBLE_SERVERS = 6;
+    /** Button height plus the line of details under it. */
+    private static final int ROW_HEIGHT = 36;
 
     private final Screen parent;
     private List<RegistryClient.ServerEntry> servers;
@@ -47,10 +49,10 @@ public final class CommunityServerScreen extends Screen {
         for (int i = 0; i < count; i++) {
             RegistryClient.ServerEntry entry = servers.get(i);
             addDrawableChild(ButtonWidget.builder(
-                            Text.literal(entry.name()), button -> connect(entry))
+                            Text.literal(buttonLabel(entry)), button -> connect(entry))
                     .dimensions(width / 2 - 150, y, 300, 20)
                     .build());
-            y += 24;
+            y += ROW_HEIGHT;
         }
 
         int bottom = height / 2 + 100;
@@ -68,6 +70,34 @@ public final class CommunityServerScreen extends Screen {
                 .build());
     }
 
+    private static String buttonLabel(RegistryClient.ServerEntry entry) {
+        NostrProtocol.Status status = entry.status();
+        if (status == null || !status.online()) {
+            return entry.name();
+        }
+        return entry.name() + "  " + status.players() + "/" + status.maxPlayers();
+    }
+
+    /** Second line under each button: MOTD, version and the server's status round-trip. */
+    private static String detailsLine(RegistryClient.ServerEntry entry) {
+        NostrProtocol.Status status = entry.status();
+        if (status == null) {
+            return "Community server";
+        }
+        if (!status.online()) {
+            return "Offline";
+        }
+        StringBuilder line = new StringBuilder();
+        if (!status.motd().isBlank()) {
+            line.append(status.motd().length() > 60 ? status.motd().substring(0, 60) : status.motd()).append("  ·  ");
+        }
+        if (!status.version().isBlank()) {
+            line.append(status.version()).append("  ·  ");
+        }
+        line.append("server ping ").append(status.latencyMs()).append(" ms");
+        return line.toString();
+    }
+
     private void connect(RegistryClient.ServerEntry entry) {
         AetherCommunityClient.join(client, parent, entry.address(), entry.port());
     }
@@ -83,6 +113,13 @@ public final class CommunityServerScreen extends Screen {
         renderBackground(context, mouseX, mouseY, delta);
         super.render(context, mouseX, mouseY, delta);
         context.drawCenteredTextWithShadow(textRenderer, title, width / 2, height / 2 - 110, 0xffffff);
+        int count = Math.min(servers.size(), MAX_VISIBLE_SERVERS);
+        int y = height / 2 - 80;
+        for (int i = 0; i < count; i++) {
+            context.drawCenteredTextWithShadow(textRenderer, Text.literal(detailsLine(servers.get(i))),
+                    width / 2, y + 23, 0xaaaaaa);
+            y += ROW_HEIGHT;
+        }
         context.drawCenteredTextWithShadow(textRenderer, status, width / 2, height / 2 + 55, 0xffaaaa);
         if (servers.isEmpty() && showEmptyMessage) {
             context.drawCenteredTextWithShadow(

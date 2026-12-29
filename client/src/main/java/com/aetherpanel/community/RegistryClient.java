@@ -18,7 +18,10 @@ public final class RegistryClient {
     private static final Gson GSON = new Gson();
 
     /** One server published by a panel. */
-    public record ServerEntry(String id, String name, String address, int port) {
+    public record ServerEntry(String id, String name, String address, int port, NostrProtocol.Status status) {
+        public ServerEntry(String id, String name, String address, int port) {
+            this(id, name, address, port, null);
+        }
     }
 
     private final HttpClient client = HttpClient.newBuilder()
