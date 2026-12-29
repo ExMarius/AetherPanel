@@ -1,20 +1,27 @@
-"""CI helper: prints Minecraft 1.21.1 (Yarn-named) class signatures and bytecode as annotations.
+"""CI helper: prints Minecraft 1.21.1 (Yarn-named) class members as annotations.
 
 Minecraft code is not committed. The Yarn-named merged jar that Loom cached is read with
-javap, only so the mixin targets can be checked. Output goes to notice annotations.
+javap, only so the mixin targets can be checked. Only the listed members are printed.
+Error-level annotations are used because GitHub keeps more of them than notices.
 """
 import glob
 import os
+import re
 import subprocess
 import sys
 
-CLASSES = [
-    "net.minecraft.client.gui.screen.multiplayer.MultiplayerServerListWidget",
-    "net.minecraft.client.gui.screen.multiplayer.MultiplayerServerListWidget$ServerEntry",
-    "net.minecraft.client.gui.screen.multiplayer.MultiplayerScreen",
+# (class, member names to print with their bytecode; "*" means signatures only)
+TARGETS = [
+    ("net.minecraft.client.gui.screen.multiplayer.MultiplayerServerListWidget",
+     ["updateEntries", "setServers", "setSelected", "getRowWidth"]),
+    ("net.minecraft.client.gui.screen.multiplayer.MultiplayerServerListWidget$ServerEntry",
+     ["<init>", "draw", "canConnect", "getServer", "update"]),
+    ("net.minecraft.client.gui.screen.multiplayer.MultiplayerScreen",
+     ["connect", "updateButtonActivationStates", "select", "refresh"]),
 ]
-CHUNK = 12000
-MAX_ANNOTATIONS = 45
+CHUNK = 3000
+MAX_ANNOTATIONS = 48
+MEMBER = re.compile(r"^  \S.*\);$|^  \S.*;$")
 
 
 def escape(message):
@@ -22,42 +29,68 @@ def escape(message):
     return message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
-def notice(text):
-    print("::notice::" + escape(text))
+def emit(text):
+    print("::error::" + escape(text))
 
 
-def find_jar(roots):
-    for root in roots:
-        for path in glob.glob(os.path.join(root, "**", "minecraft-merged-1.21.1-*.jar"), recursive=True):
-            if not path.endswith(".jar.backup") and "sources" not in os.path.basename(path):
-                return path
+def find_jar(root):
+    for path in glob.glob(os.path.join(root, "**", "minecraft-merged-1.21.1-*.jar"), recursive=True):
+        if not path.endswith(".jar.backup") and "sources" not in os.path.basename(path):
+            return path
     return None
 
 
-def javap(jar, cls, extra):
-    result = subprocess.run(["javap", "-p", *extra, "-classpath", jar, cls],
+def javap(jar, cls):
+    result = subprocess.run(["javap", "-p", "-c", "-classpath", jar, cls],
                             capture_output=True, text=True)
     return result.stdout + result.stderr
 
 
+def members(text):
+    """Splits javap -c output into (signature, body) blocks."""
+    blocks, current = [], None
+    for line in text.splitlines():
+        if MEMBER.match(line) and "(" in line:
+            if current:
+                blocks.append(current)
+            current = [line.strip(), []]
+        elif current is not None:
+            current[1].append(line)
+    if current:
+        blocks.append(current)
+    return [(sig, "\n".join(body)) for sig, body in blocks]
+
+
+def selected(text, names):
+    out = []
+    for sig, body in members(text):
+        name = sig.split("(")[0].split()[-1]
+        if name in names:
+            out.append(sig + "\n" + body)
+    return out
+
+
 def main():
-    roots = sys.argv[1:] or [os.path.expanduser("~/.gradle")]
-    jar = find_jar(roots)
-    notice("merged jar: " + str(jar))
+    root = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~/.gradle")
+    jar = find_jar(root)
+    emit("merged jar: " + str(jar))
     if jar is None:
         return
     emitted = 0
-    for cls in CLASSES:
-        for label, extra in (("signatures", []), ("bytecode", ["-c"])):
-            text = javap(jar, cls, extra)
-            parts = [text[i:i + CHUNK] for i in range(0, len(text), CHUNK)] or [""]
-            for index, part in enumerate(parts, 1):
+    for cls, names in TARGETS:
+        text = javap(jar, cls)
+        pieces = selected(text, names)
+        pieces.insert(0, "CLASS " + cls + " (" + str(len(text)) + " chars of bytecode)\n"
+                      + "\n".join(line for line in text.splitlines()
+                                  if line.startswith("  ") and "(" in line and not line.startswith("    "))[:3000])
+        for piece in pieces:
+            for i in range(0, len(piece), CHUNK):
                 if emitted >= MAX_ANNOTATIONS:
-                    notice("annotation limit reached")
+                    emit("annotation limit reached")
                     return
                 emitted += 1
-                notice(f"JAVAP {cls} {label} {index}/{len(parts)}\n{part}")
-    notice("emitted " + str(emitted) + " annotations")
+                emit(piece[i:i + CHUNK])
+    emit("emitted " + str(emitted) + " annotations")
 
 
 if __name__ == "__main__":
