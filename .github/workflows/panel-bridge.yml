@@ -43,7 +43,7 @@ jobs:
         working-directory: client
         run: ./gradlew --no-daemon genSources --console=plain > /tmp/genSources.log 2>&1 || (tail -80 /tmp/genSources.log && exit 1)
       - name: Print the mixin target sources
-        run: python3 interop/dump_sources.py "$HOME/.gradle" client "$PWD"
+        run: python3 interop/dump_sources.py "$HOME/.gradle"
 
   bridge:
     name: Java client <-> panel host (status ping)

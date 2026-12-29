@@ -1,16 +1,17 @@
-"""CI helper: prints selected decompiled Minecraft sources as notice annotations.
+"""CI helper: prints Minecraft 1.21.1 (Yarn-named) class signatures and bytecode as annotations.
 
-Minecraft source is not committed. It is read from the Loom sources jar and only
-echoed into the CI log/annotations so the mixin targets can be checked against it.
+Minecraft code is not committed. The Yarn-named merged jar that Loom cached is read with
+javap, only so the mixin targets can be checked. Output goes to notice annotations.
 """
 import glob
 import os
+import subprocess
 import sys
-import zipfile
 
-WANTED = [
-    "net/minecraft/client/gui/screen/multiplayer/MultiplayerServerListWidget.java",
-    "net/minecraft/client/gui/screen/multiplayer/MultiplayerScreen.java",
+CLASSES = [
+    "net.minecraft.client.gui.screen.multiplayer.MultiplayerServerListWidget",
+    "net.minecraft.client.gui.screen.multiplayer.MultiplayerServerListWidget$ServerEntry",
+    "net.minecraft.client.gui.screen.multiplayer.MultiplayerScreen",
 ]
 CHUNK = 12000
 MAX_ANNOTATIONS = 45
@@ -21,46 +22,42 @@ def escape(message):
     return message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
-def find_jars(root):
-    return [p for p in glob.glob(os.path.join(root, "**", "*.jar"), recursive=True)
-            if "sources" in os.path.basename(p)]
+def notice(text):
+    print("::notice::" + escape(text))
+
+
+def find_jar(roots):
+    for root in roots:
+        for path in glob.glob(os.path.join(root, "**", "minecraft-merged-1.21.1-*.jar"), recursive=True):
+            if not path.endswith(".jar.backup") and "sources" not in os.path.basename(path):
+                return path
+    return None
+
+
+def javap(jar, cls, extra):
+    result = subprocess.run(["javap", "-p", *extra, "-classpath", jar, cls],
+                            capture_output=True, text=True)
+    return result.stdout + result.stderr
 
 
 def main():
-    roots = sys.argv[1:] or [os.path.expanduser("~/.gradle"), "client"]
-    jars = []
-    for root in roots:
-        jars += find_jars(root)
+    roots = sys.argv[1:] or [os.path.expanduser("~/.gradle")]
+    jar = find_jar(roots)
+    notice("merged jar: " + str(jar))
+    if jar is None:
+        return
     emitted = 0
-    # Report where Loom put Minecraft files, so the target can be found on the next run.
-    seen = []
-    for root in roots:
-        for path in glob.glob(os.path.join(root, "**", "*inecraft*"), recursive=True):
-            if os.path.isfile(path) and len(seen) < 25:
-                seen.append(path)
-    for path in seen:
-        print("::notice::minecraft file " + escape(path))
-    print("::notice::sources jars found: " + str(len(jars)))
-    for jar in jars[:12]:
-        print("::notice::jar " + escape(jar))
-    # Prefer jars that actually contain the target classes.
-    ordered = sorted(jars, key=lambda j: ("minecraft" not in j.lower(), len(j)))
-    for jar in ordered[:6]:
-        with zipfile.ZipFile(jar) as z:
-            names = set(z.namelist())
-            for name in WANTED:
-                if name not in names:
-                    continue
-                text = z.read(name).decode("utf-8", "replace")
-                parts = [text[i:i + CHUNK] for i in range(0, len(text), CHUNK)]
-                for index, part in enumerate(parts, 1):
-                    if emitted >= MAX_ANNOTATIONS:
-                        print("::notice::annotation limit reached")
-                        return
-                    emitted += 1
-                    header = f"SRC {name} part {index}/{len(parts)}\n"
-                    print("::notice::" + escape(header + part))
-    print("::notice::emitted " + str(emitted) + " annotations")
+    for cls in CLASSES:
+        for label, extra in (("signatures", []), ("bytecode", ["-c"])):
+            text = javap(jar, cls, extra)
+            parts = [text[i:i + CHUNK] for i in range(0, len(text), CHUNK)] or [""]
+            for index, part in enumerate(parts, 1):
+                if emitted >= MAX_ANNOTATIONS:
+                    notice("annotation limit reached")
+                    return
+                emitted += 1
+                notice(f"JAVAP {cls} {label} {index}/{len(parts)}\n{part}")
+    notice("emitted " + str(emitted) + " annotations")
 
 
 if __name__ == "__main__":
