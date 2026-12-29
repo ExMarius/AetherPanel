@@ -152,10 +152,51 @@ public final class AetherCommunityClient implements ClientModInitializer {
         return nostrDirectory == null ? List.of() : nostrDirectory.entries();
     }
 
+    /** Live status of LAN servers, read straight from the server. Entries expire after a few seconds. */
+    private record LiveStatus(NostrProtocol.Status status, long at) {
+    }
+
+    private static final Map<String, LiveStatus> liveStatus = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final long LIVE_STATUS_TTL_MS = 5_000;
+    private static final java.util.concurrent.ExecutorService statusExecutor =
+            java.util.concurrent.Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "aethercommunity-status");
+                thread.setDaemon(true);
+                return thread;
+            });
+
+    private static RegistryClient.ServerEntry withLiveStatus(RegistryClient.ServerEntry entry) {
+        if (entry.status() != null) {
+            return entry;
+        }
+        String key = entry.address() + ":" + entry.port();
+        LiveStatus cached = liveStatus.get(key);
+        long now = System.currentTimeMillis();
+        if (cached == null || now - cached.at() > LIVE_STATUS_TTL_MS) {
+            // Keep the old value while the new query runs, and never start two queries for one server.
+            liveStatus.put(key, new LiveStatus(cached == null ? null : cached.status(), now));
+            statusExecutor.execute(() -> {
+                NostrProtocol.Status status;
+                try {
+                    status = ServerStatusQuery.query(entry.address(), entry.port());
+                } catch (java.io.IOException | RuntimeException e) {
+                    status = new NostrProtocol.Status(false, 0, 0, "", "", 0);
+                }
+                liveStatus.put(key, new LiveStatus(status, System.currentTimeMillis()));
+            });
+        }
+        LiveStatus current = liveStatus.get(key);
+        if (current == null || current.status() == null) {
+            return entry;
+        }
+        return new RegistryClient.ServerEntry(entry.id(), entry.name(), entry.address(), entry.port(),
+                current.status());
+    }
+
     private static List<RegistryClient.ServerEntry> combinedEntries() {
         Map<String, RegistryClient.ServerEntry> byAddress = new LinkedHashMap<>();
         for (RegistryClient.ServerEntry entry : localEntries()) {
-            byAddress.putIfAbsent(entry.address(), entry);
+            byAddress.putIfAbsent(entry.address(), withLiveStatus(entry));
         }
         // Servers announced by AetherPanel are joined through Tailcat, without a code.
         for (CommunityServer server : nostrEntries()) {
