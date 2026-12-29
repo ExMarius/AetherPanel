@@ -93,7 +93,7 @@ final class CommunityDirectory implements AutoCloseable {
         }
         long now = System.currentTimeMillis();
         CommunityServer server = new CommunityServer(message.session(), message.name(),
-                message.from(), message.port(), now);
+                message.from(), message.port(), now, NostrProtocol.announcedAddress(event.content()));
         entries.put(key, new TimedEntry(server, now + ENTRY_TTL_MS));
         serverListener.accept(server);
     }

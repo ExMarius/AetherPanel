@@ -25,10 +25,13 @@ import java.util.concurrent.TimeUnit;
 
 /** Fabric entry point for joining an AetherPanel community server. */
 public final class AetherCommunityClient implements ClientModInitializer {
+    private static final org.slf4j.Logger LOGGER =
+            org.slf4j.LoggerFactory.getLogger(AetherCommunityClient.class);
     private static final long REGISTRY_POLL_INTERVAL_MS = 15_000L;
 
     private static TailcatProcess process;
     private static LanDiscovery discovery;
+    private static CommunityDirectory nostrDirectory;
     private static volatile String lastError;
     private static volatile String lastAddress;
     private static volatile List<RegistryClient.ServerEntry> sharedEntries = List.of();
@@ -40,6 +43,7 @@ public final class AetherCommunityClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         discovery = LanDiscovery.start();
+        nostrDirectory = startNostrListener();
         ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
             if (screen instanceof MultiplayerScreen multiplayer) {
                 nextRegistryPoll = 0;
@@ -60,6 +64,10 @@ public final class AetherCommunityClient implements ClientModInitializer {
             if (discovery != null) {
                 discovery.close();
                 discovery = null;
+            }
+            if (nostrDirectory != null) {
+                nostrDirectory.close();
+                nostrDirectory = null;
             }
         });
     }
@@ -123,10 +131,31 @@ public final class AetherCommunityClient implements ClientModInitializer {
         return discovery == null ? List.of() : discovery.entries();
     }
 
+    private static CommunityDirectory startNostrListener() {
+        try {
+            return new CommunityDirectory(server -> { }, message -> { },
+                    error -> LOGGER.debug("Nostr community listener: {}", error));
+        } catch (RuntimeException e) {
+            LOGGER.warn("Nostr community listener is unavailable", e);
+            return null;
+        }
+    }
+
+    private static List<CommunityServer> nostrEntries() {
+        return nostrDirectory == null ? List.of() : nostrDirectory.entries();
+    }
+
     private static List<RegistryClient.ServerEntry> combinedEntries() {
         Map<String, RegistryClient.ServerEntry> byAddress = new LinkedHashMap<>();
         for (RegistryClient.ServerEntry entry : localEntries()) {
             byAddress.putIfAbsent(entry.address(), entry);
+        }
+        // Servers announced by AetherPanel are joined through Tailcat, without a code.
+        for (CommunityServer server : nostrEntries()) {
+            if (server.tailcatAddress() != null) {
+                byAddress.putIfAbsent(server.tailcatAddress(), new RegistryClient.ServerEntry(
+                        server.id(), server.name(), server.tailcatAddress(), server.port()));
+            }
         }
         for (RegistryClient.ServerEntry entry : sharedEntries) {
             byAddress.putIfAbsent(entry.address(), entry);

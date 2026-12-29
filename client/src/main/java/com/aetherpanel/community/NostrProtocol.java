@@ -287,6 +287,26 @@ public final class NostrProtocol {
         }
     }
 
+    /**
+     * Returns the Tailcat invitation address announced by an AetherPanel server,
+     * or null when the announcement has none or it is malformed.
+     */
+    public static String announcedAddress(String content) {
+        try {
+            JsonElement value = JsonParser.parseString(content).getAsJsonObject().get("address");
+            if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
+                return null;
+            }
+            String address = value.getAsString().trim();
+            boolean valid = address.length() >= 12 && address.length() <= 512
+                    && address.startsWith("tc")
+                    && address.chars().noneMatch(Character::isWhitespace);
+            return valid ? address : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
     public static Event parseEvent(String json) {
         JsonObject object = parseObject(json);
         String id = requiredString(object, "id");

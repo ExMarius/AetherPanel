@@ -96,4 +96,14 @@ class NostrProtocolTest {
         secret[31] = (byte) value;
         return NostrProtocol.fromSecret(secret);
     }
+
+    @Test
+    void readsOnlyWellFormedTailcatAddresses() {
+        org.junit.jupiter.api.Assertions.assertEquals("tcABCDEFGHIJKLMNOP",
+                NostrProtocol.announcedAddress("{\"address\":\"tcABCDEFGHIJKLMNOP\"}"));
+        org.junit.jupiter.api.Assertions.assertNull(NostrProtocol.announcedAddress("{}"));
+        org.junit.jupiter.api.Assertions.assertNull(NostrProtocol.announcedAddress("{\"address\":\"short\"}"));
+        org.junit.jupiter.api.Assertions.assertNull(NostrProtocol.announcedAddress("{\"address\":\"http://x\"}"));
+        org.junit.jupiter.api.Assertions.assertNull(NostrProtocol.announcedAddress("not json"));
+    }
 }

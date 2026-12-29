@@ -1,7 +1,12 @@
 package com.aetherpanel.community;
 
 /** A server announced by another AetherPanel Fabric instance. */
-public record CommunityServer(String id, String name, String hostKey, int port, long lastSeen) {
+public record CommunityServer(String id, String name, String hostKey, int port, long lastSeen,
+                              String tailcatAddress) {
+    public CommunityServer(String id, String name, String hostKey, int port, long lastSeen) {
+        this(id, name, hostKey, port, lastSeen, null);
+    }
+
     public CommunityServer {
         if (id == null || id.isBlank() || id.length() > 256) {
             throw new IllegalArgumentException("Invalid community server id");
@@ -18,6 +23,6 @@ public record CommunityServer(String id, String name, String hostKey, int port, 
     }
 
     public CommunityServer withLastSeen(long seen) {
-        return new CommunityServer(id, name, hostKey, port, seen);
+        return new CommunityServer(id, name, hostKey, port, seen, tailcatAddress);
     }
 }

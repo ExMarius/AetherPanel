@@ -114,7 +114,9 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
     }
 
     private static void refreshServers() {
-        servers = directory == null ? List.of() : directory.entries();
+        servers = directory == null ? List.of() : directory.entries().stream()
+                .filter(server -> server.tailcatAddress() == null)
+                .toList();
         MinecraftClient minecraft = client;
         if (minecraft != null) {
             minecraft.execute(() -> refreshCommunityScreen(minecraft));
