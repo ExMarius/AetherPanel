@@ -65,7 +65,7 @@ final class CommunityClientConnection implements AutoCloseable {
     String diagnostics() {
         return "selfSubscribed=" + relay.selfSubscribed().isDone() + " offerStarted=" + offerStarted
                 + " offerSent=" + offerSent + " closed=" + closed.get() + " closeReason=" + closeReason
-                + " readyDone=" + ready.isDone();
+                + " readyDone=" + ready.isDone() + " relays=" + relay.diagnostics();
     }
 
     CompletableFuture<Integer> ready() {

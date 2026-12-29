@@ -114,6 +114,15 @@ public final class NostrRelay implements AutoCloseable {
         return selfSubscribed;
     }
 
+    /** Test diagnostics: connection state of every configured relay. */
+    String diagnostics() {
+        StringBuilder text = new StringBuilder();
+        for (RelayConnection connection : connections) {
+            text.append(connection.diagnostics()).append(' ');
+        }
+        return text.toString().trim();
+    }
+
     private void accept(String json) {
         if (closed) {
             return;
@@ -308,6 +317,12 @@ public final class NostrRelay implements AutoCloseable {
             socket = null;
             scheduleReconnect();
             return null;
+        }
+
+        private String diagnostics() {
+            return "[" + url + " socketOpen=" + (socket != null) + " generation=" + generation
+                    + " reconnectScheduled=" + reconnectScheduled.get() + " connectionClosed=" + connectionClosed
+                    + " pending=" + pending.size() + " selfSubscribedOnRelay=" + selfSubscribed.isDone() + "]";
         }
 
         private void scheduleReconnect() {
