@@ -232,7 +232,6 @@ jobs:
     needs: [client-build]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
       - name: Download client JAR
         uses: actions/download-artifact@v4
         with:
@@ -244,8 +243,6 @@ jobs:
           tag_name: community-webrtc-test-${{ github.run_id }}
           name: AetherPanel WebRTC Test ${{ github.run_id }}
           prerelease: true
-          files: |
-            dist/*.jar
-            scripts/instalare-aetherpanel-webrtc.bat
+          files: dist/*.jar
           generate_release_notes: true
           make_latest: false
