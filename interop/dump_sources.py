@@ -10,16 +10,16 @@ import subprocess
 import sys
 
 MULTI = "net.minecraft.client.gui.screen.multiplayer."
-# (class, methods to print with bytecode; "*" = all methods, filtered to calls and field access)
+# (class, methods to print with bytecode; "*" = all methods; None = signatures only)
 TARGETS = [
-    (MULTI + "MultiplayerScreen", "*"),
-    (MULTI + "MultiplayerServerListWidget", "*"),
-    (MULTI + "MultiplayerServerListWidget$ServerEntry", "*"),
+    (MULTI + "MultiplayerScreen", ["removeEntry", "editEntry", "connect", "select", "updateButtonActivationStates"]),
+    (MULTI + "MultiplayerServerListWidget", ["updateEntries", "keyPressed", "swapEntries", "setSelected"]),
+    (MULTI + "MultiplayerServerListWidget$ServerEntry", ["mouseClicked", "keyPressed", "swapEntries", "getServer", "canConnect"]),
     ("net.minecraft.client.option.ServerList", "*"),
     ("net.minecraft.client.network.ServerInfo", None),
 ]
-CHUNK = 3000
-MAX_ANNOTATIONS = 120
+CHUNK = 2500
+MAX_ANNOTATIONS = 150
 MEMBER = re.compile(r"^  \S.*\);$|^  \S.*;$")
 KEEP = re.compile(r"invoke|Field|putfield|getfield|if_|ifeq|ifne|ifnull|ifnonnull|tableswitch|new ")
 
@@ -69,6 +69,7 @@ def summary(text):
 
 
 def bytecode(text, names):
+    # Names may be given as "name" or with a parameter type list; match on the name only.
     out = []
     for sig, body in members(text):
         name = sig.split("(")[0].split()[-1]
@@ -92,14 +93,16 @@ def main():
         if names is not None:
             for piece in bytecode(javap(jar, cls, True), names):
                 pieces.append(cls.split(".")[-1] + "\n" + piece)
+    chunks = []
     for piece in pieces:
-        for i in range(0, len(piece), CHUNK):
-            if emitted >= MAX_ANNOTATIONS:
-                emit("annotation limit reached")
-                return
-            emitted += 1
-            emit(piece[i:i + CHUNK])
-    emit("emitted " + str(emitted) + " annotations")
+        chunks.extend(piece[i:i + CHUNK] for i in range(0, len(piece), CHUNK))
+    total = len(chunks)
+    for number, chunk in enumerate(chunks, 1):
+        if number > MAX_ANNOTATIONS:
+            emit("annotation limit reached at " + str(MAX_ANNOTATIONS))
+            return
+        emit("[%d/%d] %s" % (number, total, chunk))
+    emit("[end] " + str(total) + " chunks")
 
 
 if __name__ == "__main__":
