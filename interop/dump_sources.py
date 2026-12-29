@@ -10,17 +10,17 @@ import re
 import subprocess
 import sys
 
-# (class, member names to print with their bytecode; "*" means signatures only)
+# (class, member names). Only call sites and ServerInfo field accesses are printed.
 TARGETS = [
     ("net.minecraft.client.gui.screen.multiplayer.MultiplayerServerListWidget",
-     ["updateEntries", "setServers", "setSelected", "getRowWidth"]),
+     ["updateEntries", "setServers", "setSelected"]),
     ("net.minecraft.client.gui.screen.multiplayer.MultiplayerServerListWidget$ServerEntry",
-     ["<init>", "draw", "canConnect", "getServer", "update"]),
+     ["render", "update", "mouseClicked", "canConnect", "getNarration"]),
     ("net.minecraft.client.gui.screen.multiplayer.MultiplayerScreen",
-     ["connect", "updateButtonActivationStates", "select", "refresh"]),
+     ["connect", "updateButtonActivationStates", "select", "refresh", "init"]),
 ]
 CHUNK = 3000
-MAX_ANNOTATIONS = 48
+MAX_ANNOTATIONS = 40
 MEMBER = re.compile(r"^  \S.*\);$|^  \S.*;$")
 
 
@@ -61,12 +61,17 @@ def members(text):
     return [(sig, "\n".join(body)) for sig, body in blocks]
 
 
+KEEP = re.compile(r"invoke|ServerInfo|Pinger|Status|Button|getfield .*Widget|putfield|ifeq|ifne|ifnull|ifnonnull|if_")
+
+
 def selected(text, names):
     out = []
     for sig, body in members(text):
         name = sig.split("(")[0].split()[-1]
         if name in names:
-            out.append(sig + "\n" + body)
+            lines = [line.strip() for line in body.splitlines() if KEEP.search(line)]
+            short = [re.sub(r"\s+// ", "  // ", line) for line in lines]
+            out.append(sig + "\n" + "\n".join(short))
     return out
 
 
@@ -80,9 +85,7 @@ def main():
     for cls, names in TARGETS:
         text = javap(jar, cls)
         pieces = selected(text, names)
-        pieces.insert(0, "CLASS " + cls + " (" + str(len(text)) + " chars of bytecode)\n"
-                      + "\n".join(line for line in text.splitlines()
-                                  if line.startswith("  ") and "(" in line and not line.startswith("    "))[:3000])
+        pieces.insert(0, "CLASS " + cls + " (" + str(len(text)) + " chars)")
         for piece in pieces:
             for i in range(0, len(piece), CHUNK):
                 if emitted >= MAX_ANNOTATIONS:
