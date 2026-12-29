@@ -22,6 +22,8 @@ final class CommunityClientConnection implements AutoCloseable {
     private volatile WebRtcPeer peer;
     private volatile LoopbackProxy proxy;
     private volatile String closeReason = "unspecified";
+    private volatile boolean offerStarted;
+    private volatile boolean offerSent;
 
     CommunityClientConnection(NostrProtocol.Identity identity, NostrRelay relay,
                               CommunityServer server, Consumer<Throwable> errorListener) throws IOException {
@@ -50,12 +52,20 @@ final class CommunityClientConnection implements AutoCloseable {
         // Send the offer only after a relay confirmed the subscription to our own topic,
         // so the answer or a refusal cannot be sent while nobody is listening.
         relay.selfSubscribed().whenComplete((ignored, error) -> {
+            offerStarted = true;
             try {
                 created.startOffer();
             } catch (RuntimeException e) {
                 fail(e);
             }
         });
+    }
+
+    /** Test diagnostics: where the offer stopped when no answer or refusal arrived. */
+    String diagnostics() {
+        return "selfSubscribed=" + relay.selfSubscribed().isDone() + " offerStarted=" + offerStarted
+                + " offerSent=" + offerSent + " closed=" + closed.get() + " closeReason=" + closeReason
+                + " readyDone=" + ready.isDone();
     }
 
     CompletableFuture<Integer> ready() {
@@ -131,6 +141,9 @@ final class CommunityClientConnection implements AutoCloseable {
         }
         // The offer names the public server, so the host can refuse servers that are not listed.
         NostrProtocol.Message outgoing = "offer".equals(message.type()) ? message.withServer(server.id()) : message;
+        if ("offer".equals(message.type())) {
+            offerSent = true;
+        }
         NostrProtocol.Event event = NostrProtocol.signDirect(identity,
                 NostrProtocol.selfTopic(server.hostKey()), server.hostKey(), outgoing.toJsonString());
         relay.publish(event);

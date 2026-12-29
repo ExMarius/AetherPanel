@@ -73,7 +73,14 @@ class PanelBridgeTest {
                     new CommunityServer("not-listed", "Offline server", panelKey, 25565, System.currentTimeMillis()));
             try {
                 ExecutionException failure = org.junit.jupiter.api.Assertions.assertThrows(ExecutionException.class,
-                        () -> connection.ready().get(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+                        () -> {
+                            try {
+                                return connection.ready().get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                            } catch (java.util.concurrent.TimeoutException timeout) {
+                                throw org.junit.jupiter.api.Assertions.fail("no refusal or answer within "
+                                        + TIMEOUT_SECONDS + " s: " + connection.diagnostics());
+                            }
+                        });
                 String message = String.valueOf(failure.getCause().getMessage());
                 assertTrue(message.contains("offline or not listed"), message);
             } finally {
