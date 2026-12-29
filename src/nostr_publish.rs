@@ -111,8 +111,10 @@ impl Announcer {
         if relays.is_empty() {
             bail!("no Nostr relays are configured");
         }
+        let identity = Identity::generate()?;
+        crate::remote_directory::register_own(&identity.pubkey);
         Ok(Self {
-            identity: Identity::generate()?,
+            identity,
             session,
             relays,
         })

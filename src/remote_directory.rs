@@ -35,6 +35,23 @@ pub struct RemoteServer {
 
 static SERVERS: OnceLock<Mutex<HashMap<String, RemoteServer>>> = OnceLock::new();
 static STARTED: OnceLock<()> = OnceLock::new();
+static OWN: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+
+/// Remembers the keys this panel announces with, so its own servers are not listed as remote.
+pub fn register_own(pubkey: &str) {
+    OWN.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(pubkey.to_string());
+}
+
+fn is_own(pubkey: &str) -> bool {
+    OWN.get().is_some_and(|set| {
+        set.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(pubkey)
+    })
+}
 
 fn store() -> &'static Mutex<HashMap<String, RemoteServer>> {
     SERVERS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -118,6 +135,9 @@ fn handle_event(value: &Value) {
     let Some(event) = parse_event(value) else {
         return;
     };
+    if is_own(&event.pubkey) {
+        return;
+    }
     if event.kind != u64::from(kind_for_topic(&root_topic())) || !verify(&event) {
         return;
     }
