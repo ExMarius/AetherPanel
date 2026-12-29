@@ -49,7 +49,7 @@ final class CommunityDirectory implements AutoCloseable {
         return List.copyOf(result);
     }
 
-    private void acceptEvent(NostrProtocol.Event event) {
+    void acceptEvent(NostrProtocol.Event event) {
         if (closed || event == null) {
             return;
         }
@@ -93,8 +93,10 @@ final class CommunityDirectory implements AutoCloseable {
             return;
         }
         long now = System.currentTimeMillis();
+        // Announcements never carry a port or address. WebRTC entries connect by key and
+        // session, so the port is 0 (not published) and must not be read from the message.
         CommunityServer server = new CommunityServer(message.session(), message.name(),
-                message.from(), message.port(), now, null,
+                message.from(), 0, now, null,
                 NostrProtocol.announcedStatus(event.content()));
         entries.put(key, new TimedEntry(server, now + ENTRY_TTL_MS));
         serverListener.accept(server);

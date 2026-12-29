@@ -21,7 +21,8 @@ public record CommunityServer(String id, String name, String hostKey, int port, 
         if (hostKey == null || !hostKey.matches("[0-9a-f]{64}")) {
             throw new IllegalArgumentException("Invalid community host key");
         }
-        if (port < 1 || port > 65535) {
+        // 0 means the port is not published (WebRTC announcements never carry one).
+        if (port < 0 || port > 65535) {
             throw new IllegalArgumentException("Invalid community server port");
         }
     }
