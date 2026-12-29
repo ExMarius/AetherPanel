@@ -64,11 +64,11 @@ def writeWebRtcDefaults = tasks.register('writeWebRtcDefaults') {
         defaults.text = "webrtc.default-enabled=${webrtcDefaultEnabled}\n"
     }
 }
-sourceSets.main.resources.srcDir(webrtcDefaultsDir)
 
 processResources {
     inputs.property 'version', project.version
     dependsOn writeWebRtcDefaults
+    from(webrtcDefaultsDir)
     filesMatching('fabric.mod.json') { expand 'version': project.version }
 
     from({
