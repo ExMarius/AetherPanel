@@ -33,6 +33,14 @@ zip = { version = "9.10.1", default-features = false, features = ["deflate-flate
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 tar = "0.4.47"
 
+# Public Nostr announcements (BIP-340 Schnorr signing, relay WebSocket)
+k256 = { version = "0.13", features = ["schnorr"] }
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.2"
+futures-util = "0.3"
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+
 # Self update: replace the running executable
 self-replace = "1.5.1"
 

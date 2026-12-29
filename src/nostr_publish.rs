@@ -1,0 +1,242 @@
+//! Public Nostr announcements for community servers.
+//!
+//! While a server is online, the panel publishes a signed `announce` event to
+//! several public relays. The Fabric client reads the same events and lists the
+//! server without an invitation code. Each server uses its own ephemeral
+//! identity, because the client keys its list by the announcing public key.
+//!
+//! Announcements are public: anyone who reads the relay can see the address.
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, anyhow, bail};
+use base64::Engine as _;
+use futures_util::{SinkExt, StreamExt, future::join_all};
+use k256::schnorr::SigningKey;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+/// Public relays used when `AETHER_NOSTR_RELAYS` is not set.
+pub const DEFAULT_RELAYS: &[&str] = &["wss://nos.lol", "wss://relay.primal.net", "wss://nostr.mom"];
+
+/// Must match `NostrProtocol.ROOT_TOPIC` in the Fabric client.
+const ROOT_TOPIC_SEED: &str = "aetherpanel-community-servers-v1";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+const ACK_TIMEOUT: Duration = Duration::from_secs(5);
+/// The client validates names to at most 80 characters.
+const MAX_NAME_CHARS: usize = 80;
+
+/// Base64url (no padding) SHA-256 of the root seed, as in the Fabric client.
+pub fn root_topic() -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(ROOT_TOPIC_SEED.as_bytes()))
+}
+
+/// FNV-1a of the topic, mapped to 20000..30000. Matches `NostrProtocol.kindForTopic`.
+pub fn kind_for_topic(topic: &str) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in topic.bytes() {
+        hash = (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+    }
+    hash % 10_000 + 20_000
+}
+
+/// Relays from `AETHER_NOSTR_RELAYS` (comma-separated `ws://` or `wss://` URLs),
+/// or the defaults when the variable is absent or empty.
+pub fn relays_from_env() -> Vec<String> {
+    match std::env::var("AETHER_NOSTR_RELAYS") {
+        Ok(value) if !value.trim().is_empty() => value
+            .split(',')
+            .map(str::trim)
+            .filter(|relay| relay.starts_with("wss://") || relay.starts_with("ws://"))
+            .map(str::to_string)
+            .collect(),
+        _ => DEFAULT_RELAYS.iter().map(|relay| relay.to_string()).collect(),
+    }
+}
+
+/// Publishing is on by default. `AETHER_NOSTR_PUBLISH=false` turns it off.
+pub fn enabled_from_env() -> bool {
+    !matches!(
+        std::env::var("AETHER_NOSTR_PUBLISH").ok().as_deref().map(str::trim),
+        Some("false") | Some("0")
+    )
+}
+
+/// An ephemeral secp256k1 identity used to sign announcements.
+pub struct Identity {
+    key: SigningKey,
+    pubkey: String,
+}
+
+impl Identity {
+    pub fn generate() -> Result<Self> {
+        loop {
+            let mut secret = [0u8; 32];
+            getrandom::getrandom(&mut secret).context("cannot read OS randomness")?;
+            if let Ok(key) = SigningKey::from_bytes(&secret) {
+                let pubkey = hex(key.verifying_key().to_bytes().as_slice());
+                return Ok(Self { key, pubkey });
+            }
+        }
+    }
+}
+
+/// Publishes announcements for one server session.
+pub struct Announcer {
+    identity: Identity,
+    session: String,
+    relays: Vec<String>,
+}
+
+impl Announcer {
+    pub fn new(session: String, relays: Vec<String>) -> Result<Self> {
+        if session.is_empty() || session.len() > 128 {
+            bail!("invalid community session");
+        }
+        if relays.is_empty() {
+            bail!("no Nostr relays are configured");
+        }
+        Ok(Self {
+            identity: Identity::generate()?,
+            session,
+            relays,
+        })
+    }
+
+    /// Publishes an `announce` event. Returns how many relays accepted it.
+    pub async fn announce(&self, name: &str, port: u16, address: &str) -> Result<usize> {
+        let name: String = name.chars().take(MAX_NAME_CHARS).collect();
+        let content = json!({
+            "v": 1,
+            "type": "announce",
+            "from": self.identity.pubkey,
+            "session": self.session,
+            "name": name,
+            "port": port,
+            "address": address,
+        })
+        .to_string();
+        self.publish(&content).await
+    }
+
+    /// Publishes a `bye` event so clients remove the server immediately.
+    pub async fn withdraw(&self) -> Result<usize> {
+        let content = json!({
+            "v": 1,
+            "type": "bye",
+            "from": self.identity.pubkey,
+            "session": self.session,
+        })
+        .to_string();
+        self.publish(&content).await
+    }
+
+    async fn publish(&self, content: &str) -> Result<usize> {
+        let topic = root_topic();
+        let tags = json!([["x", topic]]);
+        let created_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .context("system clock is before 1970")?
+            .as_secs();
+        let event = sign_event(&self.identity, created_at, kind_for_topic(&topic), &tags, content)?;
+        let results = join_all(self.relays.iter().map(|relay| send_to_relay(relay, &event))).await;
+        let accepted = results.iter().filter(|result| result.is_ok()).count();
+        if accepted == 0 {
+            let first = results.into_iter().find_map(Result::err);
+            return match first {
+                Some(err) => Err(err.context("no Nostr relay accepted the community announcement")),
+                None => bail!("no Nostr relay accepted the community announcement"),
+            };
+        }
+        Ok(accepted)
+    }
+}
+
+fn sign_event(identity: &Identity, created_at: u64, kind: u32, tags: &Value, content: &str) -> Result<Value> {
+    // NIP-01: the event id is the SHA-256 of this exact JSON array.
+    let canonical = json!([0, identity.pubkey, created_at, kind, tags, content]).to_string();
+    let id: [u8; 32] = Sha256::digest(canonical.as_bytes()).into();
+    let mut aux = [0u8; 32];
+    getrandom::getrandom(&mut aux).context("cannot read OS randomness")?;
+    let signature = identity
+        .key
+        .sign_raw(&id, &aux)
+        .map_err(|err| anyhow!("cannot sign Nostr event: {err}"))?;
+    Ok(json!({
+        "id": hex(&id),
+        "pubkey": identity.pubkey,
+        "created_at": created_at,
+        "kind": kind,
+        "tags": tags,
+        "content": content,
+        "sig": hex(&signature.to_bytes()),
+    }))
+}
+
+async fn send_to_relay(relay: &str, event: &Value) -> Result<()> {
+    static PROVIDER: std::sync::Once = std::sync::Once::new();
+    PROVIDER.call_once(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+    let (mut socket, _) = tokio::time::timeout(CONNECT_TIMEOUT, connect_async(relay))
+        .await
+        .context("relay connection timed out")?
+        .with_context(|| format!("cannot connect to {relay}"))?;
+    let frame = json!(["EVENT", event]).to_string();
+    socket
+        .send(Message::Text(frame.into()))
+        .await
+        .with_context(|| format!("cannot send to {relay}"))?;
+    let accepted = tokio::time::timeout(ACK_TIMEOUT, async {
+        while let Some(message) = socket.next().await {
+            match message {
+                Ok(Message::Text(text)) => {
+                    let text = text.as_str();
+                    if text.contains("\"OK\"") {
+                        return text.contains("true");
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false);
+    let _ = socket.close(None).await;
+    if accepted {
+        Ok(())
+    } else {
+        bail!("{relay} did not accept the event")
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Identity, kind_for_topic, root_topic, sign_event};
+    use serde_json::json;
+
+    #[test]
+    fn topic_and_kind_match_the_fabric_client() {
+        // Values computed with the same algorithm as NostrProtocol in the Fabric client.
+        assert_eq!(root_topic(), "eC8Dzqp8rZDSsX9Ix1z3vTCYUsowqcn_MQeuz3IsrKI");
+        assert_eq!(kind_for_topic(&root_topic()), 20342);
+    }
+
+    #[test]
+    fn signed_event_has_nip01_shape() {
+        let identity = Identity::generate().expect("identity");
+        let tags = json!([["x", root_topic()]]);
+        let event = sign_event(&identity, 1_700_000_000, 20342, &tags, "{}").expect("event");
+        assert_eq!(event["id"].as_str().unwrap().len(), 64);
+        assert_eq!(event["pubkey"].as_str().unwrap().len(), 64);
+        assert_eq!(event["sig"].as_str().unwrap().len(), 128);
+        assert_eq!(event["kind"], 20342);
+    }
+}

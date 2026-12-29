@@ -87,10 +87,16 @@ struct Manager {
     community: HashMap<ServerId, community::Session>,
     community_hosts: HashMap<ServerId, (String, u16)>,
     community_entries: HashMap<ServerId, registry::RegistryEntry>,
+    nostr_announcers: HashMap<ServerId, (std::sync::Arc<nostr_publish::Announcer>, tokio::task::JoinHandle<()>)>,
+    nostr_enabled: bool,
+    nostr_relays: Vec<String>,
     discovery: discovery::Discovery,
     registry: Option<registry::RegistryClient>,
     system: Option<System>,
 }
+
+/// How often an online community server is re-announced on Nostr.
+const NOSTR_ANNOUNCE_INTERVAL: Duration = Duration::from_secs(10);
 
 impl Manager {
     fn new(
@@ -110,6 +116,9 @@ impl Manager {
             community: HashMap::new(),
             community_hosts: HashMap::new(),
             community_entries: HashMap::new(),
+            nostr_announcers: HashMap::new(),
+            nostr_enabled: nostr_publish::enabled_from_env(),
+            nostr_relays: nostr_publish::relays_from_env(),
             discovery: discovery::Discovery::spawn(),
             registry: registry::RegistryClient::from_env(),
             system: System::new().ok(),
@@ -161,6 +170,7 @@ impl Manager {
                                     address: address.clone(),
                                 });
                                 if let Some((name, port)) = self.community_hosts.get(&id).cloned() {
+                                    self.start_nostr_announcements(&id, name.clone(), port, address.clone());
                                     let entry = registry::entry(&id, name, address, port);
                                     self.community_entries.insert(id.clone(), entry.clone());
                                     self.discovery.put(entry.clone());
@@ -407,7 +417,66 @@ impl Manager {
         self.unregister_community(id);
     }
 
+    fn start_nostr_announcements(&mut self, id: &ServerId, name: String, port: u16, address: String) {
+        if !self.nostr_enabled {
+            return;
+        }
+        self.stop_nostr_announcements(id);
+        let announcer = match nostr_publish::Announcer::new(registry::registry_id(id), self.nostr_relays.clone()) {
+            Ok(announcer) => std::sync::Arc::new(announcer),
+            Err(err) => {
+                self.events.emit(DaemonEvent::Log {
+                    id: id.clone(),
+                    line: format!("[Community] ERROR Nostr announcements are disabled: {err:#}"),
+                });
+                return;
+            }
+        };
+        let task_announcer = announcer.clone();
+        let events = self.events.clone();
+        let log_id = id.clone();
+        let handle = tokio::spawn(async move {
+            // Log state changes only, so a relay outage does not flood the console.
+            let mut known: Option<bool> = None;
+            loop {
+                match task_announcer.announce(&name, port, &address).await {
+                    Ok(_) => {
+                        if known != Some(true) {
+                            known = Some(true);
+                            events.emit(DaemonEvent::Log {
+                                id: log_id.clone(),
+                                line: "[Community] Server announced on public Nostr relays.".to_string(),
+                            });
+                        }
+                    }
+                    Err(err) => {
+                        if known != Some(false) {
+                            known = Some(false);
+                            events.emit(DaemonEvent::Log {
+                                id: log_id.clone(),
+                                line: format!("[Community] ERROR Nostr announcement failed: {err:#}"),
+                            });
+                        }
+                    }
+                }
+                tokio::time::sleep(NOSTR_ANNOUNCE_INTERVAL).await;
+            }
+        });
+        self.nostr_announcers.insert(id.clone(), (announcer, handle));
+    }
+
+    fn stop_nostr_announcements(&mut self, id: &ServerId) {
+        if let Some((announcer, handle)) = self.nostr_announcers.remove(id) {
+            handle.abort();
+            // The withdrawal is independent of the aborted announcement loop.
+            tokio::spawn(async move {
+                let _ = announcer.withdraw().await;
+            });
+        }
+    }
+
     fn stop_community_session(&mut self, id: &ServerId) {
+        self.stop_nostr_announcements(id);
         self.remove_community_entry(id);
         self.community_hosts.remove(id);
         if let Some(mut session) = self.community.remove(id) {
@@ -932,6 +1001,10 @@ impl Manager {
         }
         self.community.clear();
         self.community_hosts.clear();
+        for (_, (announcer, handle)) in self.nostr_announcers.drain() {
+            handle.abort();
+            let _ = announcer.withdraw().await;
+        }
         for running in self.running.values_mut() {
             let _ = running.child.start_kill();
         }
