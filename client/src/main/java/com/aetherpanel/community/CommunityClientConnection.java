@@ -80,7 +80,7 @@ final class CommunityClientConnection implements AutoCloseable {
             case "answer" -> current.setRemoteDescription("answer", message.sdp());
             case "candidate" -> current.addCandidate(message);
             case "bye" -> {
-                closeReason = "host sent bye";
+                closeReason = describeHostReason(message.reason());
                 close();
             }
             default -> {
@@ -121,9 +121,24 @@ final class CommunityClientConnection implements AutoCloseable {
         if (closed.get()) {
             return;
         }
+        // The offer names the public server, so the host can refuse servers that are not listed.
+        NostrProtocol.Message outgoing = "offer".equals(message.type()) ? message.withServer(server.id()) : message;
         NostrProtocol.Event event = NostrProtocol.signDirect(identity,
-                NostrProtocol.selfTopic(server.hostKey()), server.hostKey(), message.toJsonString());
+                NostrProtocol.selfTopic(server.hostKey()), server.hostKey(), outgoing.toJsonString());
         relay.publish(event);
+    }
+
+    /** Turns the host's short reason code into a message a player can act on. */
+    static String describeHostReason(String reason) {
+        if (reason == null) {
+            return "host closed the connection";
+        }
+        return switch (reason) {
+            case "not_listed" -> "the server is offline or not listed";
+            case "busy" -> "the host is busy, try again later";
+            case "rate_limited" -> "too many requests, try again in a minute";
+            default -> "host closed the connection";
+        };
     }
 
     private void fail(Throwable error) {

@@ -127,10 +127,8 @@ public final class WebRtcRuntime {
 
     private static RTCConfiguration configuration() throws IOException {
         RTCConfiguration configuration = new RTCConfiguration();
-        RTCIceServer stun = new RTCIceServer();
-        stun.urls.add("stun:stun.l.google.com:19302");
-        stun.urls.add("stun:stun.cloudflare.com:3478");
-        configuration.iceServers.add(stun);
+        // No STUN by default: the default ICE configuration uses host candidates only.
+        // A TURN server is used only when the player configures one explicitly below.
 
         String turnUrl = setting("aether.turn.url", "AETHER_TURN_URL");
         if (turnUrl == null || turnUrl.isBlank()) {

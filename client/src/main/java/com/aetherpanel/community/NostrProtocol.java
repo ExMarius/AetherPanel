@@ -97,28 +97,40 @@ public final class NostrProtocol {
     public record Message(String type, String from, String to, String session,
                           String name, Integer port, String sdpType, String sdp,
                           String candidate, String sdpMid, Integer sdpMLineIndex,
-                          String serverUrl) {
+                          String serverUrl, String server, String reason) {
         public static Message announce(String from, String instance, String name, int port) {
             return new Message("announce", from, null, instance, name, port,
-                    null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null);
         }
 
         public static Message description(String type, String from, String to, String session,
                                           String sdpType, String sdp) {
             return new Message(type, from, to, session, null, null, sdpType, sdp,
-                    null, null, null, null);
+                    null, null, null, null, null, null);
         }
 
         public static Message ice(String type, String from, String to, String session,
                                   String candidate, String sdpMid, int sdpMLineIndex,
                                   String serverUrl) {
             return new Message(type, from, to, session, null, null, null, null,
-                    candidate, sdpMid, sdpMLineIndex, serverUrl);
+                    candidate, sdpMid, sdpMLineIndex, serverUrl, null, null);
         }
 
         public static Message control(String type, String from, String to, String session) {
             return new Message(type, from, to, session, null, null, null, null,
-                    null, null, null, null);
+                    null, null, null, null, null, null);
+        }
+
+        /** Copy of this message that names the public server the player wants to join. */
+        public Message withServer(String serverSession) {
+            return new Message(type, from, to, session, name, port, sdpType, sdp,
+                    candidate, sdpMid, sdpMLineIndex, serverUrl, serverSession, reason);
+        }
+
+        /** Copy of this message with a short machine-readable reason, used by {@code bye}. */
+        public Message withReason(String value) {
+            return new Message(type, from, to, session, name, port, sdpType, sdp,
+                    candidate, sdpMid, sdpMLineIndex, serverUrl, server, value);
         }
 
         public JsonObject toJson() {
@@ -136,6 +148,8 @@ public final class NostrProtocol {
             if (sdpMid != null) object.addProperty("sdpMid", sdpMid);
             if (sdpMLineIndex != null) object.addProperty("sdpMLineIndex", sdpMLineIndex);
             if (serverUrl != null) object.addProperty("serverUrl", serverUrl);
+            if (server != null) object.addProperty("server", server);
+            if (reason != null) object.addProperty("reason", reason);
             return object;
         }
 
@@ -158,7 +172,8 @@ public final class NostrProtocol {
                     optionalString(object, "name"), optionalInteger(object, "port"),
                     optionalString(object, "sdpType"), optionalString(object, "sdp"),
                     optionalString(object, "candidate"), optionalString(object, "sdpMid"),
-                    optionalInteger(object, "sdpMLineIndex"), optionalString(object, "serverUrl"));
+                    optionalInteger(object, "sdpMLineIndex"), optionalString(object, "serverUrl"),
+                    optionalString(object, "server"), optionalString(object, "reason"));
             message.validate();
             return message;
         }
@@ -182,6 +197,12 @@ public final class NostrProtocol {
             }
             if (candidate != null && candidate.length() > 4096) {
                 throw new IllegalArgumentException("ICE candidate is too large");
+            }
+            if (server != null && (server.isBlank() || server.length() > 128)) {
+                throw new IllegalArgumentException("Invalid community server session");
+            }
+            if (reason != null && reason.length() > 32) {
+                throw new IllegalArgumentException("Invalid community reason");
             }
             if (sdpMLineIndex != null && (sdpMLineIndex < 0 || sdpMLineIndex > 1024)) {
                 throw new IllegalArgumentException("Invalid ICE media index");
@@ -287,10 +308,6 @@ public final class NostrProtocol {
         }
     }
 
-    /**
-     * Returns the Tailcat invitation address announced by an AetherPanel server,
-     * or null when the announcement has none or it is malformed.
-     */
     /** Server-list details an announcement carries. {@code online} is false when the local server did not answer. */
     public record Status(boolean online, int players, int maxPlayers, String motd, String version, int latencyMs) {
     }
@@ -321,22 +338,6 @@ public final class NostrProtocol {
         }
         String text = value.getAsString();
         return text.length() > 120 ? text.substring(0, 120) : text;
-    }
-
-    public static String announcedAddress(String content) {
-        try {
-            JsonElement value = JsonParser.parseString(content).getAsJsonObject().get("address");
-            if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
-                return null;
-            }
-            String address = value.getAsString().trim();
-            boolean valid = address.length() >= 12 && address.length() <= 512
-                    && address.startsWith("tc")
-                    && address.chars().noneMatch(Character::isWhitespace);
-            return valid ? address : null;
-        } catch (RuntimeException e) {
-            return null;
-        }
     }
 
     public static Event parseEvent(String json) {
