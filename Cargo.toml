@@ -34,13 +34,21 @@ flate2 = { version = "1.1.11", default-features = false, features = ["rust_backe
 tar = "0.4.47"
 
 # Public Nostr announcements (BIP-340 Schnorr signing, relay WebSocket)
-k256 = { version = "0.13", features = ["schnorr"] }
+k256 = { version = "0.13", features = ["schnorr", "ecdh"] }
 sha2 = "0.10"
 base64 = "0.22"
 ring = "0.17"
 getrandom = "0.2"
 futures-util = "0.3"
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+
+# Panel-side WebRTC host for the Fabric client (same crate version as interop/rust-peer,
+# which is checked against the Java client in CI). Pure Rust, no STUN/TURN configured.
+webrtc = "0.11"
+bytes = "1"
+chacha20 = "0.9"
+hkdf = "0.12"
+hmac = "0.12"
 
 # Self update: replace the running executable
 self-replace = "1.5.1"

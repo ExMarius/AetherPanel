@@ -1,0 +1,696 @@
+//! WebRTC host for the in-mod community client.
+//!
+//! A player who clicks a server in the Fabric list sends a WebRTC offer as a
+//! NIP-44 encrypted direct Nostr event. This module answers it and connects
+//! the data channel to the Minecraft server on `127.0.0.1`. The only server
+//! reachable through it is one that is Online and listed right now: `set_target`
+//! is called when the server starts announcing and `remove_target` when it stops.
+//!
+//! Relays and players are untrusted. Every event is checked (id, BIP-340
+//! signature, NIP-44 decryption, addressee). Limits: concurrent sessions, offers
+//! per sender per minute, frame size, setup and idle timeouts.
+//!
+//! No STUN or TURN is configured here, so only host candidates are offered:
+//! this path works on one network, not through NAT between networks.
+
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context, Result, bail};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    sync::{broadcast, mpsc},
+    task::JoinHandle,
+};
+use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
+use webrtc::api::APIBuilder;
+use webrtc::data_channel::RTCDataChannel;
+use webrtc::data_channel::data_channel_message::DataChannelMessage;
+use webrtc::ice_transport::ice_candidate::{RTCIceCandidate, RTCIceCandidateInit};
+use webrtc::peer_connection::configuration::RTCConfiguration;
+use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
+use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
+
+use crate::nostr_publish::{self, Identity};
+use crate::{nip44, remote_directory};
+
+/// Must match `NostrProtocol.APP_ID`-based self topic in the Fabric client.
+const SELF_TOPIC_SEED: &str = "aetherpanel-self-v1:";
+/// The Fabric client names its data channel this way.
+const CHANNEL_LABEL: &str = "aetherpanel";
+/// Frame kinds, as in `DataChannelBridge` in the Fabric client.
+const KIND_DATA: u8 = 0;
+const KIND_EOF: u8 = 1;
+const KIND_CLOSE: u8 = 2;
+
+const RELAY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const RELAY_RECONNECT_DELAY: Duration = Duration::from_secs(30);
+/// Offers older than this are not replayed when the panel reconnects.
+const LOOKBACK_SECS: u64 = 120;
+const MAX_CONTENT_BYTES: usize = 96 * 1024;
+const MAX_SEEN_EVENTS: usize = 2048;
+
+/// Limits. A player who exceeds them gets a `bye` with a reason code.
+const MAX_SESSIONS: usize = 16;
+const MAX_SESSIONS_PER_SERVER: usize = 4;
+const MAX_OFFERS_PER_MINUTE: u32 = 6;
+const MAX_TRACKED_SENDERS: usize = 1024;
+/// Candidates may reach the panel before their offer. Only this many are kept.
+const MAX_PENDING_KEYS: usize = 64;
+const MAX_PENDING_CANDIDATES: usize = 128;
+const MAX_FRAME_BYTES: usize = 64 * 1024;
+const TCP_CHUNK_BYTES: usize = 16 * 1024;
+const CHANNEL_QUEUE: usize = 256;
+const OUTBOX_QUEUE: usize = 512;
+
+const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
+/// Minecraft clients send keep-alives every 15 seconds, so 90 seconds of silence means the link is gone.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+const WATCH_INTERVAL: Duration = Duration::from_secs(5);
+const LOCAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Session key used by `--webrtc-bridge-selftest`.
+const SELFTEST_SESSION: &str = "selftest";
+
+type Activity = Arc<Mutex<Instant>>;
+type Tasks = Arc<Mutex<Vec<JoinHandle<()>>>>;
+
+struct Signal {
+    kind: String,
+    value: Value,
+}
+
+struct ActiveSession {
+    target: String,
+    tx: mpsc::UnboundedSender<Signal>,
+}
+
+#[derive(Default)]
+struct State {
+    /// Public server session -> local Minecraft port, only while the server is Online and listed.
+    targets: HashMap<String, u16>,
+    /// "sender/session" -> running session.
+    sessions: HashMap<String, ActiveSession>,
+    /// Candidates that arrived before their offer, keyed like `sessions`.
+    pending: HashMap<String, Vec<Signal>>,
+    /// Window start and offer count per sender.
+    offers: HashMap<String, (Instant, u32)>,
+    /// Event ids already handled. Relays may send the same event more than once.
+    seen: HashSet<String>,
+}
+
+static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+static OUTBOX: OnceLock<broadcast::Sender<String>> = OnceLock::new();
+static STARTED: OnceLock<()> = OnceLock::new();
+static API: OnceLock<Arc<webrtc::api::API>> = OnceLock::new();
+
+fn state() -> MutexGuard<'static, State> {
+    STATE
+        .get_or_init(|| Mutex::new(State::default()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn outbox() -> &'static broadcast::Sender<String> {
+    OUTBOX.get_or_init(|| broadcast::channel(OUTBOX_QUEUE).0)
+}
+
+fn api() -> Arc<webrtc::api::API> {
+    API.get_or_init(|| Arc::new(APIBuilder::new().build())).clone()
+}
+
+/// Lets offers for this server session in. Call when the server is Online and listed.
+pub fn set_target(session: &str, port: u16) {
+    state().targets.insert(session.to_string(), port);
+}
+
+/// Refuses new offers for this server session. Running sessions end when the server closes its socket.
+pub fn remove_target(session: &str) {
+    state().targets.remove(session);
+}
+
+/// Starts one signaling listener per relay. Calling it again has no effect.
+pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
+    if STARTED.set(()).is_err() {
+        return;
+    }
+    for relay in relays {
+        let identity = identity.clone();
+        tokio::spawn(async move {
+            loop {
+                if let Err(err) = listen(&relay, &identity).await {
+                    tracing::debug!("webrtc signaling via {relay}: {err:#}");
+                }
+                tokio::time::sleep(RELAY_RECONNECT_DELAY).await;
+            }
+        });
+    }
+}
+
+/// Test entry point: `aetherpanel --webrtc-bridge-selftest <relay-url> <pubkey-file> <minecraft-port>`.
+/// Runs this same host against a local port (a status stub in CI) until the process is stopped.
+pub fn run_selftest(args: &[String]) -> Result<()> {
+    let [relay, pubkey_file, port] = args else {
+        bail!("usage: --webrtc-bridge-selftest <relay-url> <pubkey-file> <minecraft-port>");
+    };
+    let port: u16 = port.parse().context("invalid Minecraft port")?;
+    let identity = Identity::generate()?;
+    std::fs::write(pubkey_file, &identity.pubkey).context("cannot write the public key file")?;
+    println!("[bridge] public key {}", identity.pubkey);
+    set_target(SELFTEST_SESSION, port);
+    let relay = relay.clone();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .context("cannot start the async runtime")?;
+    runtime.block_on(async move {
+        start(vec![relay], Arc::new(identity));
+        std::future::pending::<()>().await;
+    });
+    Ok(())
+}
+
+/// `NostrProtocol.selfTopic(publicKey)`: base64url SHA-256 of the seeded string.
+fn self_topic(pubkey: &str) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(format!("{SELF_TOPIC_SEED}{pubkey}").as_bytes()))
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn is_hex_key(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+async fn listen(relay: &str, identity: &Arc<Identity>) -> Result<()> {
+    let connected = tokio::time::timeout(RELAY_CONNECT_TIMEOUT, connect_async(relay))
+        .await
+        .context("relay connection timed out")?;
+    let (mut socket, _) = connected.with_context(|| format!("cannot connect to {relay}"))?;
+    let kind = nostr_publish::kind_for_topic(&self_topic(&identity.pubkey));
+    let request = json!(["REQ", "webrtc-offers", {
+        "kinds": [kind],
+        "#p": [identity.pubkey.clone()],
+        "since": now_secs().saturating_sub(LOOKBACK_SECS),
+    }]);
+    socket.send(WsMessage::Text(request.to_string().into())).await?;
+
+    let mut outgoing = outbox().subscribe();
+    loop {
+        tokio::select! {
+            frame = socket.next() => {
+                let Some(frame) = frame else {
+                    bail!("relay closed the connection");
+                };
+                if let WsMessage::Text(text) = frame.context("relay read failed")? {
+                    handle_frame(text.as_str(), identity);
+                }
+            }
+            out = outgoing.recv() => match out {
+                Ok(text) => socket.send(WsMessage::Text(text.into())).await?,
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => return Ok(()),
+            },
+        }
+    }
+}
+
+fn handle_frame(text: &str, identity: &Arc<Identity>) {
+    let Ok(Value::Array(parts)) = serde_json::from_str::<Value>(text) else {
+        return;
+    };
+    if parts.len() < 3 || parts[0].as_str() != Some("EVENT") {
+        return;
+    }
+    let event = &parts[2];
+    let (Some(id), Some(from), Some(content)) = (
+        event["id"].as_str(),
+        event["pubkey"].as_str(),
+        event["content"].as_str(),
+    ) else {
+        return;
+    };
+    if !is_hex_key(from) || content.len() > MAX_CONTENT_BYTES {
+        return;
+    }
+    {
+        let mut st = state();
+        if st.seen.contains(id) {
+            return;
+        }
+        if st.seen.len() >= MAX_SEEN_EVENTS {
+            st.seen.clear();
+        }
+        st.seen.insert(id.to_string());
+    }
+    let Some(parsed) = remote_directory::parse_event(event) else {
+        return;
+    };
+    let kind = nostr_publish::kind_for_topic(&self_topic(&identity.pubkey));
+    if parsed.kind != u64::from(kind) || !remote_directory::verify(&parsed) {
+        return;
+    }
+    let Ok(key) = nip44::conversation_key(&identity.secret_bytes(), from) else {
+        return;
+    };
+    let Ok(plain) = nip44::decrypt(&key, content) else {
+        return;
+    };
+    let Ok(message) = serde_json::from_str::<Value>(&plain) else {
+        return;
+    };
+    // The sender named inside the message must be the signer, and we must be the addressee.
+    if message["from"].as_str() != Some(from) || message["to"].as_str() != Some(identity.pubkey.as_str()) {
+        return;
+    }
+    let Some(session) = message["session"].as_str() else {
+        return;
+    };
+    if session.is_empty() || session.len() > 128 {
+        return;
+    }
+    let signal = Signal {
+        kind: message["type"].as_str().unwrap_or_default().to_string(),
+        value: message.clone(),
+    };
+    let key = format!("{from}/{session}");
+    let kind = signal.kind.clone();
+    match kind.as_str() {
+        "offer" => accept_offer(identity, from, session, key, signal),
+        "candidate" | "bye" => deliver(&key, signal),
+        _ => {}
+    }
+}
+
+/// Decides whether an offer may start a session. Runs under the state lock, so the
+/// slot is reserved in the same step as the check.
+fn admit(st: &mut State, from: &str, server: &str) -> Result<u16, &'static str> {
+    let now = Instant::now();
+    if st.offers.len() >= MAX_TRACKED_SENDERS {
+        st.offers.clear();
+    }
+    let window = st.offers.entry(from.to_string()).or_insert((now, 0));
+    if now.duration_since(window.0) >= Duration::from_secs(60) {
+        *window = (now, 0);
+    }
+    if window.1 >= MAX_OFFERS_PER_MINUTE {
+        return Err("rate_limited");
+    }
+    window.1 += 1;
+    let Some(port) = st.targets.get(server).copied() else {
+        return Err("not_listed");
+    };
+    if st.sessions.len() >= MAX_SESSIONS {
+        return Err("busy");
+    }
+    let on_server = st.sessions.values().filter(|active| active.target == server).count();
+    if on_server >= MAX_SESSIONS_PER_SERVER {
+        return Err("busy");
+    }
+    Ok(port)
+}
+
+fn accept_offer(identity: &Arc<Identity>, from: &str, session: &str, key: String, signal: Signal) {
+    let server = signal.value["server"].as_str().unwrap_or_default().to_string();
+    let admitted = {
+        let mut st = state();
+        if st.sessions.contains_key(&key) {
+            return;
+        }
+        match admit(&mut st, from, &server) {
+            Err(reason) => Err(reason),
+            Ok(port) => {
+                let (tx, rx) = mpsc::unbounded_channel();
+                let _ = tx.send(signal);
+                for candidate in st.pending.remove(&key).unwrap_or_default() {
+                    let _ = tx.send(candidate);
+                }
+                st.sessions.insert(key.clone(), ActiveSession { target: server.clone(), tx });
+                Ok((port, rx))
+            }
+        }
+    };
+    let (port, rx) = match admitted {
+        Ok(admitted) => admitted,
+        Err(reason) => {
+            tracing::info!("webrtc offer refused: {reason}");
+            send_bye(identity, from, session, reason);
+            return;
+        }
+    };
+    tracing::info!("webrtc offer accepted for a listed server");
+    let identity = identity.clone();
+    let peer = from.to_string();
+    let session = session.to_string();
+    tokio::spawn(async move {
+        let reason = run_session(&identity, &peer, &session, port, rx).await;
+        tracing::info!("webrtc session ended: {reason}");
+        state().sessions.remove(&key);
+    });
+}
+
+fn deliver(key: &str, signal: Signal) {
+    let mut st = state();
+    if let Some(active) = st.sessions.get(key) {
+        let _ = active.tx.send(signal);
+        return;
+    }
+    // Only candidates can arrive before their offer. Anything else is dropped.
+    if signal.kind != "candidate" {
+        return;
+    }
+    if !st.pending.contains_key(key) && st.pending.len() >= MAX_PENDING_KEYS {
+        st.pending.clear();
+    }
+    let list = st.pending.entry(key.to_string()).or_default();
+    if list.len() < MAX_PENDING_CANDIDATES {
+        list.push(signal);
+    }
+}
+
+fn send_bye(identity: &Identity, to: &str, session: &str, reason: &str) {
+    let message = json!({
+        "v": 1, "type": "bye", "from": identity.pubkey, "to": to,
+        "session": session, "reason": reason,
+    });
+    let _ = publish(identity, to, &message);
+}
+
+/// Sends one NIP-44 direct event to `peer` through every relay.
+fn publish(identity: &Identity, peer: &str, message: &Value) -> Result<()> {
+    let topic = self_topic(peer);
+    let kind = nostr_publish::kind_for_topic(&topic);
+    let key = nip44::conversation_key(&identity.secret_bytes(), peer)?;
+    let content = nip44::encrypt(&message.to_string(), &key)?;
+    let tags = json!([["x", topic], ["p", peer]]);
+    let event = nostr_publish::sign_event(identity, now_secs(), kind, &tags, &content)?;
+    // With no relay connected the event is dropped; the player's offer times out and can be retried.
+    let _ = outbox().send(json!(["EVENT", event]).to_string());
+    Ok(())
+}
+
+fn touch(activity: &Activity) {
+    *activity.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now();
+}
+
+fn idle_for(activity: &Activity) -> Duration {
+    activity
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .elapsed()
+}
+
+/// Runs one WebRTC session until either side leaves. Returns the reason it ended.
+async fn run_session(
+    identity: &Arc<Identity>,
+    peer: &str,
+    session: &str,
+    port: u16,
+    mut signals: mpsc::UnboundedReceiver<Signal>,
+) -> String {
+    let tasks: Tasks = Arc::new(Mutex::new(Vec::new()));
+    let result = session_body(identity, peer, session, port, &mut signals, &tasks).await;
+    for task in tasks.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).drain(..) {
+        task.abort();
+    }
+    match result {
+        Ok(reason) => reason,
+        Err(err) => format!("failed: {err:#}"),
+    }
+}
+
+async fn session_body(
+    identity: &Arc<Identity>,
+    peer: &str,
+    session: &str,
+    port: u16,
+    signals: &mut mpsc::UnboundedReceiver<Signal>,
+    tasks: &Tasks,
+) -> Result<String> {
+    // No ICE servers: host candidates only, so no STUN or TURN traffic.
+    let pc = Arc::new(api().new_peer_connection(RTCConfiguration::default()).await?);
+    let outcome = drive(&pc, identity, peer, session, port, signals, tasks).await;
+    let _ = pc.close().await;
+    outcome
+}
+
+async fn drive(
+    pc: &Arc<webrtc::peer_connection::RTCPeerConnection>,
+    identity: &Arc<Identity>,
+    peer: &str,
+    session: &str,
+    port: u16,
+    signals: &mut mpsc::UnboundedReceiver<Signal>,
+    tasks: &Tasks,
+) -> Result<String> {
+    let activity: Activity = Arc::new(Mutex::new(Instant::now()));
+    let (end_tx, mut end_rx) = mpsc::unbounded_channel::<String>();
+    let (ice_tx, mut ice_rx) = mpsc::unbounded_channel::<RTCIceCandidateInit>();
+    pc.on_ice_candidate(Box::new(move |candidate: Option<RTCIceCandidate>| {
+        let tx = ice_tx.clone();
+        Box::pin(async move {
+            if let Some(candidate) = candidate {
+                if let Ok(init) = candidate.to_json() {
+                    let _ = tx.send(init);
+                }
+            }
+        })
+    }));
+
+    let (state_tx, mut state_rx) = mpsc::unbounded_channel::<RTCPeerConnectionState>();
+    pc.on_peer_connection_state_change(Box::new(move |state: RTCPeerConnectionState| {
+        let tx = state_tx.clone();
+        Box::pin(async move {
+            let _ = tx.send(state);
+        })
+    }));
+
+    let bridge_end = end_tx.clone();
+    let bridge_activity = activity.clone();
+    let bridge_tasks = tasks.clone();
+    pc.on_data_channel(Box::new(move |channel: Arc<RTCDataChannel>| {
+        let end = bridge_end.clone();
+        let activity = bridge_activity.clone();
+        let tasks = bridge_tasks.clone();
+        Box::pin(async move {
+            open_bridge(channel, port, end, activity, tasks).await;
+        })
+    }));
+
+    let offer = signals.recv().await.context("no offer")?;
+    let offer_sdp = offer.value["sdp"].as_str().context("offer without sdp")?.to_string();
+    pc.set_remote_description(RTCSessionDescription::offer(offer_sdp)?).await?;
+    let answer = pc.create_answer(None).await?;
+    pc.set_local_description(answer.clone()).await?;
+    publish(
+        identity,
+        peer,
+        &json!({
+            "v": 1, "type": "answer", "from": identity.pubkey, "to": peer,
+            "session": session, "sdpType": "answer", "sdp": answer.sdp,
+        }),
+    )?;
+
+    let mut connected = false;
+    let started = Instant::now();
+    let mut watch = tokio::time::interval(WATCH_INTERVAL);
+    let reason = loop {
+        tokio::select! {
+            Some(init) = ice_rx.recv() => {
+                let _ = publish(identity, peer, &json!({
+                    "v": 1, "type": "candidate", "from": identity.pubkey, "to": peer,
+                    "session": session, "candidate": init.candidate,
+                    "sdpMid": init.sdp_mid, "sdpMLineIndex": init.sdp_mline_index,
+                }));
+            }
+            Some(signal) = signals.recv() => match signal.kind.as_str() {
+                "candidate" => {
+                    if let Some(candidate) = signal.value["candidate"].as_str() {
+                        let init = RTCIceCandidateInit {
+                            candidate: candidate.to_string(),
+                            sdp_mid: signal.value["sdpMid"].as_str().map(str::to_string),
+                            sdp_mline_index: signal.value["sdpMLineIndex"].as_u64().map(|i| i as u16),
+                            username_fragment: None,
+                        };
+                        let _ = pc.add_ice_candidate(init).await;
+                    }
+                }
+                "bye" => break "player left".to_string(),
+                _ => {}
+            },
+            Some(state) = state_rx.recv() => match state {
+                RTCPeerConnectionState::Connected => connected = true,
+                RTCPeerConnectionState::Closed
+                | RTCPeerConnectionState::Failed
+                | RTCPeerConnectionState::Disconnected => {
+                    break format!("connection {state}");
+                }
+                _ => {}
+            },
+            Some(reason) = end_rx.recv() => break reason,
+            _ = watch.tick() => {
+                if !connected && started.elapsed() > SETUP_TIMEOUT {
+                    break "setup timed out".to_string();
+                }
+                if connected && idle_for(&activity) > IDLE_TIMEOUT {
+                    break "idle timeout".to_string();
+                }
+            }
+        }
+    };
+    Ok(reason)
+}
+
+/// Connects the data channel to the local Minecraft port and moves frames both ways.
+async fn open_bridge(
+    channel: Arc<RTCDataChannel>,
+    port: u16,
+    end: mpsc::UnboundedSender<String>,
+    activity: Activity,
+    tasks: Tasks,
+) {
+    if channel.label() != CHANNEL_LABEL {
+        let _ = end.send("unexpected data channel".to_string());
+        return;
+    }
+    let tcp = match tokio::time::timeout(LOCAL_CONNECT_TIMEOUT, TcpStream::connect(("127.0.0.1", port))).await {
+        Ok(Ok(tcp)) => tcp,
+        _ => {
+            let _ = channel.send(&Bytes::from_static(&[KIND_CLOSE])).await;
+            let _ = end.send("the local server did not accept the connection".to_string());
+            return;
+        }
+    };
+    let _ = tcp.set_nodelay(true);
+    let (mut reader, mut writer) = tcp.into_split();
+
+    let (inbound_tx, mut inbound_rx) = mpsc::channel::<Vec<u8>>(CHANNEL_QUEUE);
+    channel.on_message(Box::new(move |message: DataChannelMessage| {
+        let tx = inbound_tx.clone();
+        Box::pin(async move {
+            let _ = tx.send(message.data.to_vec()).await;
+        })
+    }));
+
+    let inbound_end = end.clone();
+    let inbound_activity = activity.clone();
+    let inbound = tokio::spawn(async move {
+        let reason = loop {
+            let Some(frame) = inbound_rx.recv().await else {
+                break "data channel closed".to_string();
+            };
+            touch(&inbound_activity);
+            if frame.len() > MAX_FRAME_BYTES {
+                break "oversized frame".to_string();
+            }
+            let Some((&kind, payload)) = frame.split_first() else {
+                continue;
+            };
+            match kind {
+                KIND_DATA => {
+                    if writer.write_all(payload).await.is_err() {
+                        break "the local server closed the connection".to_string();
+                    }
+                }
+                KIND_EOF => {
+                    let _ = writer.shutdown().await;
+                }
+                KIND_CLOSE => break "player left".to_string(),
+                _ => {}
+            }
+        };
+        let _ = inbound_end.send(reason);
+    });
+
+    let outbound_end = end.clone();
+    let outbound_activity = activity.clone();
+    let outbound_channel = channel.clone();
+    let outbound = tokio::spawn(async move {
+        let mut buffer = vec![0u8; TCP_CHUNK_BYTES + 1];
+        let reason = loop {
+            let read = match reader.read(&mut buffer[1..]).await {
+                Ok(read) => read,
+                Err(_) => break "the local server read failed".to_string(),
+            };
+            if read == 0 {
+                let _ = outbound_channel.send(&Bytes::from_static(&[KIND_CLOSE])).await;
+                break "the local server closed the connection".to_string();
+            }
+            buffer[0] = KIND_DATA;
+            touch(&outbound_activity);
+            if outbound_channel
+                .send(&Bytes::copy_from_slice(&buffer[..read + 1]))
+                .await
+                .is_err()
+            {
+                break "the data channel failed".to_string();
+            }
+        };
+        let _ = outbound_end.send(reason);
+    });
+
+    let mut handles = tasks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    handles.push(inbound);
+    handles.push(outbound);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state_with_target(session: &str) -> State {
+        let mut st = State::default();
+        st.targets.insert(session.to_string(), 25565);
+        st
+    }
+
+    #[test]
+    fn refuses_servers_that_are_not_listed() {
+        let mut st = State::default();
+        assert_eq!(admit(&mut st, &"a".repeat(64), "missing"), Err("not_listed"));
+    }
+
+    #[test]
+    fn admits_a_listed_server_and_counts_offers_per_sender() {
+        let mut st = state_with_target("survival");
+        let sender = "b".repeat(64);
+        for _ in 0..MAX_OFFERS_PER_MINUTE {
+            assert_eq!(admit(&mut st, &sender, "survival"), Ok(25565));
+        }
+        assert_eq!(admit(&mut st, &sender, "survival"), Err("rate_limited"));
+    }
+
+    #[test]
+    fn limits_sessions_per_server() {
+        let mut st = state_with_target("survival");
+        let (tx, _rx) = mpsc::unbounded_channel();
+        for index in 0..MAX_SESSIONS_PER_SERVER {
+            st.sessions.insert(
+                format!("peer{index}/s"),
+                ActiveSession { target: "survival".to_string(), tx: tx.clone() },
+            );
+        }
+        assert_eq!(admit(&mut st, &"c".repeat(64), "survival"), Err("busy"));
+    }
+
+    #[test]
+    fn self_topic_has_no_padding() {
+        let topic = self_topic(&"d".repeat(64));
+        assert!(!topic.contains('='));
+        assert_eq!(topic.len(), 43);
+    }
+}

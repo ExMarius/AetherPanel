@@ -8,6 +8,7 @@ mod discovery;
 mod files;
 mod java;
 mod models;
+mod nip44;
 mod paper;
 mod minecraft_status;
 mod nostr_publish;
@@ -17,6 +18,7 @@ mod remote_access;
 mod server_manager;
 mod ui;
 mod update;
+mod webrtc_bridge;
 
 use std::time::Duration;
 
@@ -35,6 +37,12 @@ fn main() -> anyhow::Result<()> {
         .with_target(false)
         .compact()
         .init();
+
+    // CI only: runs the WebRTC host against a local port. See interop/README.md.
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--webrtc-bridge-selftest") {
+        return webrtc_bridge::run_selftest(&args[2..]);
+    }
 
     // All blocking I/O (Java processes, logs, downloads, sysinfo) runs here,
     // never on the UI thread. Two worker threads keep RAM usage low.

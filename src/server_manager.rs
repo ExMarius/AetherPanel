@@ -149,6 +149,17 @@ impl Manager {
 
     async fn run(&mut self) {
         crate::remote_directory::start(nostr_publish::relays_from_env());
+        if self.nostr_enabled {
+            // Answers WebRTC offers from the Fabric list. It only reaches servers that are listed right now.
+            let key_path = self.data_dir.join("community").join("panel.key");
+            match nostr_publish::load_or_create_identity(&key_path) {
+                Ok(identity) => crate::webrtc_bridge::start(
+                    self.nostr_relays.clone(),
+                    std::sync::Arc::new(identity),
+                ),
+                Err(err) => tracing::warn!("community bridge disabled: {err:#}"),
+            }
+        }
         let mut process_tick = tokio::time::interval(PROCESS_TICK);
         process_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut resource_tick = tokio::time::interval(RESOURCE_TICK);
@@ -477,6 +488,8 @@ impl Manager {
                 return;
             }
         };
+        // Offers are accepted only while this server is listed (set here, cleared in stop_nostr_announcements).
+        crate::webrtc_bridge::set_target(&registry::registry_id(id), port);
         let task_announcer = announcer.clone();
         let events = self.events.clone();
         let log_id = id.clone();
@@ -511,6 +524,7 @@ impl Manager {
     }
 
     fn stop_nostr_announcements(&mut self, id: &ServerId) {
+        crate::webrtc_bridge::remove_target(&registry::registry_id(id));
         if let Some((announcer, handle)) = self.nostr_announcers.remove(id) {
             handle.abort();
             // The withdrawal is independent of the aborted announcement loop.
