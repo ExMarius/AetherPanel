@@ -47,6 +47,14 @@ public final class RegistryClient {
         return Optional.of(new RegistryClient(value));
     }
 
+    /** Tailcat entries need a tc address and a port; key + session entries carry no port. */
+    static boolean validAddressAndPort(String address, int port) {
+        if (WebRtcAddress.isValid(address)) {
+            return port == 0;
+        }
+        return address.startsWith("tc") && port >= 1 && port <= 65535;
+    }
+
     public static boolean autoConnect() {
         String value = System.getProperty("aether.autoConnect");
         if (value == null || value.isBlank()) {
@@ -76,8 +84,8 @@ public final class RegistryClient {
                         if (entry == null
                                 || entry.id() == null || entry.id().isBlank()
                                 || entry.name() == null || entry.name().isBlank()
-                                || entry.address() == null || !entry.address().startsWith("tc")
-                                || entry.port() < 1 || entry.port() > 65535) {
+                                || entry.address() == null
+                                || !validAddressAndPort(entry.address(), entry.port())) {
                             throw new CompletionException(new IOException("Invalid server in registry response"));
                         }
                     }

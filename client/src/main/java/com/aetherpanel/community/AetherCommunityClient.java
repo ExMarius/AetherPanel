@@ -80,6 +80,9 @@ public final class AetherCommunityClient implements ClientModInitializer {
     }
 
     public static CompletableFuture<Void> join(MinecraftClient client, Screen parent, String invitation, int port) {
+        if (WebRtcCommunityClient.joinListed(client, parent, invitation)) {
+            return CompletableFuture.completedFuture(null);
+        }
         final TailcatProcess started;
         synchronized (AetherCommunityClient.class) {
             manualStop = false;
@@ -122,6 +125,8 @@ public final class AetherCommunityClient implements ClientModInitializer {
         synchronized (AetherCommunityClient.class) {
             manualStop = false;
         }
+        // Listening starts only when the player opens the list (opt-in, no relay connections before).
+        WebRtcCommunityClient.startListening();
         client.setScreen(new CommunityServerScreen(parent, combinedEntries(),
                 Text.literal(communityStatus())));
         loadSharedRegistry(client);
@@ -210,6 +215,12 @@ public final class AetherCommunityClient implements ClientModInitializer {
                 byAddress.putIfAbsent(server.tailcatAddress(), new RegistryClient.ServerEntry(
                         server.id(), server.name(), server.tailcatAddress(), server.port(), server.status()));
             }
+        }
+        // Servers announced over WebRTC: key + session address, no port, no IP shown.
+        for (CommunityServer server : WebRtcCommunityClient.listedServers()) {
+            String address = WebRtcAddress.of(server);
+            byAddress.putIfAbsent(address, new RegistryClient.ServerEntry(
+                    server.id(), server.name(), address, 0, server.status()));
         }
         for (RegistryClient.ServerEntry entry : sharedEntries) {
             byAddress.putIfAbsent(entry.address(), entry);

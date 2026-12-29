@@ -123,6 +123,34 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
         }
     }
 
+    /** Starts listening for announcements. Called when the player opens the server list. */
+    public static void startListening() {
+        if (WebRtcPrototypeConfig.isEnabled()) {
+            ensureDirectory();
+        }
+    }
+
+    /** Servers currently announced to this client, without Tailcat addresses. */
+    public static List<CommunityServer> listedServers() {
+        return servers;
+    }
+
+    /** Connects to a listed server by its WebRTC address; returns false when the address is not one. */
+    public static boolean joinListed(MinecraftClient minecraft, Screen parent, String address) {
+        if (!WebRtcAddress.isValid(address)) {
+            return false;
+        }
+        for (CommunityServer server : servers) {
+            if (WebRtcAddress.of(server).equals(address)) {
+                join(minecraft, parent, server);
+                return true;
+            }
+        }
+        lastError = "That server is no longer listed.";
+        refreshFromNetwork();
+        return true;
+    }
+
     /** Opens the automatically discovered WebRTC server list when explicitly enabled. */
     public static void openCommunityServers(MinecraftClient minecraft, Screen parent) {
         manualStop = false;
@@ -134,6 +162,7 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
 
     /** Called by the experimental screen so new entries appear without a manual refresh. */
     public static void refreshCommunityScreen(MinecraftClient minecraft) {
+        AetherCommunityClient.refreshCommunityScreen(minecraft);
         if (minecraft.currentScreen instanceof WebRtcCommunityServerScreen screen) {
             screen.update(servers, Text.literal(communityStatus()));
         }

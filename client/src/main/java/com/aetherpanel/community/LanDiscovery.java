@@ -100,9 +100,9 @@ public final class LanDiscovery implements AutoCloseable {
     private static boolean valid(RegistryClient.ServerEntry entry) {
         return entry.id() != null && !entry.id().isBlank()
                 && entry.name() != null && !entry.name().isBlank() && entry.name().length() <= 80
-                && entry.address() != null && entry.address().startsWith("tc")
-                && entry.address().length() >= 12
-                && entry.port() >= 1 && entry.port() <= 65535;
+                && entry.address() != null
+                && (WebRtcAddress.isValid(entry.address()) || entry.address().length() >= 12)
+                && RegistryClient.validAddressAndPort(entry.address(), entry.port());
     }
 
     @Override
