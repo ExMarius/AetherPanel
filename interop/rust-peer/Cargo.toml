@@ -1,0 +1,21 @@
+[package]
+name = "webrtc-interop-peer"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Test-only answerer for the Java <-> Rust WebRTC interop check. Not part of the panel.
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+chacha20 = "0.9"
+futures-util = "0.3"
+hkdf = "0.12"
+hmac = "0.12"
+k256 = { version = "0.13", features = ["schnorr", "ecdh"] }
+rand = "0.8"
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = "0.26"
+webrtc = "0.11"

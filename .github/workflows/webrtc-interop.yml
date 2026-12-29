@@ -1,0 +1,95 @@
+name: WebRTC interop (Java <-> Rust)
+
+# Checks that the Rust answerer and the Java offerer can exchange WebRTC
+# signaling over NIP-44 encrypted Nostr events and move data both ways.
+# Everything runs on one CI machine against a local relay. This does NOT show
+# that the connection works through NAT between two networks.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'interop/**'
+      - 'client/src/test/java/com/aetherpanel/community/WebRtcInteropTest.java'
+      - 'client/src/main/java/com/aetherpanel/community/NostrProtocol.java'
+      - 'client/src/main/java/com/aetherpanel/community/WebRtcRuntime.java'
+      - '.github/workflows/webrtc-interop.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  interop:
+    name: Java offerer <-> Rust answerer
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install relay dependency
+        run: pip install websockets
+
+      - name: Build Rust answerer
+        run: cargo build --manifest-path interop/rust-peer/Cargo.toml --release
+
+      - name: Start local Nostr relay
+        run: |
+          mkdir -p /tmp/interop
+          setsid python3 interop/relay/relay.py 7777 > /tmp/interop/relay.log 2>&1 < /dev/null &
+          for i in $(seq 1 30); do
+            (echo > /dev/tcp/127.0.0.1/7777) 2>/dev/null && break
+            sleep 1
+          done
+          (echo > /dev/tcp/127.0.0.1/7777)
+
+      - name: Start Rust answerer
+        run: |
+          rm -f /tmp/interop/peer.pub
+          setsid interop/rust-peer/target/release/webrtc-interop-peer ws://127.0.0.1:7777 /tmp/interop/peer.pub \
+            > /tmp/interop/rust-peer.log 2>&1 < /dev/null &
+          for i in $(seq 1 60); do
+            [ -s /tmp/interop/peer.pub ] && break
+            sleep 1
+          done
+          test -s /tmp/interop/peer.pub
+
+      - name: Run Java offerer test
+        working-directory: client
+        env:
+          AETHER_INTEROP_RELAY: ws://127.0.0.1:7777
+          AETHER_INTEROP_PEER_FILE: /tmp/interop/peer.pub
+        run: |
+          set +e
+          ./gradlew --no-daemon test --tests 'com.aetherpanel.community.WebRtcInteropTest' --console=plain \
+            > /tmp/interop/gradle.log 2>&1
+          status=$?
+          grep -E "INTEROP|FAILED|PASSED" /tmp/interop/gradle.log || true
+          exit $status
+
+      - name: Collect logs
+        if: always()
+        run: |
+          mkdir -p interop-logs
+          cp /tmp/interop/*.log interop-logs/ 2>/dev/null || true
+          cp -r client/build/test-results interop-logs/ 2>/dev/null || true
+
+      - name: Stop background processes
+        if: always()
+        run: pkill -f webrtc-interop-peer || true; pkill -f relay.py || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: webrtc-interop-logs
+          path: interop-logs
