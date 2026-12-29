@@ -12,10 +12,10 @@ import net.minecraft.text.Text;
  * A row in vanilla Multiplayer for a panel server. It draws its own text: vanilla rows start
  * a ping by themselves, which would open a connection to the WebRTC address. The ping shows "—".
  */
-final class PanelServerEntry extends MultiplayerServerListWidget.ServerEntry {
+public final class PanelServerEntry extends MultiplayerServerListWidget.ServerEntry {
     private final CommunityServer server;
 
-    PanelServerEntry(MultiplayerServerListWidget widget, MultiplayerScreen screen, ServerInfo info,
+    public PanelServerEntry(MultiplayerServerListWidget widget, MultiplayerScreen screen, ServerInfo info,
                      CommunityServer server) {
         widget.super(screen, info);
         this.server = server;
