@@ -21,7 +21,8 @@ Minecraft/2 PC-uri).
 WebRTC rămâne **opt-in**; Tailcat e default/fallback.
 
 Status CI la scrierea acestui text: branch `arena/7730864a-aetherpanel`, commit
-`9a2f12a`, run `52624150002` (success).
+`4253362`, run `52631329909` (success pe Rust tests, Panel linux/windows, Build Fabric
+client cu `gradlew clean test build`, Publish test client JAR).
 
 ---
 
@@ -53,6 +54,15 @@ nevoie de un JAR client build-uit din branch-ul curent:
 ```
 
 Pune acel JAR în instalația Fabric 1.21.1 (Fabric Loader + Fabric API) pe ambele PC-uri.
+
+**Build-uri pentru testul pe două rețele (același commit `4253362`, run `52631329909`):**
+
+- JAR-ul modului (WebRTC activ în build): https://github.com/ExMarius/AetherPanel/releases/download/community-webrtc-test-52631329909/aetherpanel-community-0.1.0.jar
+- Panel Linux: https://github.com/ExMarius/AetherPanel/releases/download/community-webrtc-test-52631329909/aetherpanel-community-linux-x86_64.tar.gz
+- Panel Windows: https://github.com/ExMarius/AetherPanel/releases/download/community-webrtc-test-52631329909/aetherpanel-community-windows-x86_64.zip
+- Pagina run-ului: https://github.com/ExMarius/AetherPanel/actions/runs/52631329909
+
+Panelul și JAR-ul trebuie să fie din același commit, altfel protocolul poate să nu se potrivească.
 
 ---
 
@@ -102,7 +112,14 @@ niciun credential în mod.
 
 ## 4. Pași (host = PC A, client = PC B)
 
-### PC A — gazdă
+### PC A — gazdă (panel)
+1. Pornește panelul din build-ul de mai sus, cu un server Paper 1.21.1.
+2. Pornește serverul din panel până la **Online**.
+3. Activează publicarea în listă pentru server (comutatorul din panel; e oprit implicit).
+   Fără asta, serverul nu apare în lista celuilalt PC.
+4. Lasă STUN implicit (nu seta `AETHER_STUN_URLS`), dacă nu ai un motiv să schimbi.
+
+### PC A — gazdă (varianta veche, lume din mod)
 1. Deschide o lume single-player (trebuie să fii *în* lumea integrată).
 2. `Esc` → meniul de joc → butonul **„WebRTC community (experimental)”**.
    - Doar dacă ești într-o lume deschisă apare butonul **„Host current world (WebRTC)”**.
@@ -111,10 +128,14 @@ niciun credential în mod.
      prin releele Nostr la fiecare ~10s.
 
 ### PC B — client
-1. **Multiplayer** → butonul **„WebRTC servers (experimental)”**.
-2. Lista se actualizează la ~2s. Serverul gazdă ar trebui să apară în ~10–15s
-   (anunț la 10s, TTL intrare 45s). Dacă nu apare, apasă **Refresh**.
-3. Click pe numele serverului → pornește conexiunea (`ready()` are timeout **30s**).
+1. **Multiplayer** → lista comunității. Serverele panelului **Online** apar aici, cu
+   nume, MOTD și versiune; ping-ul apare ca „—” până la conectare.
+   Lista vanilla Multiplayer **nu** afișează încă serverele panelului.
+2. Lista se actualizează la ~2s. Serverul ar trebui să apară în ~10–15s
+   (anunț la 10s, TTL intrare 45s). Dacă nu apare, deschide lista din nou.
+3. Click pe server → pornește conexiunea (`ready()` are timeout **30s**). Fără cod.
+   Dacă conexiunea directă eșuează, mesajul din mod spune că rețelele nu s-au găsit
+   direct (fără TURN nu există fallback).
 4. La succes, Minecraft de pe PC B se conectează la `127.0.0.1:<port-local>`
    (tunelul WebRTC duce traficul la lumea de pe PC A). Ești în lumea gazdă.
 
