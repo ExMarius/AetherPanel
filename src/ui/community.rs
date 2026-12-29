@@ -26,6 +26,7 @@ pub fn show(
             .color(theme::TEXT_DIM),
     );
     ui.add_space(8.0);
+    show_friend_servers(ui);
 
     if server.status != ServerStatus::Online {
         ui.label(
@@ -102,3 +103,28 @@ pub fn show(
             .color(theme::TEXT_DIM),
     );
 }
+
+/// Lists servers announced by other AetherPanel installations that are online now.
+fn show_friend_servers(ui: &mut egui::Ui) {
+    ui.label(
+        RichText::new("Servers from other AetherPanel users")
+            .strong()
+            .color(theme::TEXT),
+    );
+    let servers = crate::remote_directory::online_servers();
+    if servers.is_empty() {
+        ui.label(
+            RichText::new("No shared server is online right now. A closed panel disappears from this list.")
+                .small()
+                .color(theme::TEXT_DIM),
+        );
+    } else {
+        for remote in servers {
+            ui.label(RichText::new(format!("{} (port {})", remote.name, remote.port)).color(theme::TEXT));
+            ui.add(egui::Label::new(RichText::new(remote.address.clone()).small().monospace().color(theme::TEXT_DIM)).wrap());
+        }
+    }
+    ui.ctx().request_repaint_after(std::time::Duration::from_secs(5));
+    ui.add_space(12.0);
+}
+

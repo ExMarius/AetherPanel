@@ -10,6 +10,7 @@ mod java;
 mod models;
 mod paper;
 mod nostr_publish;
+mod remote_directory;
 mod registry;
 mod server_manager;
 mod ui;

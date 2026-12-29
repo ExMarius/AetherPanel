@@ -126,6 +126,7 @@ impl Manager {
     }
 
     async fn run(&mut self) {
+        crate::remote_directory::start(nostr_publish::relays_from_env());
         let mut process_tick = tokio::time::interval(PROCESS_TICK);
         process_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut resource_tick = tokio::time::interval(RESOURCE_TICK);
