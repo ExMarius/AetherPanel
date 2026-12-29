@@ -112,6 +112,8 @@ pub struct AetherApp {
     pub create_dialog: Option<CreateDialog>,
     pub folder_picker: Option<FolderPicker>,
     pub creating: Option<CreatingState>,
+    /// Shows the global remote access page instead of a server.
+    pub remote_page: bool,
     pending_create: Option<CreateRequest>,
     next_request_id: u64,
     shutdown_sent: bool,
@@ -172,6 +174,7 @@ impl AetherApp {
             create_dialog: None,
             folder_picker: None,
             creating: None,
+            remote_page: false,
             pending_create: None,
             next_request_id: 1,
             shutdown_sent: false,
@@ -268,6 +271,7 @@ impl AetherApp {
         }
 
         self.selected = Some(id.clone());
+        self.remote_page = false;
 
         if self.app_config.add_server(&dir) {
             if let Err(err) = self.app_config.save(&self.paths.config_file) {

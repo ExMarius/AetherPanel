@@ -10,6 +10,13 @@ use crate::{
 };
 
 pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
+    if app.remote_page {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            crate::ui::remote_access::show(ui);
+        });
+        return;
+    }
+
     let Some(index) = app
         .servers
         .iter()

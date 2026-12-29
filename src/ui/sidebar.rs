@@ -61,6 +61,18 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
         app.open_create_dialog();
     }
 
+    ui.add_space(6.0);
+    if ui
+        .add(
+            egui::Button::new(RichText::new("Remote access").color(theme::TEXT))
+                .fill(theme::BG_CARD)
+                .min_size(egui::vec2(ui.available_width(), 30.0)),
+        )
+        .clicked()
+    {
+        app.remote_page = true;
+    }
+
     ui.add_space(12.0);
     ui.label(
         RichText::new(format!("SERVERS ({})", app.servers.len()))
@@ -151,5 +163,6 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
 
     if let Some(id) = clicked {
         app.selected = Some(id);
+        app.remote_page = false;
     }
 }

@@ -27,8 +27,6 @@ pub fn show(
     );
     ui.add_space(8.0);
     show_friend_servers(ui);
-    crate::ui::remote_access::show(ui);
-    ui.add_space(12.0);
 
     if server.status != ServerStatus::Online {
         ui.label(
