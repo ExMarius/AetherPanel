@@ -23,7 +23,7 @@ def escape(message):
 
 def find_jars(root):
     return [p for p in glob.glob(os.path.join(root, "**", "*.jar"), recursive=True)
-            if "sources" in os.path.basename(p) and "minecraft" in p.lower()]
+            if "sources" in os.path.basename(p)]
 
 
 def main():
@@ -31,9 +31,13 @@ def main():
     jars = []
     for root in roots:
         jars += find_jars(root)
-    print(f"sources jars: {len(jars)}")
     emitted = 0
-    for jar in jars[:3]:
+    print("::notice::sources jars found: " + str(len(jars)))
+    for jar in jars[:12]:
+        print("::notice::jar " + escape(jar))
+    # Prefer jars that actually contain the target classes.
+    ordered = sorted(jars, key=lambda j: ("minecraft" not in j.lower(), len(j)))
+    for jar in ordered[:6]:
         with zipfile.ZipFile(jar) as z:
             names = set(z.namelist())
             for name in WANTED:
@@ -48,7 +52,7 @@ def main():
                     emitted += 1
                     header = f"SRC {name} part {index}/{len(parts)}\n"
                     print("::notice::" + escape(header + part))
-    print(f"emitted {emitted} annotations")
+    print("::notice::emitted " + str(emitted) + " annotations")
 
 
 if __name__ == "__main__":
