@@ -389,7 +389,7 @@ class WebRtcInteropTest {
             }
         }
 
-        void send(byte[] message) {
+        void send(byte[] message) throws Exception {
             channel.send(new RTCDataChannelBuffer(ByteBuffer.wrap(message), true));
         }
 
