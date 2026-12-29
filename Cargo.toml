@@ -37,7 +37,7 @@ tar = "0.4.47"
 k256 = { version = "0.13", features = ["schnorr"] }
 sha2 = "0.10"
 base64 = "0.22"
-chacha20poly1305 = "0.10"
+ring = "0.17"
 getrandom = "0.2"
 futures-util = "0.3"
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }

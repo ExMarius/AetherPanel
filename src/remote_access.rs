@@ -20,10 +20,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use chacha20poly1305::{
-    ChaCha20Poly1305, Key, Nonce,
-    aead::{Aead, KeyInit},
-};
+use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
 use futures_util::{SinkExt, StreamExt, future::join_all};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -207,7 +204,7 @@ fn load_or_create_identity(path: &Path) -> Result<Identity> {
 }
 
 /// Encryption key for one guest: SHA-256 of the seed and the shared secret.
-fn cipher_for(secret: &str) -> Option<ChaCha20Poly1305> {
+fn cipher_for(secret: &str) -> Option<LessSafeKey> {
     let bytes = decode_hex(secret)?;
     if bytes.len() != 32 {
         return None;
@@ -216,26 +213,35 @@ fn cipher_for(secret: &str) -> Option<ChaCha20Poly1305> {
     hasher.update(ACCESS_SEED.as_bytes());
     hasher.update(&bytes);
     let key: [u8; 32] = hasher.finalize().into();
-    Some(ChaCha20Poly1305::new(Key::from_slice(&key)))
+    let unbound = UnboundKey::new(&CHACHA20_POLY1305, &key).ok()?;
+    Some(LessSafeKey::new(unbound))
 }
 
-fn seal(cipher: &ChaCha20Poly1305, plain: &[u8]) -> Result<String> {
+/// Encrypts with a random nonce. Output: base64url(nonce || ciphertext || tag).
+fn seal(cipher: &LessSafeKey, plain: &[u8]) -> Result<String> {
     let mut nonce = [0u8; 12];
     getrandom::getrandom(&mut nonce).context("cannot read OS randomness")?;
-    let cipher_text = cipher
-        .encrypt(Nonce::from_slice(&nonce), plain)
+    let mut in_out = plain.to_vec();
+    cipher
+        .seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::empty(), &mut in_out)
         .map_err(|_| anyhow!("cannot encrypt the message"))?;
     let mut out = nonce.to_vec();
-    out.extend_from_slice(&cipher_text);
+    out.extend_from_slice(&in_out);
     Ok(URL_SAFE_NO_PAD.encode(out))
 }
 
-fn open(cipher: &ChaCha20Poly1305, text: &str) -> Option<Vec<u8>> {
+fn open(cipher: &LessSafeKey, text: &str) -> Option<Vec<u8>> {
     let bytes = URL_SAFE_NO_PAD.decode(text).ok()?;
     if bytes.len() < 12 + 16 {
         return None;
     }
-    cipher.decrypt(Nonce::from_slice(&bytes[..12]), &bytes[12..]).ok()
+    let mut nonce = [0u8; 12];
+    nonce.copy_from_slice(&bytes[..12]);
+    let mut in_out = bytes[12..].to_vec();
+    let plain = cipher
+        .open_in_place(Nonce::assume_unique_for_key(nonce), Aad::empty(), &mut in_out)
+        .ok()?;
+    Some(plain.to_vec())
 }
 
 fn has_p_tag(tags: &Value, pubkey: &str) -> bool {
