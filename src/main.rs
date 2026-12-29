@@ -12,6 +12,7 @@ mod paper;
 mod nostr_publish;
 mod remote_directory;
 mod registry;
+mod remote_access;
 mod server_manager;
 mod ui;
 mod update;

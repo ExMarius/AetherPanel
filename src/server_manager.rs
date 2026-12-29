@@ -37,6 +37,9 @@ const COMMUNITY_START_TIMEOUT: Duration = Duration::from_secs(15);
 /// Start the manager task. Must be called inside a tokio runtime.
 pub fn spawn(events: EventSink, data_dir: PathBuf) -> mpsc::UnboundedSender<UiCommand> {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    if let Err(err) = crate::remote_access::init(&data_dir, cmd_tx.clone()) {
+        tracing::warn!("remote access is disabled: {err:#}");
+    }
     tokio::spawn(async move {
         let mut manager = Manager::new(events, cmd_rx, data_dir);
         manager.run().await;
@@ -219,9 +222,11 @@ impl Manager {
     async fn handle_command(&mut self, command: UiCommand) -> bool {
         match command {
             UiCommand::Start { id, dir, config } => {
+                crate::remote_access::note_launch(&id, &dir, &config);
                 self.start_server(id, dir, config).await;
             }
             UiCommand::Restart { id, dir, config } => {
+                crate::remote_access::note_launch(&id, &dir, &config);
                 if self.running.contains_key(&id) {
                     self.restart_queue.insert(id.clone(), (dir, config));
                     self.request_stop(&id).await;

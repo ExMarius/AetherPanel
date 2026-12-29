@@ -65,11 +65,25 @@ pub fn enabled_from_env() -> bool {
 
 /// An ephemeral secp256k1 identity used to sign announcements.
 pub struct Identity {
-    key: SigningKey,
-    pubkey: String,
+    pub(crate) key: SigningKey,
+    pub(crate) pubkey: String,
 }
 
 impl Identity {
+    /// Rebuilds a stable identity from a saved 32-byte secret.
+    pub(crate) fn from_secret(secret: [u8; 32]) -> Result<Self> {
+        let key = SigningKey::from_bytes(&secret).map_err(|err| anyhow!("invalid Nostr key: {err}"))?;
+        let pubkey = hex(key.verifying_key().to_bytes().as_slice());
+        Ok(Self { key, pubkey })
+    }
+
+    pub(crate) fn secret_bytes(&self) -> [u8; 32] {
+        let bytes = self.key.to_bytes();
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&bytes);
+        out
+    }
+
     pub fn generate() -> Result<Self> {
         loop {
             let mut secret = [0u8; 32];
@@ -153,7 +167,7 @@ impl Announcer {
     }
 }
 
-fn sign_event(identity: &Identity, created_at: u64, kind: u32, tags: &Value, content: &str) -> Result<Value> {
+pub(crate) fn sign_event(identity: &Identity, created_at: u64, kind: u32, tags: &Value, content: &str) -> Result<Value> {
     // NIP-01: the event id is the SHA-256 of this exact JSON array.
     let canonical = json!([0, identity.pubkey, created_at, kind, tags, content]).to_string();
     let id: [u8; 32] = Sha256::digest(canonical.as_bytes()).into();
@@ -174,7 +188,7 @@ fn sign_event(identity: &Identity, created_at: u64, kind: u32, tags: &Value, con
     }))
 }
 
-async fn send_to_relay(relay: &str, event: &Value) -> Result<()> {
+pub(crate) async fn send_to_relay(relay: &str, event: &Value) -> Result<()> {
     static PROVIDER: std::sync::Once = std::sync::Once::new();
     PROVIDER.call_once(|| {
         let _ = rustls::crypto::ring::default_provider().install_default();

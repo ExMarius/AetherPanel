@@ -92,17 +92,17 @@ async fn listen(relay: &str) -> Result<()> {
     Ok(())
 }
 
-struct ParsedEvent {
-    id: String,
-    pubkey: String,
-    created_at: Value,
-    kind: u64,
-    tags: Value,
-    content: String,
-    sig: String,
+pub(crate) struct ParsedEvent {
+    pub(crate) id: String,
+    pub(crate) pubkey: String,
+    pub(crate) created_at: Value,
+    pub(crate) kind: u64,
+    pub(crate) tags: Value,
+    pub(crate) content: String,
+    pub(crate) sig: String,
 }
 
-fn parse_event(value: &Value) -> Option<ParsedEvent> {
+pub(crate) fn parse_event(value: &Value) -> Option<ParsedEvent> {
     Some(ParsedEvent {
         id: value.get("id")?.as_str()?.to_string(),
         pubkey: value.get("pubkey")?.as_str()?.to_string(),
@@ -167,7 +167,7 @@ fn announced_server(message: &Value) -> Option<RemoteServer> {
 }
 
 /// Checks the NIP-01 event id and the BIP-340 signature.
-fn verify(event: &ParsedEvent) -> bool {
+pub(crate) fn verify(event: &ParsedEvent) -> bool {
     let canonical = json!([0, event.pubkey, event.created_at, event.kind, event.tags, event.content]).to_string();
     let id: [u8; 32] = Sha256::digest(canonical.as_bytes()).into();
     if hex(&id) != event.id {
@@ -188,7 +188,7 @@ fn verify(event: &ParsedEvent) -> bool {
     key.verify_raw(&id, &signature).is_ok()
 }
 
-fn decode_hex(value: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_hex(value: &str) -> Option<Vec<u8>> {
     if value.len() % 2 != 0 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
@@ -198,7 +198,7 @@ fn decode_hex(value: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

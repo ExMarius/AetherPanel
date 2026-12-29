@@ -338,6 +338,7 @@ impl EventSink {
     }
 
     pub fn emit(&self, event: DaemonEvent) {
+        crate::remote_access::observe(&event);
         let _ = self.tx.try_send(event);
         self.ctx.request_repaint();
     }

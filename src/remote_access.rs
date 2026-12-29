@@ -1,0 +1,766 @@
+//! Remote control of this panel's servers, through the same public Nostr relays
+//! as the community announcements.
+//!
+//! The owner of a panel creates an invitation. It holds this panel's public key
+//! and a random 32-byte secret for one guest. Requests and replies are encrypted
+//! with a key derived from that secret (ChaCha20-Poly1305), so relays only see
+//! ciphertext and only the invited guest can read or send messages. Revoking a
+//! guest deletes its secret, after which that guest's messages are ignored.
+//!
+//! Guests can list servers, read the last console lines and, when their role
+//! allows it, start, stop, restart, kill a server or send a console command.
+
+use std::{
+    collections::{HashMap, VecDeque},
+    fs,
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, OnceLock},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context, Result, anyhow, bail};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use chacha20poly1305::{
+    ChaCha20Poly1305, Key, Nonce,
+    aead::{Aead, KeyInit},
+};
+use futures_util::{SinkExt, StreamExt, future::join_all};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::{
+    runtime::Handle,
+    sync::{mpsc, oneshot},
+};
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+use crate::{
+    models::{DaemonEvent, ServerConfig, ServerId, ServerStatus, UiCommand},
+    nostr_publish::{Identity, kind_for_topic, relays_from_env, send_to_relay, sign_event},
+    remote_directory::{decode_hex, hex, parse_event, verify, ParsedEvent},
+};
+
+const ACCESS_SEED: &str = "aetherpanel-remote-access-v1";
+const INVITE_PREFIX: &str = "APR1.";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const RECONNECT_DELAY: Duration = Duration::from_secs(30);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
+/// Requests and replies older than this are not subscribed to.
+const LOOKBACK_SECS: u64 = 60;
+const SEEN_KEEP: usize = 500;
+const LOG_KEEP: usize = 300;
+const LOG_SENT: usize = 80;
+const LOG_LINE_MAX: usize = 300;
+const LINE_MAX: usize = 256;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    View,
+    Control,
+}
+
+impl Role {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::View => "doar vizualizare",
+            Self::Control => "control complet",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::View => "view",
+            Self::Control => "control",
+        }
+    }
+}
+
+/// A person this panel has given access to (host side).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Guest {
+    pub id: String,
+    pub name: String,
+    pub role: Role,
+    pub secret: String,
+}
+
+/// A panel another person has shared with us (guest side).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SharedPanel {
+    pub label: String,
+    pub host: String,
+    pub secret: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ServerInfo {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+}
+
+/// What the guest UI shows for one shared panel.
+#[derive(Clone, Debug, Default)]
+pub struct View {
+    pub role: String,
+    pub servers: Vec<ServerInfo>,
+    pub status: String,
+    pub log: Vec<String>,
+    pub message: String,
+    pub busy: bool,
+}
+
+#[derive(Default)]
+struct HostServer {
+    status: Option<ServerStatus>,
+    name: String,
+    launch: Option<(PathBuf, ServerConfig)>,
+    log: VecDeque<String>,
+}
+
+impl HostServer {
+    fn status_label(&self) -> &'static str {
+        self.status.map_or("Offline", ServerStatus::label)
+    }
+}
+
+struct HostState {
+    identity: Identity,
+    store: PathBuf,
+    guests: Vec<Guest>,
+    servers: HashMap<ServerId, HostServer>,
+    seen: VecDeque<String>,
+    commands: Option<mpsc::UnboundedSender<UiCommand>>,
+    relays: Vec<String>,
+}
+
+impl HostState {
+    fn server(&mut self, id: &str) -> &mut HostServer {
+        self.servers.entry(id.to_string()).or_default()
+    }
+}
+
+struct GuestState {
+    identity: Identity,
+    store: PathBuf,
+    shared: Vec<SharedPanel>,
+    views: HashMap<String, View>,
+    pending: HashMap<String, oneshot::Sender<Value>>,
+    relays: Vec<String>,
+}
+
+static HOST: Mutex<Option<HostState>> = Mutex::new(None);
+static GUEST: Mutex<Option<GuestState>> = Mutex::new(None);
+static RUNTIME: OnceLock<Handle> = OnceLock::new();
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn access_kind() -> u32 {
+    kind_for_topic(&URL_SAFE_NO_PAD.encode(Sha256::digest(ACCESS_SEED.as_bytes())))
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn random_hex(len: usize) -> Result<String> {
+    let mut bytes = vec![0u8; len];
+    getrandom::getrandom(&mut bytes).context("cannot read OS randomness")?;
+    Ok(hex(&bytes))
+}
+
+fn clean_label(label: &str) -> String {
+    let trimmed: String = label.trim().chars().take(60).collect();
+    if trimmed.is_empty() {
+        "Prieten".to_string()
+    } else {
+        trimmed
+    }
+}
+
+fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+}
+
+fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let text = serde_json::to_string_pretty(value).context("cannot encode access data")?;
+    fs::write(path, text).with_context(|| format!("cannot write {}", path.display()))
+}
+
+fn load_or_create_identity(path: &Path) -> Result<Identity> {
+    if let Ok(text) = fs::read_to_string(path) {
+        let secret = decode_hex(text.trim())
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok())
+            .ok_or_else(|| anyhow!("invalid key file {}", path.display()))?;
+        return Identity::from_secret(secret);
+    }
+    let identity = Identity::generate()?;
+    fs::write(path, hex(&identity.secret_bytes()))
+        .with_context(|| format!("cannot write {}", path.display()))?;
+    Ok(identity)
+}
+
+/// Encryption key for one guest: SHA-256 of the seed and the shared secret.
+fn cipher_for(secret: &str) -> Option<ChaCha20Poly1305> {
+    let bytes = decode_hex(secret)?;
+    if bytes.len() != 32 {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(ACCESS_SEED.as_bytes());
+    hasher.update(&bytes);
+    let key: [u8; 32] = hasher.finalize().into();
+    Some(ChaCha20Poly1305::new(Key::from_slice(&key)))
+}
+
+fn seal(cipher: &ChaCha20Poly1305, plain: &[u8]) -> Result<String> {
+    let mut nonce = [0u8; 12];
+    getrandom::getrandom(&mut nonce).context("cannot read OS randomness")?;
+    let cipher_text = cipher
+        .encrypt(Nonce::from_slice(&nonce), plain)
+        .map_err(|_| anyhow!("cannot encrypt the message"))?;
+    let mut out = nonce.to_vec();
+    out.extend_from_slice(&cipher_text);
+    Ok(URL_SAFE_NO_PAD.encode(out))
+}
+
+fn open(cipher: &ChaCha20Poly1305, text: &str) -> Option<Vec<u8>> {
+    let bytes = URL_SAFE_NO_PAD.decode(text).ok()?;
+    if bytes.len() < 12 + 16 {
+        return None;
+    }
+    cipher.decrypt(Nonce::from_slice(&bytes[..12]), &bytes[12..]).ok()
+}
+
+fn has_p_tag(tags: &Value, pubkey: &str) -> bool {
+    tags.as_array().is_some_and(|tags| {
+        tags.iter().any(|tag| {
+            tag.get(0).and_then(Value::as_str) == Some("p")
+                && tag.get(1).and_then(Value::as_str) == Some(pubkey)
+        })
+    })
+}
+
+fn event_from_frame(text: &str) -> Option<ParsedEvent> {
+    let Ok(Value::Array(parts)) = serde_json::from_str::<Value>(text) else {
+        return None;
+    };
+    if parts.len() < 3 || parts[0].as_str() != Some("EVENT") {
+        return None;
+    }
+    parse_event(&parts[2])
+}
+
+async fn publish(relays: &[String], event: &Value) -> usize {
+    let results = join_all(relays.iter().map(|relay| send_to_relay(relay, event))).await;
+    results.iter().filter(|result| result.is_ok()).count()
+}
+
+/// Starts the host listener and the guest reply listener. Call once, from inside the tokio runtime.
+pub fn init(data_dir: &Path, commands: mpsc::UnboundedSender<UiCommand>) -> Result<()> {
+    let handle = Handle::try_current().context("remote access needs the async runtime")?;
+    let _ = RUNTIME.set(handle.clone());
+
+    let store = data_dir.join("access");
+    fs::create_dir_all(&store).with_context(|| format!("cannot create {}", store.display()))?;
+    let host_identity = load_or_create_identity(&store.join("host.key"))?;
+    let guest_identity = Identity::generate()?;
+    let relays = relays_from_env();
+    let host_pub = host_identity.pubkey.clone();
+    let guest_pub = guest_identity.pubkey.clone();
+
+    let guests: Vec<Guest> = read_json(&store.join("guests.json")).unwrap_or_default();
+    let shared: Vec<SharedPanel> = read_json(&store.join("shared.json")).unwrap_or_default();
+    *lock(&HOST) = Some(HostState {
+        identity: host_identity,
+        store: store.clone(),
+        guests,
+        servers: HashMap::new(),
+        seen: VecDeque::new(),
+        commands: Some(commands),
+        relays: relays.clone(),
+    });
+    *lock(&GUEST) = Some(GuestState {
+        identity: guest_identity,
+        store,
+        shared,
+        views: HashMap::new(),
+        pending: HashMap::new(),
+        relays: relays.clone(),
+    });
+
+    for relay in relays {
+        let host_relay = relay.clone();
+        let host_key = host_pub.clone();
+        handle.spawn(async move {
+            loop {
+                if let Err(err) = host_session(&host_relay, &host_key).await {
+                    tracing::debug!("remote access host {host_relay}: {err:#}");
+                }
+                tokio::time::sleep(RECONNECT_DELAY).await;
+            }
+        });
+        let guest_key = guest_pub.clone();
+        handle.spawn(async move {
+            loop {
+                if let Err(err) = guest_session(&relay, &guest_key).await {
+                    tracing::debug!("remote access reply listener {relay}: {err:#}");
+                }
+                tokio::time::sleep(RECONNECT_DELAY).await;
+            }
+        });
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Hooks called by the panel itself
+// ---------------------------------------------------------------------------
+
+/// Keeps the host-side copy of server status and console output up to date.
+pub fn observe(event: &DaemonEvent) {
+    match event {
+        DaemonEvent::Status { id, status } => {
+            if let Some(host) = lock(&HOST).as_mut() {
+                host.server(id).status = Some(*status);
+            }
+        }
+        DaemonEvent::Log { id, line } => {
+            if let Some(host) = lock(&HOST).as_mut() {
+                let server = host.server(id);
+                server.log.push_back(line.chars().take(LOG_LINE_MAX).collect());
+                while server.log.len() > LOG_KEEP {
+                    server.log.pop_front();
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Remembers where a server lives, so a remote start can launch it again.
+pub fn note_launch(id: &str, dir: &Path, config: &ServerConfig) {
+    if let Some(host) = lock(&HOST).as_mut() {
+        let server = host.server(id);
+        server.name = config.name.clone();
+        server.launch = Some((dir.to_path_buf(), config.clone()));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Host side: guests and invitations
+// ---------------------------------------------------------------------------
+
+pub fn guests() -> Vec<Guest> {
+    lock(&HOST).as_ref().map(|host| host.guests.clone()).unwrap_or_default()
+}
+
+/// Creates a guest with a fresh secret and returns the invitation text.
+pub fn create_invite(label: &str, role: Role) -> Result<String> {
+    let mut guard = lock(&HOST);
+    let host = guard.as_mut().context("the panel is not ready yet")?;
+    let secret = random_hex(32)?;
+    let name = clean_label(label);
+    host.guests.push(Guest {
+        id: random_hex(8)?,
+        name: name.clone(),
+        role,
+        secret: secret.clone(),
+    });
+    save_json(&host.store.join("guests.json"), &host.guests)?;
+    let body = json!({"h": &host.identity.pubkey, "s": &secret, "n": &name}).to_string();
+    Ok(format!("{INVITE_PREFIX}{}", URL_SAFE_NO_PAD.encode(body)))
+}
+
+/// Removes a guest. Their secret stops working immediately.
+pub fn revoke(id: &str) -> Result<()> {
+    let mut guard = lock(&HOST);
+    let host = guard.as_mut().context("the panel is not ready yet")?;
+    host.guests.retain(|guest| guest.id != id);
+    save_json(&host.store.join("guests.json"), &host.guests)
+}
+
+fn execute(guest: &Guest, request: &Value) -> Value {
+    let action = request.get("action").and_then(Value::as_str).unwrap_or("");
+    let server = request.get("server").and_then(Value::as_str).unwrap_or("").to_string();
+    let role = guest.role.key();
+    let failure = |message: &str| json!({"ok": false, "error": message});
+
+    let mut guard = lock(&HOST);
+    let Some(host) = guard.as_mut() else {
+        return failure("the panel is not ready yet");
+    };
+    match action {
+        "list" => {
+            let servers: Vec<Value> = host
+                .servers
+                .iter()
+                .map(|(id, state)| {
+                    let name = if state.name.is_empty() { id } else { &state.name };
+                    json!({"id": id, "name": name, "status": state.status_label()})
+                })
+                .collect();
+            json!({"ok": true, "role": role, "message": "", "servers": servers})
+        }
+        "status" => {
+            let Some(state) = host.servers.get(&server) else {
+                return failure("unknown server");
+            };
+            let skip = state.log.len().saturating_sub(LOG_SENT);
+            let log: Vec<&String> = state.log.iter().skip(skip).collect();
+            json!({
+                "ok": true,
+                "role": role,
+                "message": "",
+                "status": state.status_label(),
+                "log": log,
+            })
+        }
+        "start" | "restart" | "stop" | "kill" | "say" => {
+            if guest.role != Role::Control {
+                return failure("you only have view access to this panel");
+            }
+            let Some(state) = host.servers.get(&server) else {
+                return failure("unknown server");
+            };
+            let command = match action {
+                "start" => {
+                    if matches!(state.status, Some(ServerStatus::Online | ServerStatus::Starting)) {
+                        return failure("the server is already running");
+                    }
+                    let Some((dir, config)) = state.launch.clone() else {
+                        return failure("start this server once from the panel first");
+                    };
+                    UiCommand::Start { id: server.clone(), dir, config }
+                }
+                "restart" => {
+                    let Some((dir, config)) = state.launch.clone() else {
+                        return failure("start this server once from the panel first");
+                    };
+                    UiCommand::Restart { id: server.clone(), dir, config }
+                }
+                "stop" => UiCommand::Stop { id: server.clone() },
+                "kill" => UiCommand::Kill { id: server.clone() },
+                _ => {
+                    let line = request.get("line").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                    let invalid = line.is_empty()
+                        || line.chars().count() > LINE_MAX
+                        || line.chars().any(|c| c == '\n' || c == '\r');
+                    if invalid {
+                        return failure("invalid console command");
+                    }
+                    UiCommand::SendCommand { id: server.clone(), line }
+                }
+            };
+            let Some(sender) = host.commands.clone() else {
+                return failure("the panel cannot run commands");
+            };
+            if sender.send(command).is_err() {
+                return failure("the panel cannot run commands");
+            }
+            json!({"ok": true, "role": role, "message": format!("{action}: sent")})
+        }
+        _ => failure("unknown action"),
+    }
+}
+
+/// Decrypts a request with the first guest key that opens it.
+fn open_request(event: &ParsedEvent) -> Option<(Guest, Value)> {
+    let mut guard = lock(&HOST);
+    let host = guard.as_mut()?;
+    if !has_p_tag(&event.tags, &host.identity.pubkey) || host.seen.iter().any(|id| id == &event.id) {
+        return None;
+    }
+    host.seen.push_back(event.id.clone());
+    while host.seen.len() > SEEN_KEEP {
+        host.seen.pop_front();
+    }
+    for guest in &host.guests {
+        let Some(cipher) = cipher_for(&guest.secret) else {
+            continue;
+        };
+        if let Some(plain) = open(&cipher, &event.content) {
+            let request: Value = serde_json::from_slice(&plain).ok()?;
+            return Some((guest.clone(), request));
+        }
+    }
+    None
+}
+
+async fn handle_request(event: ParsedEvent) {
+    if event.kind != u64::from(access_kind()) || !verify(&event) {
+        return;
+    }
+    let Some((guest, request)) = open_request(&event) else {
+        return;
+    };
+    let req_id = request.get("req").and_then(Value::as_str).unwrap_or("").to_string();
+    let mut reply = execute(&guest, &request);
+    reply["req"] = json!(req_id);
+    let Some(cipher) = cipher_for(&guest.secret) else {
+        return;
+    };
+    let Ok(content) = seal(&cipher, reply.to_string().as_bytes()) else {
+        return;
+    };
+    let signed = {
+        let guard = lock(&HOST);
+        let Some(host) = guard.as_ref() else {
+            return;
+        };
+        let tags = json!([["p", event.pubkey]]);
+        sign_event(&host.identity, now_secs(), access_kind(), &tags, &content).map(|event| (event, host.relays.clone()))
+    };
+    if let Ok((signed, relays)) = signed {
+        publish(&relays, &signed).await;
+    }
+}
+
+async fn host_session(relay: &str, host_pub: &str) -> Result<()> {
+    let (mut socket, _) = tokio::time::timeout(CONNECT_TIMEOUT, connect_async(relay)).await??;
+    let filter = json!({
+        "kinds": [access_kind()],
+        "#p": [host_pub],
+        "since": now_secs().saturating_sub(LOOKBACK_SECS),
+    });
+    socket
+        .send(Message::Text(json!(["REQ", "aether-access-host", filter]).to_string().into()))
+        .await?;
+    while let Some(message) = socket.next().await {
+        if let Message::Text(text) = message? {
+            if let Some(event) = event_from_frame(text.as_str()) {
+                tokio::spawn(handle_request(event));
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Guest side: shared panels and requests
+// ---------------------------------------------------------------------------
+
+pub fn shared_panels() -> Vec<SharedPanel> {
+    lock(&GUEST).as_ref().map(|guest| guest.shared.clone()).unwrap_or_default()
+}
+
+pub fn view(host: &str) -> View {
+    lock(&GUEST)
+        .as_ref()
+        .and_then(|guest| guest.views.get(host).cloned())
+        .unwrap_or_default()
+}
+
+/// Adds a panel from an invitation text (`APR1.…`).
+pub fn add_shared(invite: &str) -> Result<()> {
+    let body = invite
+        .trim()
+        .strip_prefix(INVITE_PREFIX)
+        .context("the invitation must start with APR1.")?;
+    let bytes = URL_SAFE_NO_PAD.decode(body).context("the invitation is damaged")?;
+    let value: Value = serde_json::from_slice(&bytes).context("the invitation is damaged")?;
+    let host = value.get("h").and_then(Value::as_str).unwrap_or("").to_string();
+    let secret = value.get("s").and_then(Value::as_str).unwrap_or("").to_string();
+    let label = clean_label(value.get("n").and_then(Value::as_str).unwrap_or("Panel"));
+    let valid = |text: &str| decode_hex(text).is_some_and(|bytes| bytes.len() == 32);
+    if !valid(host.as_str()) || !valid(secret.as_str()) {
+        bail!("the invitation has invalid keys");
+    }
+    let mut guard = lock(&GUEST);
+    let guest = guard.as_mut().context("the panel is not ready yet")?;
+    guest.shared.retain(|panel| panel.host != host);
+    guest.shared.push(SharedPanel { label, host, secret });
+    save_json(&guest.store.join("shared.json"), &guest.shared)
+}
+
+pub fn remove_shared(host: &str) -> Result<()> {
+    let mut guard = lock(&GUEST);
+    let guest = guard.as_mut().context("the panel is not ready yet")?;
+    guest.shared.retain(|panel| panel.host != host);
+    guest.views.remove(host);
+    save_json(&guest.store.join("shared.json"), &guest.shared)
+}
+
+/// Sends one request to a shared panel in the background. The result lands in `view()`.
+/// Polls (`list`, `status`) are skipped while the previous one is still waiting.
+pub fn request(host: &str, action: &str, server: &str, line: &str) {
+    let Some(handle) = RUNTIME.get().cloned() else {
+        return;
+    };
+    let shared = {
+        let mut guard = lock(&GUEST);
+        let Some(guest) = guard.as_mut() else {
+            return;
+        };
+        let Some(shared) = guest.shared.iter().find(|panel| panel.host == host).cloned() else {
+            return;
+        };
+        let view = guest.views.entry(host.to_string()).or_default();
+        let is_poll = matches!(action, "list" | "status");
+        if is_poll && view.busy {
+            return;
+        }
+        view.busy = true;
+        shared
+    };
+    let body = json!({"action": action, "server": server, "line": line});
+    handle.spawn(async move {
+        let result = ask(&shared, body).await;
+        apply_reply(&shared.host, result);
+    });
+}
+
+async fn ask(shared: &SharedPanel, mut body: Value) -> Result<Value> {
+    let req_id = random_hex(8)?;
+    body["req"] = json!(req_id);
+    let cipher = cipher_for(&shared.secret).context("the invitation has invalid keys")?;
+    let content = seal(&cipher, body.to_string().as_bytes())?;
+    let (tx, rx) = oneshot::channel();
+    let (event, relays) = {
+        let mut guard = lock(&GUEST);
+        let guest = guard.as_mut().context("the panel is not ready yet")?;
+        let tags = json!([["p", shared.host]]);
+        let event = sign_event(&guest.identity, now_secs(), access_kind(), &tags, &content)?;
+        guest.pending.insert(req_id.clone(), tx);
+        (event, guest.relays.clone())
+    };
+    if publish(&relays, &event).await == 0 {
+        forget_pending(&req_id);
+        bail!("no relay accepted the request");
+    }
+    match tokio::time::timeout(REQUEST_TIMEOUT, rx).await {
+        Ok(Ok(reply)) => Ok(reply),
+        Ok(Err(_)) => bail!("the reply was cancelled"),
+        Err(_) => {
+            forget_pending(&req_id);
+            bail!("the panel did not answer. Is it open and online?")
+        }
+    }
+}
+
+fn forget_pending(req_id: &str) {
+    if let Some(guest) = lock(&GUEST).as_mut() {
+        guest.pending.remove(req_id);
+    }
+}
+
+fn parse_server(value: &Value) -> Option<ServerInfo> {
+    let id = value.get("id")?.as_str()?.to_string();
+    let name = value.get("name").and_then(Value::as_str).unwrap_or(id.as_str()).to_string();
+    let status = value.get("status").and_then(Value::as_str).unwrap_or("Offline").to_string();
+    Some(ServerInfo { id, name, status })
+}
+
+fn apply_reply(host: &str, result: Result<Value>) {
+    let mut guard = lock(&GUEST);
+    let Some(guest) = guard.as_mut() else {
+        return;
+    };
+    let view = guest.views.entry(host.to_string()).or_default();
+    view.busy = false;
+    match result {
+        Err(err) => view.message = format!("{err:#}"),
+        Ok(reply) => {
+            if let Some(role) = reply.get("role").and_then(Value::as_str) {
+                view.role = role.to_string();
+            }
+            if reply.get("ok").and_then(Value::as_bool) == Some(true) {
+                if let Some(message) = reply.get("message").and_then(Value::as_str) {
+                    view.message = message.to_string();
+                }
+                if let Some(servers) = reply.get("servers").and_then(Value::as_array) {
+                    view.servers = servers.iter().filter_map(parse_server).collect();
+                }
+                if let Some(status) = reply.get("status").and_then(Value::as_str) {
+                    view.status = status.to_string();
+                }
+                if let Some(log) = reply.get("log").and_then(Value::as_array) {
+                    view.log = log.iter().filter_map(|line| line.as_str().map(str::to_string)).collect();
+                }
+            } else {
+                view.message = reply.get("error").and_then(Value::as_str).unwrap_or("error").to_string();
+            }
+        }
+    }
+}
+
+fn on_reply(event: ParsedEvent) {
+    if event.kind != u64::from(access_kind()) || !verify(&event) {
+        return;
+    }
+    let mut guard = lock(&GUEST);
+    let Some(guest) = guard.as_mut() else {
+        return;
+    };
+    if !has_p_tag(&event.tags, &guest.identity.pubkey) {
+        return;
+    }
+    // Only the host that signed the reply can have produced it.
+    let Some(shared) = guest.shared.iter().find(|panel| panel.host == event.pubkey).cloned() else {
+        return;
+    };
+    let Some(cipher) = cipher_for(&shared.secret) else {
+        return;
+    };
+    let Some(plain) = open(&cipher, &event.content) else {
+        return;
+    };
+    let Ok(reply) = serde_json::from_slice::<Value>(&plain) else {
+        return;
+    };
+    let Some(req_id) = reply.get("req").and_then(Value::as_str) else {
+        return;
+    };
+    if let Some(tx) = guest.pending.remove(req_id) {
+        let _ = tx.send(reply);
+    }
+}
+
+async fn guest_session(relay: &str, guest_pub: &str) -> Result<()> {
+    let (mut socket, _) = tokio::time::timeout(CONNECT_TIMEOUT, connect_async(relay)).await??;
+    let filter = json!({
+        "kinds": [access_kind()],
+        "#p": [guest_pub],
+        "since": now_secs().saturating_sub(LOOKBACK_SECS),
+    });
+    socket
+        .send(Message::Text(json!(["REQ", "aether-access-guest", filter]).to_string().into()))
+        .await?;
+    while let Some(message) = socket.next().await {
+        if let Message::Text(text) = message? {
+            if let Some(event) = event_from_frame(text.as_str()) {
+                on_reply(event);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Role, cipher_for, open, seal};
+
+    #[test]
+    fn sealed_message_opens_only_with_the_same_secret() {
+        let secret = "11".repeat(32);
+        let other = "22".repeat(32);
+        let cipher = cipher_for(&secret).expect("cipher");
+        let sealed = seal(&cipher, b"{\"action\":\"status\"}").expect("seal");
+        assert_eq!(open(&cipher, &sealed).as_deref(), Some(&b"{\"action\":\"status\"}"[..]));
+        let wrong = cipher_for(&other).expect("cipher");
+        assert!(open(&wrong, &sealed).is_none());
+        assert!(cipher_for("zz").is_none());
+    }
+
+    #[test]
+    fn roles_have_stable_keys() {
+        assert_eq!(Role::View.key(), "view");
+        assert_eq!(Role::Control.key(), "control");
+    }
+}
