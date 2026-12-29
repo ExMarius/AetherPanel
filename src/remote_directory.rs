@@ -118,7 +118,7 @@ fn handle_event(value: &Value) {
     let Some(event) = parse_event(value) else {
         return;
     };
-    if event.kind != kind_for_topic(&root_topic()) || !verify(&event) {
+    if event.kind != u64::from(kind_for_topic(&root_topic())) || !verify(&event) {
         return;
     }
     let Ok(message) = serde_json::from_str::<Value>(&event.content) else {
