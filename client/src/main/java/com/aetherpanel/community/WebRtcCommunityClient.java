@@ -51,9 +51,8 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
         client = MinecraftClient.getInstance();
         // Do not open public relay connections until the opt-in screen is used.
         ScreenEvents.AFTER_INIT.register((minecraft, screen, width, height) -> {
-            if (screen instanceof MultiplayerScreen multiplayer) {
-                addConnectButton(minecraft, multiplayer, width, height);
-            } else if (screen instanceof GameMenuScreen gameMenu && minecraft.getServer() != null) {
+            // Multiplayer gets no extra buttons: panel servers are rows in the vanilla list.
+            if (screen instanceof GameMenuScreen gameMenu && minecraft.getServer() != null) {
                 addGameMenuButton(minecraft, gameMenu, width, height);
             }
         });
@@ -334,48 +333,6 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
         Screens.getButtons(screen).add(ButtonWidget.builder(Text.literal(label),
                         button -> openCommunityServers(minecraft, screen))
                 .dimensions(width / 2 - 102, height - 28, 204, 20).build());
-    }
-
-    private static void addConnectButton(MinecraftClient minecraft, MultiplayerScreen screen,
-                                         int width, int height) {
-        String label = "WebRTC servers (experimental)";
-        if (findButtonByLabel(screen, label) != null) {
-            return;
-        }
-        ButtonWidget existing = findButtonByLabel(screen,
-                Text.translatable("aethercommunity.join").getString());
-        ButtonWidget direct = findButton(screen, "selectServer.direct");
-        final int y;
-        if (existing != null) {
-            // The Tailcat entry point has already moved vanilla's first row up
-            // by 24 px. Move that row and Tailcat up once more, then use the
-            // freed row for WebRTC; vanilla's second row stays untouched.
-            int tailcatY = existing.getY();
-            for (var button : Screens.getButtons(screen)) {
-                if (button != existing && button.getY() == tailcatY - 24) {
-                    button.setY(button.getY() - 24);
-                }
-            }
-            existing.setY(tailcatY - 24);
-            y = tailcatY;
-        } else if (direct != null) {
-            int directY = direct.getY();
-            for (var button : Screens.getButtons(screen)) {
-                if (button.getY() == directY) {
-                    button.setY(button.getY() - 24);
-                }
-            }
-            y = directY;
-        } else {
-            y = height - 52;
-        }
-        Screens.getButtons(screen).add(ButtonWidget.builder(Text.literal(label),
-                        button -> openCommunityServers(minecraft, screen))
-                .dimensions(width / 2 - 102, y, 204, 20).build());
-    }
-
-    private static ButtonWidget findButton(Screen screen, String translationKey) {
-        return findButtonByLabel(screen, Text.translatable(translationKey).getString());
     }
 
     private static ButtonWidget findButtonByLabel(Screen screen, String label) {

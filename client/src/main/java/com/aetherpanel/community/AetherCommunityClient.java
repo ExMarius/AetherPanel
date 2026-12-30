@@ -47,11 +47,10 @@ public final class AetherCommunityClient implements ClientModInitializer {
         discovery = LanDiscovery.start();
         nostrDirectory = startNostrListener();
         ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
-            if (screen instanceof MultiplayerScreen multiplayer) {
+            if (screen instanceof MultiplayerScreen) {
+                // Panel servers appear as rows in vanilla Multiplayer; no extra buttons are added.
                 nextRegistryPoll = 0;
-                addConnectButton(client, multiplayer, width);
             }
-            // The title and disconnect screens keep vanilla Multiplayer, which lists panel servers.
         });
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             tick(client);
@@ -360,46 +359,6 @@ public final class AetherCommunityClient implements ClientModInitializer {
                 join(client, parent, selected.address(), selected.port());
             }
         });
-    }
-
-    private static void addConnectButton(MinecraftClient client, MultiplayerScreen screen, int width) {
-        if (findButton(screen, "aethercommunity.join") != null) {
-            return;
-        }
-        ButtonWidget direct = findButton(screen, "selectServer.direct");
-        if (direct == null) {
-            return;
-        }
-        int firstRowY = direct.getY();
-        Screens.getButtons(screen).stream()
-                .filter(button -> button.getY() == firstRowY)
-                .forEach(button -> button.setY(button.getY() - 24));
-        Screens.getButtons(screen).add(ButtonWidget.builder(
-                        Text.translatable("aethercommunity.join"),
-                        button -> openCommunityServers(client, screen))
-                .dimensions(width / 2 - 102, firstRowY, 204, 20).build());
-    }
-
-    /** Replaces a vanilla button (found by its translation key) with one that runs {@code action}. */
-    private static void replaceButton(Screen screen, String translationKey, Runnable action) {
-        ButtonWidget vanilla = findButton(screen, translationKey);
-        if (vanilla == null) {
-            return;
-        }
-        Screens.getButtons(screen).remove(vanilla);
-        Screens.getButtons(screen).add(ButtonWidget.builder(Text.translatable(translationKey),
-                        button -> action.run())
-                .dimensions(vanilla.getX(), vanilla.getY(), vanilla.getWidth(), vanilla.getHeight())
-                .build());
-    }
-
-    private static ButtonWidget findButton(Screen screen, String translationKey) {
-        String label = Text.translatable(translationKey).getString();
-        return Screens.getButtons(screen).stream()
-                .filter(ButtonWidget.class::isInstance)
-                .map(ButtonWidget.class::cast)
-                .filter(button -> button.getMessage().getString().equals(label))
-                .findFirst().orElse(null);
     }
 
     private static String rootMessage(Throwable error) {
