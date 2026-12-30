@@ -74,6 +74,10 @@ pub struct ServerUi {
     pub tab: ServerTab,
     /// Operators, whitelist and banned players, refreshed while the Players tab is open.
     pub players: crate::players::PlayerLists,
+    /// Text filter of the console (case-insensitive substring).
+    pub console_filter: String,
+    /// Show only warning and error lines in the console.
+    pub console_warnings_only: bool,
 }
 
 impl ServerUi {
@@ -91,6 +95,8 @@ impl ServerUi {
             history_index: None,
             tab: ServerTab::Console,
             players: Default::default(),
+            console_filter: String::new(),
+            console_warnings_only: false,
         }
     }
 }

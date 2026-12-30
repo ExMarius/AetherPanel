@@ -71,6 +71,14 @@ pub fn push_log(logs: &mut VecDeque<LogEntry>, line: String) {
     }
 }
 
+/// Whether a line passes the console filters. `needle_lower` must already be lowercase.
+pub fn matches_filter(entry: &LogEntry, needle_lower: &str, warnings_only: bool) -> bool {
+    if warnings_only && !matches!(entry.level, LogLevel::Warn | LogLevel::Error) {
+        return false;
+    }
+    needle_lower.is_empty() || entry.text.to_ascii_lowercase().contains(needle_lower)
+}
+
 /// Render the console area and the command input row.
 pub fn show(
     ui: &mut egui::Ui,
@@ -78,6 +86,24 @@ pub fn show(
     cmd_tx: &UnboundedSender<UiCommand>,
     height: f32,
 ) {
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut server.console_filter)
+                .hint_text("Filter lines")
+                .desired_width(240.0),
+        );
+        ui.checkbox(&mut server.console_warnings_only, "Only warnings and errors");
+        ui.label(
+            RichText::new(format!("{} lines", server.logs.len()))
+                .small()
+                .color(theme::TEXT_DIM),
+        );
+    });
+    ui.add_space(4.0);
+
+    let needle = server.console_filter.trim().to_ascii_lowercase();
+    let warnings_only = server.console_warnings_only;
+
     let frame = egui::Frame::new()
         .fill(theme::BG_CONSOLE)
         .stroke(Stroke::new(1.0, theme::BORDER))
@@ -98,13 +124,29 @@ pub fn show(
             });
         } else {
             let logs = &server.logs;
+            let visible: Vec<usize> = logs
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| matches_filter(entry, &needle, warnings_only))
+                .map(|(index, _)| index)
+                .collect();
+            if visible.is_empty() {
+                ui.centered_and_justified(|ui| {
+                    ui.label(
+                        RichText::new("No lines match the filter.")
+                            .small()
+                            .color(theme::TEXT_FAINT),
+                    );
+                });
+                return;
+            }
             egui::ScrollArea::vertical()
                 .stick_to_bottom(true)
                 .auto_shrink([false, false])
-                .show_rows(ui, ROW_HEIGHT, logs.len(), |ui, range| {
+                .show_rows(ui, ROW_HEIGHT, visible.len(), |ui, range| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    for index in range {
-                        let entry = &logs[index];
+                    for row in range {
+                        let entry = &logs[visible[row]];
                         ui.add(
                             egui::Label::new(
                                 RichText::new(&entry.text)
@@ -225,6 +267,17 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filter_matches_text_and_levels() {
+        let warn = LogEntry { level: LogLevel::Warn, text: "[Server] WARN can not keep up".into() };
+        let plain = LogEntry { level: LogLevel::Plain, text: "Done (2.1s)! For help".into() };
+        assert!(matches_filter(&warn, "keep up", false));
+        assert!(!matches_filter(&plain, "keep up", false));
+        assert!(matches_filter(&plain, "", false));
+        assert!(!matches_filter(&plain, "", true));
+        assert!(matches_filter(&warn, "", true));
+    }
 
     #[test]
     fn circular_buffer_never_exceeds_limit() {
