@@ -4,19 +4,12 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gui.screen.Screen;
-import net.minecraft.client.gui.screen.multiplayer.ConnectScreen;
-import net.minecraft.client.network.ServerAddress;
-import net.minecraft.client.network.ServerInfo;
 import net.minecraft.client.toast.SystemToast;
-import net.minecraft.server.integrated.IntegratedServer;
 import net.minecraft.text.Text;
 
-import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Opt-in experimental in-mod WebRTC/Nostr transport.
@@ -107,10 +100,6 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
                 .filter(server -> server.tailcatAddress() == null)
                 .toList();
         PanelServers.publish(servers);
-        MinecraftClient minecraft = client;
-        if (minecraft != null) {
-            minecraft.execute(() -> refreshCommunityScreen(minecraft));
-        }
     }
 
     /** Starts listening for announcements. Called when the player opens the server list. */
@@ -123,105 +112,6 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
     /** Servers currently announced to this client, without Tailcat addresses. */
     public static List<CommunityServer> listedServers() {
         return servers;
-    }
-
-    /** Connects to a listed server by its WebRTC address; returns false when the address is not one. */
-    public static boolean joinListed(MinecraftClient minecraft, Screen parent, String address) {
-        if (!WebRtcAddress.isValid(address)) {
-            return false;
-        }
-        for (CommunityServer server : servers) {
-            if (WebRtcAddress.of(server).equals(address)) {
-                join(minecraft, parent, server);
-                return true;
-            }
-        }
-        lastError = "That server is no longer listed.";
-        refreshFromNetwork();
-        return true;
-    }
-
-    /** Opens the automatically discovered WebRTC server list when explicitly enabled. */
-    public static void openCommunityServers(MinecraftClient minecraft, Screen parent) {
-        manualStop = false;
-        ensureDirectory();
-        refreshServers();
-        minecraft.setScreen(new WebRtcCommunityServerScreen(parent, servers,
-                Text.literal(communityStatus())));
-    }
-
-    /** Called by the experimental screen so new entries appear without a manual refresh. */
-    public static void refreshCommunityScreen(MinecraftClient minecraft) {
-        AetherCommunityClient.refreshCommunityScreen(minecraft);
-        if (minecraft.currentScreen instanceof WebRtcCommunityServerScreen screen) {
-            screen.update(servers, Text.literal(communityStatus()));
-        }
-    }
-
-    private static String communityStatus() {
-        if (!status.isBlank()) {
-            return status;
-        }
-        if (host != null) {
-            return "Hosting your world through the experimental WebRTC transport.";
-        }
-        if (directory == null) {
-            return "WebRTC discovery is not started.";
-        }
-        return servers.isEmpty() ? "Discovering community servers..." : "";
-    }
-
-    /** Connects to one discovered server without a Tailcat invitation code. */
-    public static void join(MinecraftClient minecraft, Screen parent, CommunityServer server) {
-        CommunityDirectory currentDirectory = ensureDirectory();
-        if (server == null || currentDirectory == null) {
-            return;
-        }
-        final CommunityClientConnection connection;
-        final String key = server.hostKey() + ":" + server.id();
-        synchronized (WebRtcCommunityClient.class) {
-            if (joinInFlight || CONNECTIONS.containsKey(key)) {
-                return;
-            }
-            manualStop = false;
-            joinInFlight = true;
-            try {
-                connection = new CommunityClientConnection(currentDirectory.identity(),
-                        currentDirectory.relay(), server, error -> {
-                            lastError = rootMessage(error);
-                            refreshFromNetwork();
-                        });
-                CONNECTIONS.put(key, connection);
-            } catch (IOException | RuntimeException e) {
-                joinInFlight = false;
-                lastError = "Could not connect to the community server: " + rootMessage(e);
-                return;
-            }
-        }
-
-        connection.ready().orTimeout(30, TimeUnit.SECONDS).whenComplete((port, error) -> {
-            synchronized (WebRtcCommunityClient.class) {
-                joinInFlight = false;
-            }
-            if (error != null) {
-                CONNECTIONS.remove(key, connection);
-                connection.close();
-                lastError = "Could not connect to " + server.name() + ": " + rootMessage(error);
-                refreshFromNetwork();
-                return;
-            }
-            int localPort = port;
-            minecraft.execute(() -> {
-                if (connection.isClosed() || manualStop) {
-                    connection.close();
-                    return;
-                }
-                ServerInfo info = new ServerInfo(server.name(), "127.0.0.1:" + localPort,
-                        ServerInfo.ServerType.OTHER);
-                ConnectScreen.connect(parent, minecraft,
-                        ServerAddress.parse("127.0.0.1:" + localPort), info, false, null);
-            });
-        });
     }
 
     /**
@@ -240,7 +130,7 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
                     currentDirectory.relay(), "AetherPanel WebRTC World", lanPort, error -> {
                         status = error;
                         refreshFromNetwork();
-                    }, null);
+                    });
             if (request != hostGeneration) {
                 created.close();
                 return;
@@ -249,80 +139,10 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
             hostStarting = false;
             status = "";
             created.start();
-            refreshCommunityScreen(minecraft);
         } catch (RuntimeException e) {
             hostStarting = false;
             lastError = "Could not publish the world: " + rootMessage(e);
         }
-    }
-
-    /** Opens the current integrated world to experimental WebRTC players. */
-    public static void hostCurrentWorld(MinecraftClient minecraft) {
-        IntegratedServer server = minecraft.getServer();
-        CommunityDirectory currentDirectory = ensureDirectory();
-        if (server == null) {
-            lastError = "Open a single-player world before hosting it through WebRTC.";
-            return;
-        }
-        if (currentDirectory == null || host != null || hostStarting) {
-            return;
-        }
-        final long request = ++hostGeneration;
-        hostStarting = true;
-        server.execute(() -> {
-            if (request != hostGeneration || !hostStarting) {
-                return;
-            }
-            CommunityWorldListener worldListener = null;
-            try {
-                // Bind only to loopback. Unlike openToLan, this does not start a
-                // LAN announcement or expose the integrated world on the LAN.
-                worldListener = new CommunityWorldListener(server, 0);
-                int port = worldListener.port();
-                CommunityHost created = new CommunityHost(currentDirectory.identity(),
-                        currentDirectory.relay(), "AetherPanel WebRTC World", port, error -> {
-                            status = error;
-                            refreshFromNetwork();
-                        }, worldListener);
-                minecraft.execute(() -> {
-                    if (request != hostGeneration) {
-                        created.close();
-                        return;
-                    }
-                    host = created;
-                    hostStarting = false;
-                    status = "";
-                    // Announce only after the host is visible to the signaling router.
-                    created.start();
-                    refreshCommunityScreen(minecraft);
-                });
-            } catch (IOException | RuntimeException e) {
-                if (worldListener != null) {
-                    worldListener.close();
-                }
-                hostStarting = false;
-                lastError = "Could not publish the world: " + rootMessage(e);
-            }
-        });
-    }
-
-    public static void stopHosting() {
-        closeHost();
-    }
-
-    public static boolean isHosting() {
-        return host != null;
-    }
-
-    private static void closeHost() {
-        hostGeneration++;
-        hostStarting = false;
-        CommunityHost current = host;
-        host = null;
-        if (current != null) {
-            current.close();
-        }
-        refreshFromNetwork();
     }
 
     /** Stops outgoing connections when the user leaves the experimental screen. */

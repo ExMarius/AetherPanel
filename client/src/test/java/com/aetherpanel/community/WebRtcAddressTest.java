@@ -29,11 +29,8 @@ class WebRtcAddressTest {
     }
 
     @Test
-    void keyAndSessionEntriesHaveNoPortAndTailcatEntriesNeedOne() {
-        String address = "webrtc:" + KEY + "/s1";
-        assertTrue(RegistryClient.validAddressAndPort(address, 0));
-        assertFalse(RegistryClient.validAddressAndPort(address, 25565));
-        assertTrue(RegistryClient.validAddressAndPort("tcabcdefghijkl", 25565));
-        assertFalse(RegistryClient.validAddressAndPort("tcabcdefghijkl", 0));
+    void keyAndSessionAddressIsTheOnlyFormUsed() {
+        assertTrue(WebRtcAddress.isValid("webrtc:" + KEY + "/s1"));
+        assertFalse(WebRtcAddress.isValid("tcabcdefghijkl"));
     }
 }

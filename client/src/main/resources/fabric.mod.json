@@ -3,13 +3,12 @@
   "id": "aetherpanel-community",
   "version": "${version}",
   "name": "AetherPanel Community (prototype)",
-  "description": "Tailcat community flow plus opt-in experimental WebRTC/Nostr world hosting.",
+  "description": "Panel servers in the vanilla Multiplayer list, joined over WebRTC without a code.",
   "authors": ["AetherPanel"],
   "license": "MIT",
   "environment": "client",
   "entrypoints": {
     "client": [
-      "com.aetherpanel.community.AetherCommunityClient",
       "com.aetherpanel.community.WebRtcCommunityClient"
     ]
   },

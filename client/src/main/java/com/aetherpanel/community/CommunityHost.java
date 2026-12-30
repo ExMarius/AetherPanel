@@ -25,19 +25,17 @@ final class CommunityHost implements AutoCloseable {
     private final Map<String, HostPeer> peers = new ConcurrentHashMap<>();
     private final Map<String, List<NostrProtocol.Message>> pendingCandidates = new ConcurrentHashMap<>();
     private final Consumer<String> errorListener;
-    private final CommunityWorldListener worldListener;
     private final ScheduledExecutorService scheduler;
     private final AtomicBoolean started = new AtomicBoolean();
     private volatile boolean closed;
 
     CommunityHost(NostrProtocol.Identity identity, NostrRelay relay, String name, int port,
-                  Consumer<String> errorListener, CommunityWorldListener worldListener) {
+                  Consumer<String> errorListener) {
         this.identity = identity;
         this.relay = relay;
         this.name = name;
         this.port = port;
         this.errorListener = errorListener;
-        this.worldListener = worldListener;
         this.scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "aether-community-announce");
             thread.setDaemon(true);
@@ -246,9 +244,6 @@ final class CommunityHost implements AutoCloseable {
         }
         peers.clear();
         pendingCandidates.clear();
-        if (worldListener != null) {
-            worldListener.close();
-        }
     }
 
     private record HostPeer(String remoteKey, String session, WebRtcPeer peer) {
