@@ -2,13 +2,9 @@ package com.aetherpanel.community;
 
 /** A server announced by another AetherPanel Fabric instance. */
 public record CommunityServer(String id, String name, String hostKey, int port, long lastSeen,
-                              String tailcatAddress, NostrProtocol.Status status) {
+                              NostrProtocol.Status status) {
     public CommunityServer(String id, String name, String hostKey, int port, long lastSeen) {
-        this(id, name, hostKey, port, lastSeen, null, null);
-    }
-
-    public CommunityServer(String id, String name, String hostKey, int port, long lastSeen, String tailcatAddress) {
-        this(id, name, hostKey, port, lastSeen, tailcatAddress, null);
+        this(id, name, hostKey, port, lastSeen, null);
     }
 
     public CommunityServer {
@@ -28,6 +24,6 @@ public record CommunityServer(String id, String name, String hostKey, int port, 
     }
 
     public CommunityServer withLastSeen(long seen) {
-        return new CommunityServer(id, name, hostKey, port, seen, tailcatAddress, status);
+        return new CommunityServer(id, name, hostKey, port, seen, status);
     }
 }

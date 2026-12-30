@@ -8,7 +8,6 @@ validare finală.
 | Loc | Varianta | Cod necesar | Status |
 |---|---|---|---|
 | 1 | **WebRTC/Nostr** (în mod, fără cod) | Nu | Implementat, CI verde. **Raportat funcțional de utilizator, cross-network:** hotspot Orange ↔ fibră Digi (raportat, nemăsurat în repo). Nemăsurat: ping, și dacă sesiunea a fost directă sau prin TURN. Plan: `docs/validate-webrtc-nostr-cross-network.md` |
-| 2 | **Tailcat** (`tc...`) | Da | Implementat și default-ul actual. Confirmat ca funcțional (flow-ul de bază). |
 
 ## Variante de încercat mai târziu
 
@@ -25,4 +24,4 @@ Nu sunt începute. Rămân pe listă, în ordinea în care le alege utilizatorul
 ## Regulă de decizie
 
 - Dacă WebRTC trece testul cross-network, rămâne pe primul loc.
-- Dacă nu trece, se încearcă următoarea variantă din listă, iar Tailcat rămâne fallback.
+- Dacă nu trece, se încearcă următoarea variantă din listă. Tailcat a fost scos din cod.

@@ -367,7 +367,7 @@ impl Manager {
             }
         };
         let announcer = match nostr_publish::Announcer::new(
-            nostr_publish::registry_id(id),
+            nostr_publish::listing_id(id),
             self.nostr_relays.clone(),
             identity,
         ) {
@@ -381,7 +381,7 @@ impl Manager {
             }
         };
         // Offers are accepted only while this server is listed (set here, cleared in stop_nostr_announcements).
-        crate::webrtc_bridge::set_target(&nostr_publish::registry_id(id), port);
+        crate::webrtc_bridge::set_target(&nostr_publish::listing_id(id), port);
         let task_announcer = announcer.clone();
         let events = self.events.clone();
         let log_id = id.clone();
@@ -416,7 +416,7 @@ impl Manager {
     }
 
     fn stop_nostr_announcements(&mut self, id: &ServerId) {
-        crate::webrtc_bridge::remove_target(&nostr_publish::registry_id(id));
+        crate::webrtc_bridge::remove_target(&nostr_publish::listing_id(id));
         if let Some((announcer, handle)) = self.nostr_announcers.remove(id) {
             handle.abort();
             // The withdrawal is independent of the aborted announcement loop.

@@ -27,7 +27,7 @@ You do not need to install Java: when no Java 25 is found, the app offers a one-
 - Live console: stdout and stderr, ANSI colors removed, INFO/WARN/ERROR colors, auto-scroll, circular buffer limited to 5000 lines, command input with history (Up / Down).
 - Live RAM/CPU for the Java process of the selected server.
 - Everything blocking (processes, logs, downloads, sysinfo) runs on a separate `tokio` runtime; the UI never blocks. UI and runtime talk through `tokio::sync::mpsc` (UI to runtime) and `crossbeam-channel` (runtime to UI).
-- Community prototype: online servers are published automatically when they reach **Online**. The matching Fabric client in `client/` discovers them automatically on a trusted LAN, with an optional shared HTTP registry. For other networks, the panel provides a Tailcat invitation and the client provides a **Join with code** screen; this flow does not require a Tailscale account. See `docs/community-prototype.md` for security limits.
+- Community prototype: a server can be listed publicly over WebRTC/Nostr (per-server switch, off by default). The matching Fabric client in `client/` shows listed servers as rows in vanilla Multiplayer and connects by click. See `docs/community-prototype.md` for security limits.
 
 Planned next steps (architecture already supports them): server settings tab, file manager and editor, `.zip` backups, more eggs (Purpur, Vanilla, Fabric), plugin/version management.
 
@@ -44,27 +44,23 @@ src/
   files.rs             safe server folder paths, list/read/write/delete
   update.rs            GitHub release check + self-replace update
   server_manager.rs    async actor: child processes, stdin, stdout/stderr, stop/kill/restart, sysinfo, server creation, Java install, file ops, update
-  community.rs         Tailcat child process and output parser (prototype)
-  discovery.rs         automatic LAN announcements for community servers
-  registry.rs          optional HTTP client for the community server registry
   app.rs               AetherApp state, event handling, eframe::App implementation
   ui/
     mod.rs
     theme.rs           dark theme, colors, card frame
     sidebar.rs         server list, New Server button, update banner
     server_view.rs     header, Start/Restart/Stop/Kill, RAM/CPU cards, Console/Files/Community tabs
-    community.rs       Community discovery and Tailcat invitation controls
+    community.rs       Community tab: public listing switch and servers from other panels
     console.rs         circular log buffer, log colors, command input
     files.rs           Files tab, delete confirmation, text editor window
     dialogs.rs         Java 21 install popup, update confirmation and progress
     create_server.rs   New Server dialog + progress window
     folder_picker.rs   small in-app folder browser
 
-client/                 Fabric 1.21.1 client prototype (Tailcat forward + join UI)
-  src/main/java/        Multiplayer server list, registry client and Tailcat process management
-  src/test/java/        Tailcat forward output parser tests
+client/                 Fabric 1.21.1 client prototype (WebRTC servers in vanilla Multiplayer)
+  src/main/java/        Multiplayer rows, WebRTC bridge and Nostr discovery
+  src/test/java/        bridge, Nostr and WebRTC tests
   README.md             client build, install, and test instructions
-registry/               in-memory HTTP registry prototype and tests
 ```
 
 ## Files written on disk

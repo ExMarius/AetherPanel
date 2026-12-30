@@ -19,7 +19,6 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Opt-in experimental in-mod WebRTC/Nostr transport.
- * The Tailcat entry point remains available as the default and fallback flow.
  */
 public final class WebRtcCommunityClient implements ClientModInitializer {
     private static final long UI_POLL_INTERVAL_MS = 2_000L;
@@ -102,9 +101,7 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
     }
 
     private static void refreshServers() {
-        servers = directory == null ? List.of() : directory.entries().stream()
-                .filter(server -> server.tailcatAddress() == null)
-                .toList();
+        servers = directory == null ? List.of() : directory.entries().stream().toList();
         PanelServers.publish(servers);
     }
 
@@ -115,12 +112,12 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
         }
     }
 
-    /** Servers currently announced to this client, without Tailcat addresses. */
+    /** Servers currently announced to this client. */
     public static List<CommunityServer> listedServers() {
         return servers;
     }
 
-    /** Connects to one discovered server without a Tailcat invitation code. */
+    /** Connects to one discovered server. */
     public static void join(MinecraftClient minecraft, Screen parent, CommunityServer server) {
         CommunityDirectory currentDirectory = ensureDirectory();
         if (server == null || currentDirectory == null) {

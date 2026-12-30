@@ -18,7 +18,7 @@ Minecraft/2 PC-uri).
   (`panel-bridge.yml`), refuz pentru server nelistat, și build-ul modului cu testele
   lui (inclusiv: un anunț fără port apare în listă, `CommunityDirectoryTest`).
 
-WebRTC rămâne **opt-in**; Tailcat e default/fallback.
+WebRTC rămâne **opt-in**. Tailcat a fost scos din cod.
 
 Status CI la scrierea acestui text: branch `arena/7730864a-aetherpanel`, commit
 `4253362`, run `52631329909` (success pe Rust tests, Panel linux/windows, Build Fabric
@@ -44,7 +44,7 @@ LAN — trece trivial și nu exercită traversarea NAT.
 
 ## 2. Prerequisite: build client-ului din branch
 
-Asset-urile de release publice sunt cele Tailcat (netestate WebRTC). Pentru #2 ai
+Asset-urile de release publice vechi conțin încă Tailcat (netestate WebRTC). Pentru #2 ai
 nevoie de un JAR client build-uit din branch-ul curent:
 
 ```

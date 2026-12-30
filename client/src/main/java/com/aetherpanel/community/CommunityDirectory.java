@@ -96,7 +96,7 @@ final class CommunityDirectory implements AutoCloseable {
         // Announcements never carry a port or address. WebRTC entries connect by key and
         // session, so the port is 0 (not published) and must not be read from the message.
         CommunityServer server = new CommunityServer(message.session(), message.name(),
-                message.from(), 0, now, null,
+                message.from(), 0, now,
                 NostrProtocol.announcedStatus(event.content()));
         entries.put(key, new TimedEntry(server, now + ENTRY_TTL_MS));
         serverListener.accept(server);

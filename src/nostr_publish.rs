@@ -333,7 +333,7 @@ mod tests {
 /// Stable, URL-safe identifier derived from the panel's server path.
 /// FNV-1a keeps the value bounded even for long server paths and remains the
 /// same for announcement and withdrawal after a restart.
-pub fn registry_id(server_id: &str) -> String {
+pub fn listing_id(server_id: &str) -> String {
     let mut hash = 0xcbf29ce484222325u64;
     for byte in server_id.as_bytes() {
         hash ^= u64::from(*byte);
