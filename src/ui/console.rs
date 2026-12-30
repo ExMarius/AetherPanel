@@ -16,6 +16,9 @@ use crate::{
 const SIDE_WIDTH: f32 = 230.0;
 /// Height of the live graphs under the console.
 const GRAPH_HEIGHT: f32 = 120.0;
+/// Rows above and below the console box: filter line and command line.
+const FILTER_ROW_HEIGHT: f32 = 34.0;
+const INPUT_ROW_HEIGHT: f32 = 50.0;
 
 /// Hard limit of lines kept per server, so RAM can never grow forever.
 pub const MAX_LOG_LINES: usize = 5_000;
@@ -90,30 +93,38 @@ pub fn page(ui: &mut egui::Ui, server: &mut ServerUi, cmd_tx: &UnboundedSender<U
     // Uptime and graphs keep moving while the page is open.
     ui.ctx().request_repaint_after(Duration::from_secs(1));
 
+    // The whole page scrolls, so the graphs stay reachable on small windows.
+    let visible_height = ui.available_height();
     let total_width = ui.available_width();
-    let total_height = ui.available_height();
     let left_width = (total_width - SIDE_WIDTH - 12.0).max(300.0);
-    let console_height = (total_height - GRAPH_HEIGHT - 16.0).max(200.0);
+    // Room left for the console after the filter row, the command row, the graphs and spacing.
+    let console_height = (visible_height - GRAPH_HEIGHT - FILTER_ROW_HEIGHT - INPUT_ROW_HEIGHT - 40.0)
+        .max(260.0);
 
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(left_width);
-            show(ui, server, cmd_tx, console_height);
-        });
-        ui.vertical(|ui| {
-            ui.set_width(SIDE_WIDTH);
-            stat_cards(ui, server);
-        });
-    });
+    egui::ScrollArea::vertical()
+        .max_height(visible_height)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(left_width);
+                    show(ui, server, cmd_tx, console_height);
+                });
+                ui.vertical(|ui| {
+                    ui.set_width(SIDE_WIDTH);
+                    stat_cards(ui, server);
+                });
+            });
 
-    ui.add_space(8.0);
-    let chart_width = ((total_width - 12.0) / 2.0).max(150.0);
-    let ram_max = (server.config.ram_mb as f32)
-        .max(server.ram_history.iter().copied().fold(1.0, f32::max));
-    ui.horizontal(|ui| {
-        chart(ui, "CPU", &server.cpu_history, 100.0, "%", theme::GREEN, chart_width);
-        chart(ui, "RAM", &server.ram_history, ram_max, "MB", theme::ACCENT, chart_width);
-    });
+            ui.add_space(8.0);
+            let chart_width = ((total_width - 12.0) / 2.0).max(150.0);
+            let ram_max = (server.config.ram_mb as f32)
+                .max(server.ram_history.iter().copied().fold(1.0, f32::max));
+            ui.horizontal(|ui| {
+                chart(ui, "CPU", &server.cpu_history, 100.0, "%", theme::GREEN, chart_width);
+                chart(ui, "RAM", &server.ram_history, ram_max, "MB", theme::ACCENT, chart_width);
+            });
+        });
 }
 
 /// Right column of the console page: status, uptime, port, CPU, RAM, disk, Java.
