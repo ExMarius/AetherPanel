@@ -234,6 +234,38 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
         });
     }
 
+    /**
+     * Called when the player opens the world to LAN: the WebRTC host then forwards to that
+     * same local port, so one "Open to LAN" also makes the world available over WebRTC.
+     */
+    public static void hostOpenedLan(MinecraftClient minecraft, int lanPort) {
+        CommunityDirectory currentDirectory = ensureDirectory();
+        if (currentDirectory == null || host != null || hostStarting || lanPort <= 0) {
+            return;
+        }
+        final long request = ++hostGeneration;
+        hostStarting = true;
+        try {
+            CommunityHost created = new CommunityHost(currentDirectory.identity(),
+                    currentDirectory.relay(), "AetherPanel WebRTC World", lanPort, error -> {
+                        status = error;
+                        refreshFromNetwork();
+                    }, null);
+            if (request != hostGeneration) {
+                created.close();
+                return;
+            }
+            host = created;
+            hostStarting = false;
+            status = "";
+            created.start();
+            refreshCommunityScreen(minecraft);
+        } catch (RuntimeException e) {
+            hostStarting = false;
+            lastError = "Could not publish the world: " + rootMessage(e);
+        }
+    }
+
     /** Opens the current integrated world to experimental WebRTC players. */
     public static void hostCurrentWorld(MinecraftClient minecraft) {
         IntegratedServer server = minecraft.getServer();

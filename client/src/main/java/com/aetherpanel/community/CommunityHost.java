@@ -246,7 +246,9 @@ final class CommunityHost implements AutoCloseable {
         }
         peers.clear();
         pendingCandidates.clear();
-        worldListener.close();
+        if (worldListener != null) {
+            worldListener.close();
+        }
     }
 
     private record HostPeer(String remoteKey, String session, WebRtcPeer peer) {
