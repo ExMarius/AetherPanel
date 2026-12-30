@@ -12,8 +12,8 @@ pub const BG_CARD: Color32 = Color32::from_rgb(21, 28, 38);
 pub const BG_CARD_HOVER: Color32 = Color32::from_rgb(30, 41, 59);
 pub const BG_CONSOLE: Color32 = Color32::from_rgb(7, 10, 14);
 pub const BORDER: Color32 = Color32::from_rgb(34, 44, 58);
-pub const ACCENT: Color32 = Color32::from_rgb(59, 130, 246);
-pub const ACCENT_SOFT: Color32 = Color32::from_rgb(30, 58, 110);
+pub const ACCENT: Color32 = Color32::from_rgb(220, 38, 38);
+pub const ACCENT_SOFT: Color32 = Color32::from_rgb(92, 24, 24);
 pub const TEXT: Color32 = Color32::from_rgb(226, 232, 240);
 pub const TEXT_DIM: Color32 = Color32::from_rgb(148, 163, 184);
 pub const TEXT_FAINT: Color32 = Color32::from_rgb(100, 116, 139);
@@ -46,7 +46,7 @@ pub fn apply(ctx: &egui::Context) {
     visuals.extreme_bg_color = BG_CONSOLE;
     visuals.faint_bg_color = BG_CARD;
     visuals.override_text_color = Some(TEXT);
-    visuals.selection.bg_fill = Color32::from_rgb(37, 99, 235);
+    visuals.selection.bg_fill = Color32::from_rgb(185, 28, 28);
     visuals.selection.stroke = Stroke::new(1.0, TEXT);
 
     visuals.widgets.noninteractive.bg_fill = BG_CARD;
