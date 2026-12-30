@@ -147,44 +147,8 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
 
     ui.add_space(8.0);
 
-    // ---- tabs: Console / Files ----
-    ui.horizontal(|ui| {
-        ui.selectable_value(
-            &mut server.tab,
-            ServerTab::Console,
-            RichText::new("Console").strong(),
-        );
-        ui.selectable_value(
-            &mut server.tab,
-            ServerTab::Files,
-            RichText::new("Files").strong(),
-        );
-        ui.selectable_value(
-            &mut server.tab,
-            ServerTab::Players,
-            RichText::new("Players").strong(),
-        );
-        ui.selectable_value(
-            &mut server.tab,
-            ServerTab::Backups,
-            RichText::new("Backups").strong(),
-        );
-        ui.selectable_value(
-            &mut server.tab,
-            ServerTab::Startup,
-            RichText::new("Startup").strong(),
-        );
-        ui.selectable_value(
-            &mut server.tab,
-            ServerTab::Activity,
-            RichText::new("Activity").strong(),
-        );
-        ui.selectable_value(
-            &mut server.tab,
-            ServerTab::Community,
-            RichText::new("Community").strong(),
-        );
-    });
+    // ---- server menu: Pterodactyl-style order, one underline for the open page ----
+    server_nav(ui, &mut server.tab);
     ui.add_space(4.0);
 
     match server.tab {
@@ -220,6 +184,38 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
             crate::ui::community::show(ui, server, &cmd_tx);
         }
     }
+}
+
+/// Pages of one server, in the order of the menu. Only pages that exist are listed.
+const SERVER_PAGES: [(ServerTab, &str); 7] = [
+    (ServerTab::Console, "Console"),
+    (ServerTab::Files, "Files"),
+    (ServerTab::Players, "Players"),
+    (ServerTab::Backups, "Backups"),
+    (ServerTab::Startup, "Startup"),
+    (ServerTab::Activity, "Activity"),
+    (ServerTab::Community, "Community"),
+];
+
+fn server_nav(ui: &mut egui::Ui, current: &mut ServerTab) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        for (tab, label) in SERVER_PAGES {
+            let selected = *current == tab;
+            let response = ui.selectable_value(current, tab, RichText::new(label).strong().color(
+                if selected { theme::TEXT } else { theme::TEXT_DIM },
+            ));
+            if selected {
+                let rect = response.rect;
+                ui.painter().hline(
+                    rect.x_range(),
+                    rect.bottom() + 2.0,
+                    Stroke::new(2.0, theme::ACCENT),
+                );
+            }
+        }
+    });
+    ui.add(egui::Separator::default().spacing(4.0));
 }
 
 fn show_empty(ui: &mut egui::Ui, app: &mut AetherApp) {
