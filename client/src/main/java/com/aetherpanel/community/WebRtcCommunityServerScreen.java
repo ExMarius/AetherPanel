@@ -10,6 +10,10 @@ import java.util.List;
 /** Shows every discovered community server, paginated instead of truncating the list. */
 public final class WebRtcCommunityServerScreen extends Screen {
     private static final int PAGE_SIZE = 6;
+    // Same look as the vanilla Multiplayer rows of panel servers: name, detail line, ping "—".
+    private static final int ROW_HEIGHT = 32;
+    private static final int ROW_GAP = 3;
+    private static final int ROW_WIDTH = 300;
 
     private final Screen parent;
     private List<CommunityServer> servers;
@@ -38,6 +42,80 @@ public final class WebRtcCommunityServerScreen extends Screen {
         return Math.max(1, (servers.size() + PAGE_SIZE - 1) / PAGE_SIZE);
     }
 
+    /** Pause exactly like the screen that opened this one (the Esc menu pauses singleplayer). */
+    @Override
+    public boolean shouldPause() {
+        return parent != null && parent.shouldPause();
+    }
+
+    private int rowsTop() {
+        int center = height / 2;
+        return center - (client != null && client.getServer() != null ? 66 : 86);
+    }
+
+    private int rowLeft() {
+        return width / 2 - ROW_WIDTH / 2;
+    }
+
+    private int rowTop(int index) {
+        return rowsTop() + index * (ROW_HEIGHT + ROW_GAP);
+    }
+
+    @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (button == 0) {
+            int first = page * PAGE_SIZE;
+            int last = Math.min(first + PAGE_SIZE, servers.size());
+            for (int i = first; i < last; i++) {
+                int top = rowTop(i - first);
+                if (mouseX >= rowLeft() && mouseX < rowLeft() + ROW_WIDTH
+                        && mouseY >= top && mouseY < top + ROW_HEIGHT) {
+                    connect(servers.get(i));
+                    return true;
+                }
+            }
+        }
+        return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    private static String detail(CommunityServer entry) {
+        NostrProtocol.Status status = entry.status();
+        if (status == null) {
+            return "Community server";
+        }
+        if (!status.online()) {
+            return "Offline";
+        }
+        String motd = status.motd() == null ? "" : status.motd();
+        String version = status.version() == null ? "" : status.version();
+        StringBuilder line = new StringBuilder();
+        if (!motd.isBlank()) {
+            line.append(motd.length() > 60 ? motd.substring(0, 60) : motd).append("  \u00b7  ");
+        }
+        if (!version.isBlank()) {
+            line.append(version).append("  \u00b7  ");
+        }
+        return line.append(status.players()).append('/').append(status.maxPlayers()).toString();
+    }
+
+    private void drawRows(DrawContext context, int mouseX, int mouseY) {
+        int first = page * PAGE_SIZE;
+        int last = Math.min(first + PAGE_SIZE, servers.size());
+        for (int i = first; i < last; i++) {
+            CommunityServer entry = servers.get(i);
+            int left = rowLeft();
+            int top = rowTop(i - first);
+            boolean hovered = mouseX >= left && mouseX < left + ROW_WIDTH
+                    && mouseY >= top && mouseY < top + ROW_HEIGHT;
+            context.fill(left, top, left + ROW_WIDTH, top + ROW_HEIGHT, hovered ? 0x80808080 : 0x60000000);
+            context.drawText(textRenderer, Text.literal(entry.name()), left + 4, top + 4, 0xFFFFFF, false);
+            context.drawText(textRenderer, Text.literal(detail(entry)), left + 4, top + 16, 0xA0A0A0, false);
+            Text ping = Text.literal("ping \u2014");
+            context.drawText(textRenderer, ping, left + ROW_WIDTH - textRenderer.getWidth(ping) - 4,
+                    top + 4, 0xA0A0A0, false);
+        }
+    }
+
     @Override
     public void tick() {
         WebRtcCommunityClient.refreshCommunityScreen(client);
@@ -61,18 +139,7 @@ public final class WebRtcCommunityServerScreen extends Screen {
                     .build());
         }
 
-        int first = page * PAGE_SIZE;
-        int last = Math.min(first + PAGE_SIZE, servers.size());
-        int y = center - (client != null && client.getServer() != null ? 66 : 86);
-        for (int i = first; i < last; i++) {
-            CommunityServer entry = servers.get(i);
-            addDrawableChild(ButtonWidget.builder(Text.literal(entry.name()),
-                            button -> connect(entry))
-                    .dimensions(width / 2 - 150, y, 300, 20)
-                    .build());
-            y += 23;
-        }
-
+        // Servers are drawn as rows in render() and joined by clicking a row.
         if (pageCount() > 1) {
             int pageY = center + 70;
             ButtonWidget previous = ButtonWidget.builder(Text.literal("Previous"),
@@ -118,6 +185,7 @@ public final class WebRtcCommunityServerScreen extends Screen {
     @Override
     public void render(DrawContext context, int mouseX, int mouseY, float delta) {
         renderBackground(context, mouseX, mouseY, delta);
+        drawRows(context, mouseX, mouseY);
         super.render(context, mouseX, mouseY, delta);
         int center = height / 2;
         context.drawCenteredTextWithShadow(textRenderer, title, width / 2, center - 122, 0xffffff);
