@@ -6,7 +6,8 @@
   "client": [
     "MultiplayerScreenMixin",
     "MultiplayerServerListWidgetMixin",
-    "ServerEntryMixin"
+    "ServerEntryMixin",
+    "GameMenuPauseMixin"
   ],
   "injectors": {
     "defaultRequire": 1

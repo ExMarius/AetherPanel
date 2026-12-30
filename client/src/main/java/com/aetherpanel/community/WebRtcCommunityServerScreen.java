@@ -42,9 +42,12 @@ public final class WebRtcCommunityServerScreen extends Screen {
         return Math.max(1, (servers.size() + PAGE_SIZE - 1) / PAGE_SIZE);
     }
 
-    /** Pause exactly like the screen that opened this one (the Esc menu pauses singleplayer). */
+    /** Pause like the screen that opened this one, unless this world is hosted over WebRTC. */
     @Override
     public boolean shouldPause() {
+        if (WebRtcCommunityClient.isHosting()) {
+            return false;
+        }
         return parent != null && parent.shouldPause();
     }
 
