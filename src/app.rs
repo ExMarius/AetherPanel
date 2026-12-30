@@ -85,6 +85,15 @@ pub struct ServerUi {
     pub activity: VecDeque<String>,
     /// Startup form being edited. None means it is reloaded from the config.
     pub startup_form: Option<crate::ui::server_pages::StartupForm>,
+    /// Backups of this server, newest first.
+    pub backups: Vec<crate::backups::BackupInfo>,
+    /// True once a list was requested, so the tab asks only once when opened.
+    pub backups_requested: bool,
+    /// A backup is being created, restored or deleted.
+    pub backup_busy: bool,
+    pub backup_error: Option<String>,
+    /// Backup waiting for the second click that confirms a restore.
+    pub pending_restore: Option<String>,
 }
 
 /// Activity lines kept per server.
@@ -129,6 +138,11 @@ impl ServerUi {
             console_warnings_only: false,
             activity: VecDeque::new(),
             startup_form: None,
+            backups: Vec::new(),
+            backups_requested: false,
+            backup_busy: false,
+            backup_error: None,
+            pending_restore: None,
         }
     }
 }
@@ -459,6 +473,32 @@ impl AetherApp {
             }
             DaemonEvent::FileChanged { id } => {
                 self.refresh_file_list(&id);
+            }
+            DaemonEvent::BackupsListed { id, backups } => {
+                if let Some(server) = self.server_mut(&id) {
+                    server.backups = backups;
+                }
+            }
+            DaemonEvent::BackupDone { id, message } => {
+                let mut dir = None;
+                if let Some(server) = self.server_mut(&id) {
+                    server.record(message);
+                    server.backup_busy = false;
+                    server.backup_error = None;
+                    server.pending_restore = None;
+                    dir = Some(server.dir.clone());
+                }
+                if let Some(dir) = dir {
+                    let _ = self.cmd_tx.send(UiCommand::ListBackups { id, dir });
+                }
+            }
+            DaemonEvent::BackupFailed { id, message } => {
+                if let Some(server) = self.server_mut(&id) {
+                    server.record(format!("ERROR {message}"));
+                    server.backup_busy = false;
+                    server.backup_error = Some(message);
+                    server.pending_restore = None;
+                }
             }
             DaemonEvent::FileError { id, message } => {
                 let mut handled = false;

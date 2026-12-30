@@ -19,6 +19,7 @@ use tokio::{
 };
 
 use crate::{
+    backups,
     config::{AIKAR_FLAGS, ZGC_FLAGS, save_server_config, slugify, write_base_files},
     files, java, nostr_publish,
     models::*,
@@ -215,6 +216,78 @@ impl Manager {
             }
             UiCommand::SendCommand { id, line } => {
                 self.send_line(&id, &line).await;
+            }
+            UiCommand::ListBackups { id, dir } => {
+                let _ = dir;
+                match backups::backups_dir(&self.data_dir, &id) {
+                    Ok(store) => {
+                        let events = self.events.clone();
+                        tokio::spawn(async move {
+                            match tokio::task::spawn_blocking(move || backups::list(&store)).await {
+                                Ok(Ok(list)) => events.emit(DaemonEvent::BackupsListed { id, backups: list }),
+                                Ok(Err(err)) => events.emit(DaemonEvent::BackupFailed { id, message: format!("{err:#}") }),
+                                Err(err) => events.emit(DaemonEvent::BackupFailed { id, message: err.to_string() }),
+                            }
+                        });
+                    }
+                    Err(err) => self.events.emit(DaemonEvent::BackupFailed { id, message: format!("{err:#}") }),
+                }
+            }
+            UiCommand::CreateBackup { id, dir } => {
+                if self.running.contains_key(&id) {
+                    self.events.emit(DaemonEvent::BackupFailed {
+                        id,
+                        message: "Stop the server before making a backup.".to_string(),
+                    });
+                } else {
+                    match backups::backups_dir(&self.data_dir, &id) {
+                        Ok(store) => {
+                            let events = self.events.clone();
+                            tokio::spawn(async move {
+                                let server_dir = dir.clone();
+                                let result = tokio::task::spawn_blocking(move || backups::create(&server_dir, &store)).await;
+                                match result {
+                                    Ok(Ok(name)) => events.emit(DaemonEvent::BackupDone { id, message: format!("Backup created: {name}") }),
+                                    Ok(Err(err)) => events.emit(DaemonEvent::BackupFailed { id, message: format!("{err:#}") }),
+                                    Err(err) => events.emit(DaemonEvent::BackupFailed { id, message: err.to_string() }),
+                                }
+                            });
+                        }
+                        Err(err) => self.events.emit(DaemonEvent::BackupFailed { id, message: format!("{err:#}") }),
+                    }
+                }
+            }
+            UiCommand::DeleteBackup { id, dir, name } => {
+                let _ = dir;
+                match backups::backups_dir(&self.data_dir, &id).and_then(|store| backups::delete(&store, &name).map(|_| name.clone())) {
+                    Ok(name) => self.events.emit(DaemonEvent::BackupDone { id, message: format!("Backup deleted: {name}") }),
+                    Err(err) => self.events.emit(DaemonEvent::BackupFailed { id, message: format!("{err:#}") }),
+                }
+            }
+            UiCommand::RestoreBackup { id, dir, name } => {
+                if self.running.contains_key(&id) {
+                    self.events.emit(DaemonEvent::BackupFailed {
+                        id,
+                        message: "Stop the server before restoring a backup.".to_string(),
+                    });
+                } else {
+                    match backups::backups_dir(&self.data_dir, &id) {
+                        Ok(store) => {
+                            let events = self.events.clone();
+                            tokio::spawn(async move {
+                                let server_dir = dir.clone();
+                                let restore_name = name.clone();
+                                let result = tokio::task::spawn_blocking(move || backups::restore(&server_dir, &store, &restore_name)).await;
+                                match result {
+                                    Ok(Ok(())) => events.emit(DaemonEvent::BackupDone { id, message: format!("Backup restored: {name}") }),
+                                    Ok(Err(err)) => events.emit(DaemonEvent::BackupFailed { id, message: format!("{err:#}") }),
+                                    Err(err) => events.emit(DaemonEvent::BackupFailed { id, message: err.to_string() }),
+                                }
+                            });
+                        }
+                        Err(err) => self.events.emit(DaemonEvent::BackupFailed { id, message: format!("{err:#}") }),
+                    }
+                }
             }
             UiCommand::SaveStartup { id, dir, config } => {
                 match save_server_config(&dir, &config) {

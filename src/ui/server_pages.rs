@@ -4,19 +4,142 @@ use eframe::egui::{self, RichText};
 
 use crate::{
     app::ServerUi,
-    models::{ServerConfig, UiCommand},
+    models::{ServerConfig, ServerStatus, UiCommand},
     ui::theme,
 };
 
-/// Backups are not implemented yet: archiving needs a zip dependency.
-pub fn backups(ui: &mut egui::Ui) {
+/// Zip backups of the server folder: create, restore (server stopped), delete.
+pub fn backups(
+    ui: &mut egui::Ui,
+    server: &mut ServerUi,
+    cmd_tx: &tokio::sync::mpsc::UnboundedSender<UiCommand>,
+) {
+    if !server.backups_requested {
+        server.backups_requested = true;
+        let _ = cmd_tx.send(UiCommand::ListBackups {
+            id: server.id.clone(),
+            dir: server.dir.clone(),
+        });
+    }
+    let running = server.status != ServerStatus::Offline;
+
     ui.label(RichText::new("Backups").size(18.0).strong().color(theme::TEXT));
-    ui.add_space(6.0);
     ui.label(
-        RichText::new("Backups are not available yet. They need zip support, which comes in a later step.")
-            .small()
-            .color(theme::TEXT_DIM),
+        RichText::new(format!(
+            "Zip copies of the server folder. The last {} are kept.",
+            crate::backups::MAX_BACKUPS
+        ))
+        .small()
+        .color(theme::TEXT_DIM),
     );
+    ui.add_space(8.0);
+
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(
+                !running && !server.backup_busy,
+                egui::Button::new(RichText::new("Create backup").color(eframe::egui::Color32::WHITE)).fill(theme::ACCENT),
+            )
+            .on_disabled_hover_text("Stop the server first.")
+            .clicked()
+        {
+            server.backup_busy = true;
+            server.backup_error = None;
+            let _ = cmd_tx.send(UiCommand::CreateBackup {
+                id: server.id.clone(),
+                dir: server.dir.clone(),
+            });
+        }
+        if ui.button("Refresh").clicked() {
+            let _ = cmd_tx.send(UiCommand::ListBackups {
+                id: server.id.clone(),
+                dir: server.dir.clone(),
+            });
+        }
+        if server.backup_busy {
+            ui.spinner();
+        }
+    });
+    if running {
+        ui.label(
+            RichText::new("The server is running. Stop it to create or restore a backup.")
+                .small()
+                .color(theme::TEXT_FAINT),
+        );
+    }
+    if let Some(error) = &server.backup_error {
+        ui.label(RichText::new(error).small().color(theme::LOG_ERROR));
+    }
+    ui.add_space(8.0);
+
+    if server.backups.is_empty() {
+        ui.label(RichText::new("No backups yet.").small().color(theme::TEXT_FAINT));
+        return;
+    }
+
+    let backups = server.backups.clone();
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        for backup in backups {
+            egui::Frame::new()
+                .fill(theme::BG_CARD)
+                .corner_radius(eframe::egui::CornerRadius::same(6))
+                .inner_margin(eframe::egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&backup.name).color(theme::TEXT));
+                        ui.label(
+                            RichText::new(crate::files::format_size(backup.size))
+                                .small()
+                                .color(theme::TEXT_DIM),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add_enabled(!server.backup_busy, egui::Button::new("Delete").small())
+                                .clicked()
+                            {
+                                server.backup_busy = true;
+                                let _ = cmd_tx.send(UiCommand::DeleteBackup {
+                                    id: server.id.clone(),
+                                    dir: server.dir.clone(),
+                                    name: backup.name.clone(),
+                                });
+                            }
+                            if server.pending_restore.as_deref() == Some(backup.name.as_str()) {
+                                if ui
+                                    .add_enabled(
+                                        !running && !server.backup_busy,
+                                        egui::Button::new(
+                                            RichText::new("Confirm restore").color(theme::LOG_ERROR),
+                                        )
+                                        .small(),
+                                    )
+                                    .clicked()
+                                {
+                                    server.backup_busy = true;
+                                    server.pending_restore = None;
+                                    let _ = cmd_tx.send(UiCommand::RestoreBackup {
+                                        id: server.id.clone(),
+                                        dir: server.dir.clone(),
+                                        name: backup.name.clone(),
+                                    });
+                                }
+                                if ui.small_button("Cancel").clicked() {
+                                    server.pending_restore = None;
+                                }
+                            } else if ui
+                                .add_enabled(!running && !server.backup_busy, egui::Button::new("Restore").small())
+                                .on_disabled_hover_text("Stop the server first.")
+                                .clicked()
+                            {
+                                server.pending_restore = Some(backup.name.clone());
+                            }
+                        });
+                    });
+                });
+            ui.add_space(4.0);
+        }
+    });
 }
 
 /// Editable Startup settings. Values are checked by `apply` before they reach server.toml.

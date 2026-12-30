@@ -203,7 +203,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
             crate::ui::players::show(ui, server, &cmd_tx);
         }
         ServerTab::Backups => {
-            crate::ui::server_pages::backups(ui);
+            crate::ui::server_pages::backups(ui, server, &cmd_tx);
         }
         ServerTab::Startup => {
             crate::ui::server_pages::startup(ui, server, &cmd_tx);

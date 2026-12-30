@@ -175,6 +175,27 @@ pub enum UiCommand {
         line: String,
     },
     /// Turns public listing on or off for one server and saves it in server.toml.
+    /// Lists the zip backups of one server.
+    ListBackups {
+        id: ServerId,
+        dir: PathBuf,
+    },
+    /// Creates a zip backup of the server folder. The server must be stopped.
+    CreateBackup {
+        id: ServerId,
+        dir: PathBuf,
+    },
+    DeleteBackup {
+        id: ServerId,
+        dir: PathBuf,
+        name: String,
+    },
+    /// Replaces the server folder with a backup. The server must be stopped.
+    RestoreBackup {
+        id: ServerId,
+        dir: PathBuf,
+        name: String,
+    },
     /// Saves the Startup settings to server.toml. They apply on the next start.
     SaveStartup {
         id: ServerId,
@@ -321,6 +342,19 @@ pub enum DaemonEvent {
     /// A folder was created, renamed or filled: the list is refreshed, the editor stays open.
     FileChanged {
         id: ServerId,
+    },
+    BackupsListed {
+        id: ServerId,
+        backups: Vec<crate::backups::BackupInfo>,
+    },
+    /// A backup was created, deleted or restored. `message` goes to the activity list.
+    BackupDone {
+        id: ServerId,
+        message: String,
+    },
+    BackupFailed {
+        id: ServerId,
+        message: String,
     },
     FileError {
         id: ServerId,
