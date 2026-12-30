@@ -33,6 +33,7 @@ use tokio::{
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 use crate::{
+    files,
     models::{DaemonEvent, ServerConfig, ServerId, ServerStatus, UiCommand},
     nostr_publish::{Identity, kind_for_topic, relays_from_env, send_to_relay, sign_event},
     remote_directory::{decode_hex, hex, parse_event, verify, ParsedEvent},
@@ -50,6 +51,10 @@ const LOG_KEEP: usize = 300;
 const LOG_SENT: usize = 80;
 const LOG_LINE_MAX: usize = 300;
 const LINE_MAX: usize = 256;
+/// Remote file limits. Replies travel as Nostr events, so they must stay small.
+const REMOTE_TEXT_MAX: usize = 40 * 1024;
+const REMOTE_LIST_MAX: usize = 300;
+const REMOTE_PATH_MAX: usize = 512;
 
 /// What a guest may do on one server. Like Pterodactyl subuser permissions:
 /// `View` is always needed to see a server, the others are granted per server.
@@ -62,16 +67,31 @@ pub enum Perm {
     Console,
     /// Start, restart, stop and force-stop (Pterodactyl: control.start/stop/restart).
     Power,
+    /// Browse folders and open text files (Pterodactyl: file.read, file.read-content).
+    FilesView,
+    /// Create, edit, rename and delete files (Pterodactyl: file.create/update/delete).
+    FilesEdit,
 }
 
+/// Number of permissions, used for checkbox rows in the UI.
+pub const PERM_COUNT: usize = 5;
+
 impl Perm {
-    pub const ALL: [Perm; 3] = [Perm::View, Perm::Console, Perm::Power];
+    pub const ALL: [Perm; PERM_COUNT] = [
+        Perm::View,
+        Perm::Console,
+        Perm::Power,
+        Perm::FilesView,
+        Perm::FilesEdit,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::View => "View console",
             Self::Console => "Send commands",
             Self::Power => "Start / stop",
+            Self::FilesView => "View files",
+            Self::FilesEdit => "Edit files",
         }
     }
 
@@ -80,6 +100,8 @@ impl Perm {
             Self::View => "view",
             Self::Console => "console",
             Self::Power => "power",
+            Self::FilesView => "files_view",
+            Self::FilesEdit => "files_edit",
         }
     }
 }
@@ -97,7 +119,8 @@ impl Role {
     fn perms(self) -> Vec<Perm> {
         match self {
             Self::View => vec![Perm::View],
-            Self::Control => Perm::ALL.to_vec(),
+            // Old "full control" never included files, so it does not start to now.
+            Self::Control => vec![Perm::View, Perm::Console, Perm::Power],
         }
     }
 }
@@ -159,8 +182,12 @@ pub fn clean_grants(grants: Vec<Grant>) -> Result<Vec<Grant>> {
         if perms.is_empty() || cleaned.iter().any(|item| item.server == server) {
             continue;
         }
-        // Like Pterodactyl: any permission on a server also includes seeing it.
+        // Like Pterodactyl: any permission on a server also includes seeing it,
+        // and editing files also includes viewing them.
         perms.push(Perm::View);
+        if perms.contains(&Perm::FilesEdit) {
+            perms.push(Perm::FilesView);
+        }
         perms.sort();
         perms.dedup();
         cleaned.push(Grant { server, perms });
@@ -186,11 +213,33 @@ pub struct ServerInfo {
     pub status: String,
 }
 
+/// One row of the remote file browser.
+#[derive(Clone, Debug, Default)]
+pub struct FileRow {
+    pub name: String,
+    pub rel: String,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+/// A text file the guest opened, with the content the host sent.
+#[derive(Clone, Debug, Default)]
+pub struct OpenFile {
+    pub rel: String,
+    pub content: String,
+}
+
 /// What the guest UI shows for one shared panel.
 #[derive(Clone, Debug, Default)]
 pub struct View {
-    /// Permissions on the open server, as keys: "view", "console", "power".
+    /// Permissions on the open server, as keys: "view", "console", "power", "files_view", "files_edit".
     pub perms: Vec<String>,
+    /// Folder shown in the file browser, relative to the server folder ("" is the top).
+    pub files_path: String,
+    pub files: Vec<FileRow>,
+    pub files_truncated: bool,
+    /// Text file opened in the editor, if any.
+    pub open_file: Option<OpenFile>,
     pub servers: Vec<ServerInfo>,
     pub status: String,
     pub log: Vec<String>,
@@ -601,6 +650,90 @@ fn execute(guest: &Guest, request: &Value) -> Value {
     }
 }
 
+fn perm_keys(perms: &[Perm]) -> Vec<&'static str> {
+    perms.iter().map(|perm| perm.key()).collect()
+}
+
+/// File actions. They touch the disk, so they run async and never hold the host lock
+/// across an await. The folder is the one the panel started the server from.
+async fn execute_files(guest: &Guest, request: &Value) -> Value {
+    let action = request.get("action").and_then(Value::as_str).unwrap_or("");
+    let server = request.get("server").and_then(Value::as_str).unwrap_or("").to_string();
+    let text = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+    let failure = |message: &str| json!({"ok": false, "error": message});
+
+    let needed = match action {
+        "files_list" | "files_read" => Perm::FilesView,
+        "files_write" | "files_mkdir" | "files_rename" | "files_delete" => Perm::FilesEdit,
+        _ => return failure("unknown action"),
+    };
+    if !guest.can(&server, needed) {
+        return failure("you do not have this permission on this server");
+    }
+    let path = text("path");
+    if path.len() > REMOTE_PATH_MAX {
+        return failure("the path is too long");
+    }
+    let dir = {
+        let guard = lock(&HOST);
+        let Some(host) = guard.as_ref() else {
+            return failure("the panel is not ready yet");
+        };
+        match host.servers.get(&server).and_then(|state| state.launch.as_ref()) {
+            Some((dir, _)) => dir.clone(),
+            None => return failure("start this server once from the panel first"),
+        }
+    };
+
+    let outcome: Result<Value> = match action {
+        "files_list" => files::list_dir(&dir, &path).await.map(|entries| {
+            let rows: Vec<Value> = entries
+                .iter()
+                .take(REMOTE_LIST_MAX)
+                .map(|entry| json!({"name": entry.name, "rel": entry.rel, "dir": entry.is_dir, "size": entry.size}))
+                .collect();
+            json!({"entries": rows, "truncated": entries.len() > REMOTE_LIST_MAX})
+        }),
+        "files_read" => read_remote_text(&dir, &path).await.map(|content| json!({"content": content})),
+        "files_write" => {
+            let content = text("content");
+            if content.len() > REMOTE_TEXT_MAX {
+                Err(anyhow!("the text is too large to save remotely (max 40 KB)"))
+            } else if !files::is_text_file(path.rsplit('/').next().unwrap_or("")) {
+                Err(anyhow!("only text files can be edited remotely"))
+            } else {
+                files::write_text_file(&dir, &path, &content).await.map(|()| json!({}))
+            }
+        }
+        "files_mkdir" => files::create_folder(&dir, &path, &text("name")).await.map(|()| json!({})),
+        "files_rename" => files::rename_path(&dir, &path, &text("name")).await.map(|()| json!({})),
+        "files_delete" => files::delete_path(&dir, &path).await.map(|()| json!({})),
+        _ => Err(anyhow!("unknown action")),
+    };
+    match outcome {
+        Ok(extra) => {
+            let mut reply = json!({"ok": true, "perms": perm_keys(&guest.perms_for(&server)), "message": "", "path": path});
+            if let (Some(base), Value::Object(extra)) = (reply.as_object_mut(), extra) {
+                base.extend(extra);
+            }
+            reply
+        }
+        Err(err) => failure(&format!("{err:#}")),
+    }
+}
+
+async fn read_remote_text(dir: &Path, path: &str) -> Result<String> {
+    let name = path.rsplit('/').next().unwrap_or("");
+    if !files::is_text_file(name) {
+        bail!("only text files can be opened remotely");
+    }
+    let text = files::read_text_file(dir, path).await?;
+    if text.len() > REMOTE_TEXT_MAX {
+        bail!("the file is too large to open remotely (max 40 KB)");
+    }
+    Ok(text)
+}
+
 /// Host diagnostics: relays configured, requests answered, time since the last one.
 pub fn host_stats() -> Option<(usize, u64, Option<u64>)> {
     lock(&HOST).as_ref().map(|host| {
@@ -643,7 +776,12 @@ async fn handle_request(event: ParsedEvent) {
         return;
     };
     let req_id = request.get("req").and_then(Value::as_str).unwrap_or("").to_string();
-    let mut reply = execute(&guest, &request);
+    let action = request.get("action").and_then(Value::as_str).unwrap_or("");
+    let mut reply = if action.starts_with("files_") {
+        execute_files(&guest, &request).await
+    } else {
+        execute(&guest, &request)
+    };
     reply["req"] = json!(req_id);
     if let Some(host) = lock(&HOST).as_mut() {
         host.served += 1;
@@ -736,6 +874,11 @@ pub fn remove_shared(host: &str) -> Result<()> {
 /// Sends one request to a shared panel in the background. The result lands in `view()`.
 /// Polls (`list`, `status`) are skipped while the previous one is still waiting.
 pub fn request(host: &str, action: &str, server: &str, line: &str) {
+    request_with(host, action, server, json!({"line": line}));
+}
+
+/// Like `request`, with extra fields such as `path`, `name` or `content`.
+pub fn request_with(host: &str, action: &str, server: &str, extra: Value) {
     let Some(handle) = RUNTIME.get().cloned() else {
         return;
     };
@@ -748,7 +891,7 @@ pub fn request(host: &str, action: &str, server: &str, line: &str) {
             return;
         };
         let view = guest.views.entry(host.to_string()).or_default();
-        let is_poll = matches!(action, "list" | "status");
+        let is_poll = matches!(action, "list" | "status" | "files_list");
         if is_poll && view.busy {
             return;
         }
@@ -758,7 +901,10 @@ pub fn request(host: &str, action: &str, server: &str, line: &str) {
         view.busy = true;
         shared
     };
-    let body = json!({"action": action, "server": server, "line": line});
+    let mut body = json!({"action": action, "server": server});
+    if let (Some(base), Value::Object(extra)) = (body.as_object_mut(), extra) {
+        base.extend(extra);
+    }
     let started = Instant::now();
     handle.spawn(async move {
         let result = ask(&shared, body).await;
@@ -809,6 +955,15 @@ fn forget_pending(req_id: &str) {
     }
 }
 
+fn parse_file_row(value: &Value) -> Option<FileRow> {
+    Some(FileRow {
+        name: value.get("name")?.as_str()?.to_string(),
+        rel: value.get("rel")?.as_str()?.to_string(),
+        is_dir: value.get("dir").and_then(Value::as_bool).unwrap_or(false),
+        size: value.get("size").and_then(Value::as_u64).unwrap_or(0),
+    })
+}
+
 fn parse_server(value: &Value) -> Option<ServerInfo> {
     let id = value.get("id")?.as_str()?.to_string();
     let name = value.get("name").and_then(Value::as_str).unwrap_or(id.as_str()).to_string();
@@ -835,6 +990,17 @@ fn apply_reply(host: &str, elapsed: Duration, result: Result<(usize, Value)>) {
             view.last_error.clear();
             if let Some(perms) = reply.get("perms").and_then(Value::as_array) {
                 view.perms = perms.iter().filter_map(|perm| perm.as_str().map(str::to_string)).collect();
+            }
+            if let Some(entries) = reply.get("entries").and_then(Value::as_array) {
+                view.files = entries.iter().filter_map(parse_file_row).collect();
+                view.files_truncated = reply.get("truncated").and_then(Value::as_bool) == Some(true);
+                if let Some(path) = reply.get("path").and_then(Value::as_str) {
+                    view.files_path = path.to_string();
+                }
+            }
+            if let Some(content) = reply.get("content").and_then(Value::as_str) {
+                let rel = reply.get("path").and_then(Value::as_str).unwrap_or("").to_string();
+                view.open_file = Some(OpenFile { rel, content: content.to_string() });
             }
             if reply.get("ok").and_then(Value::as_bool) == Some(true) {
                 if let Some(message) = reply.get("message").and_then(Value::as_str) {
@@ -969,6 +1135,27 @@ mod tests {
         };
         assert!(guest.can("any", Perm::Power));
         assert!(guest.can("any", Perm::Console));
+    }
+
+    #[test]
+    fn editing_files_also_means_viewing_them() {
+        let cleaned = clean_grants(vec![Grant { server: "a".into(), perms: vec![Perm::FilesEdit] }]).expect("grants");
+        assert!(cleaned[0].perms.contains(&Perm::FilesView));
+        assert!(cleaned[0].perms.contains(&Perm::View));
+        assert!(!cleaned[0].perms.contains(&Perm::Power));
+    }
+
+    #[test]
+    fn old_full_control_does_not_include_files() {
+        let guest = Guest {
+            id: "g".into(),
+            name: "Old".into(),
+            secret: "55".repeat(32),
+            grants: Vec::new(),
+            role: Some(Role::Control),
+        };
+        assert!(!guest.can("any", Perm::FilesEdit));
+        assert!(!guest.can("any", Perm::FilesView));
     }
 
     #[test]

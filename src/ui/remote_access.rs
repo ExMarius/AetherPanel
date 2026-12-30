@@ -8,14 +8,15 @@ use std::{
 };
 
 use eframe::egui::{self, RichText};
+use serde_json::json;
 
 use crate::{
-    remote_access::{self, Grant, Guest, Perm},
+    remote_access::{self, Grant, Guest, PERM_COUNT, Perm, View},
     ui::theme,
 };
 
 /// Server id -> checkboxes, in the order of `Perm::ALL`.
-type Grid = BTreeMap<String, [bool; 3]>;
+type Grid = BTreeMap<String, [bool; PERM_COUNT]>;
 
 const POLL_EVERY: Duration = Duration::from_secs(3);
 
@@ -33,6 +34,28 @@ struct UiState {
     selected_server: Option<String>,
     command: String,
     last_poll: Option<Instant>,
+    /// Polls alternate between status and the file list while a server is open.
+    poll_files: bool,
+    /// File the guest asked to open, and the text in the editor.
+    file_wanted: Option<String>,
+    file_buffer: String,
+    file_buffer_rel: Option<String>,
+    files_new: String,
+    /// Row being renamed: (rel, new name).
+    renaming: Option<(String, String)>,
+    /// Row waiting for a second click to delete.
+    delete_armed: Option<String>,
+}
+
+impl UiState {
+    fn reset_files(&mut self) {
+        self.file_wanted = None;
+        self.file_buffer.clear();
+        self.file_buffer_rel = None;
+        self.files_new.clear();
+        self.renaming = None;
+        self.delete_armed = None;
+    }
 }
 
 static STATE: OnceLock<Mutex<UiState>> = OnceLock::new();
@@ -215,7 +238,15 @@ fn show_remote_panel(ui: &mut egui::Ui, s: &mut UiState, host: &str) {
     if due && !view.busy {
         s.last_poll = Some(Instant::now());
         match s.selected_server.clone() {
-            Some(server) => remote_access::request(host, "status", &server, ""),
+            Some(server) => {
+                let can_files = view.perms.iter().any(|perm| perm == "files_view");
+                if can_files && s.poll_files {
+                    remote_access::request_with(host, "files_list", &server, json!({"path": view.files_path}));
+                } else {
+                    remote_access::request(host, "status", &server, "");
+                }
+                s.poll_files = !s.poll_files;
+            }
             None => remote_access::request(host, "list", "", ""),
         }
     }
@@ -288,6 +319,9 @@ fn show_remote_panel(ui: &mut egui::Ui, s: &mut UiState, host: &str) {
                         s.selected_server = Some(server.id.clone());
                         s.command.clear();
                         s.last_poll = None;
+                        s.poll_files = false;
+                        s.reset_files();
+                        remote_access::request_with(host, "files_list", &server.id, json!({"path": ""}));
                     }
                 });
             }
@@ -342,6 +376,7 @@ fn show_remote_panel(ui: &mut egui::Ui, s: &mut UiState, host: &str) {
                         .color(theme::TEXT_DIM),
                 );
             }
+            show_files(ui, s, host, &server_id, &view);
             egui::ScrollArea::vertical()
                 .max_height(260.0)
                 .stick_to_bottom(true)
@@ -354,6 +389,151 @@ fn show_remote_panel(ui: &mut egui::Ui, s: &mut UiState, host: &str) {
     }
 }
 
+fn parent_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+/// Remote file browser for the open server. Only shown when the guest may view files.
+fn show_files(ui: &mut egui::Ui, s: &mut UiState, host: &str, server: &str, view: &View) {
+    let can_view = view.perms.iter().any(|perm| perm == "files_view");
+    if !can_view {
+        return;
+    }
+    let can_edit = view.perms.iter().any(|perm| perm == "files_edit");
+    let here = view.files_path.clone();
+    let go = |path: &str| {
+        remote_access::request_with(host, "files_list", server, json!({"path": path}));
+    };
+
+    ui.add_space(8.0);
+    ui.label(RichText::new(format!("Files · /{here}")).strong().color(theme::TEXT));
+    ui.horizontal(|ui| {
+        if ui.small_button("Top").clicked() {
+            go("");
+        }
+        if ui.small_button("Up").clicked() {
+            go(parent_of(&here));
+        }
+        if ui.small_button("Refresh").clicked() {
+            go(&here);
+        }
+        if can_edit {
+            ui.add(
+                egui::TextEdit::singleline(&mut s.files_new)
+                    .hint_text("New folder name")
+                    .desired_width(160.0),
+            );
+            if ui.small_button("Create folder").clicked() && !s.files_new.trim().is_empty() {
+                remote_access::request_with(
+                    host,
+                    "files_mkdir",
+                    server,
+                    json!({"path": here, "name": s.files_new.trim()}),
+                );
+                s.files_new.clear();
+            }
+        }
+    });
+    if view.files_truncated {
+        ui.label(RichText::new("Showing the first 300 items.").small().color(theme::TEXT_DIM));
+    }
+
+    egui::ScrollArea::vertical().max_height(220.0).id_salt("remote_files").show(ui, |ui| {
+        if view.files.is_empty() {
+            ui.label(RichText::new("Empty folder.").small().color(theme::TEXT_DIM));
+        }
+        for file in &view.files {
+            ui.horizontal(|ui| {
+                let size = if file.is_dir {
+                    "folder".to_string()
+                } else {
+                    crate::files::format_size(file.size)
+                };
+                let renaming = s.renaming.as_ref().is_some_and(|(rel, _)| *rel == file.rel);
+                if renaming {
+                    if let Some((_, name)) = s.renaming.as_mut() {
+                        ui.add(egui::TextEdit::singleline(name).desired_width(180.0));
+                    }
+                    if ui.small_button("Save name").clicked() {
+                        if let Some((rel, name)) = s.renaming.take() {
+                            remote_access::request_with(host, "files_rename", server, json!({"path": rel, "name": name.trim()}));
+                        }
+                    }
+                    if ui.small_button("Cancel").clicked() {
+                        s.renaming = None;
+                    }
+                    return;
+                }
+                let label = if file.is_dir { format!("{}/", file.name) } else { file.name.clone() };
+                ui.label(RichText::new(label).color(theme::TEXT));
+                ui.label(RichText::new(size).small().color(theme::TEXT_DIM));
+                if file.is_dir {
+                    if ui.small_button("Open").clicked() {
+                        go(&file.rel);
+                    }
+                } else if crate::files::is_text_file(&file.name) && ui.small_button("Edit").clicked() {
+                    s.file_wanted = Some(file.rel.clone());
+                    s.file_buffer_rel = None;
+                    remote_access::request_with(host, "files_read", server, json!({"path": file.rel}));
+                }
+                if can_edit {
+                    if ui.small_button("Rename").clicked() {
+                        s.renaming = Some((file.rel.clone(), file.name.clone()));
+                    }
+                    if s.delete_armed.as_deref() == Some(file.rel.as_str()) {
+                        if ui.small_button("Confirm delete").clicked() {
+                            s.delete_armed = None;
+                            remote_access::request_with(host, "files_delete", server, json!({"path": file.rel}));
+                        }
+                        if ui.small_button("Keep").clicked() {
+                            s.delete_armed = None;
+                        }
+                    } else if ui.small_button("Delete").clicked() {
+                        s.delete_armed = Some(file.rel.clone());
+                    }
+                }
+            });
+        }
+    });
+
+    // Text editor for the file the guest opened.
+    let Some(wanted) = s.file_wanted.clone() else {
+        return;
+    };
+    if let Some(open) = view.open_file.as_ref() {
+        if open.rel == wanted && s.file_buffer_rel.as_deref() != Some(open.rel.as_str()) {
+            s.file_buffer = open.content.clone();
+            s.file_buffer_rel = Some(open.rel.clone());
+        }
+    }
+    ui.add_space(4.0);
+    ui.label(RichText::new(format!("Editing {wanted}")).color(theme::TEXT));
+    if s.file_buffer_rel.is_none() {
+        ui.label(RichText::new("Opening…").small().color(theme::TEXT_DIM));
+    } else {
+        ui.add(
+            egui::TextEdit::multiline(&mut s.file_buffer)
+                .code_editor()
+                .desired_rows(12)
+                .desired_width(f32::INFINITY)
+                .interactive(can_edit),
+        );
+    }
+    ui.horizontal(|ui| {
+        if can_edit && s.file_buffer_rel.is_some() && ui.button("Save file").clicked() {
+            remote_access::request_with(
+                host,
+                "files_write",
+                server,
+                json!({"path": wanted, "content": s.file_buffer}),
+            );
+        }
+        if ui.button("Close editor").clicked() {
+            s.reset_files();
+        }
+    });
+}
+
 /// Checkboxes per server. Every server of this panel gets a row.
 fn perm_grid(ui: &mut egui::Ui, servers: &[(String, String)], grid: &mut Grid) {
     if servers.is_empty() {
@@ -362,7 +542,7 @@ fn perm_grid(ui: &mut egui::Ui, servers: &[(String, String)], grid: &mut Grid) {
     }
     egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
         for (id, name) in servers {
-            let flags = grid.entry(id.clone()).or_insert([false; 3]);
+            let flags = grid.entry(id.clone()).or_insert([false; PERM_COUNT]);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(name.as_str()).color(theme::TEXT));
                 for (index, perm) in Perm::ALL.iter().enumerate() {
@@ -392,7 +572,7 @@ fn grid_from_guest(guest: &Guest, servers: &[(String, String)]) -> Grid {
     servers
         .iter()
         .map(|(id, _)| {
-            let mut flags = [false; 3];
+            let mut flags = [false; PERM_COUNT];
             for (index, perm) in Perm::ALL.iter().enumerate() {
                 flags[index] = guest.can(id, *perm);
             }
