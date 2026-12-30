@@ -12,8 +12,8 @@ use crate::{
     ui::theme,
 };
 
-/// Width of the stat column on the right of the console page.
-const SIDE_WIDTH: f32 = 230.0;
+/// Height of the stat cards row above the console.
+const STATS_ROW_HEIGHT: f32 = 74.0;
 /// Height of the live graphs under the console.
 const GRAPH_HEIGHT: f32 = 120.0;
 /// Rows above and below the console box: filter line and command line.
@@ -88,8 +88,8 @@ pub fn matches_filter(entry: &LogEntry, needle_lower: &str, warnings_only: bool)
     needle_lower.is_empty() || entry.text.to_ascii_lowercase().contains(needle_lower)
 }
 
-/// Console page: console and command row on the left, stat cards on the right,
-/// live CPU and RAM graphs underneath.
+/// Console page, laid out like the mockup: the stat cards in one row on top,
+/// the console and command row full width, live CPU and RAM graphs underneath.
 pub fn page(ui: &mut egui::Ui, server: &mut ServerUi, cmd_tx: &UnboundedSender<UiCommand>) {
     // Uptime and graphs keep moving while the page is open.
     ui.ctx().request_repaint_after(Duration::from_secs(1));
@@ -98,24 +98,18 @@ pub fn page(ui: &mut egui::Ui, server: &mut ServerUi, cmd_tx: &UnboundedSender<U
     // clip its text. The console takes what is left after the other rows.
     let total_width = ui.available_width();
     let total_height = ui.available_height();
-    let left_width = (total_width - SIDE_WIDTH - 12.0).max(300.0);
     let console_height = (total_height
+        - STATS_ROW_HEIGHT
         - GRAPH_HEIGHT
         - FILTER_ROW_HEIGHT
         - INPUT_ROW_HEIGHT
         - GAP_HEIGHT)
         .max(160.0);
 
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(left_width);
-            show(ui, server, cmd_tx, console_height);
-        });
-        ui.vertical(|ui| {
-            ui.set_width(SIDE_WIDTH);
-            stat_cards(ui, server);
-        });
-    });
+    stat_row(ui, server);
+    ui.add_space(6.0);
+
+    show(ui, server, cmd_tx, console_height);
 
     ui.add_space(8.0);
     let chart_width = ((total_width - 12.0) / 2.0).max(150.0);
@@ -127,52 +121,53 @@ pub fn page(ui: &mut egui::Ui, server: &mut ServerUi, cmd_tx: &UnboundedSender<U
     });
 }
 
-/// Right column of the console page: status, uptime, port, CPU, RAM, disk, Java.
-fn stat_cards(ui: &mut egui::Ui, server: &ServerUi) {
+/// Stat cards in one row: status, uptime, port, CPU, RAM, disk, Java.
+fn stat_row(ui: &mut egui::Ui, server: &ServerUi) {
     let running = server.status.is_running();
     let ram_mb = server.ram_bytes as f32 / 1_048_576.0;
     let allocated = server.config.ram_mb.max(1) as f32;
 
-    info_card(
-        ui,
-        "STATUS",
-        server.status.label(),
-        None,
-        theme::status_color(server.status),
-    );
     let uptime = match server.started_at {
         Some(at) => format_uptime(at.elapsed().as_secs()),
         None => "—".to_string(),
     };
-    info_card(ui, "UPTIME", &uptime, None, theme::TEXT_FAINT);
-    info_card(ui, "PORT", &server.config.port.to_string(), None, theme::TEXT_FAINT);
     let cpu = if running { format!("{:.1}%", server.cpu_percent) } else { "—".to_string() };
-    info_card(
-        ui,
-        "CPU",
-        &cpu,
-        running.then(|| (server.cpu_percent / 100.0).clamp(0.0, 1.0)),
-        theme::GREEN,
-    );
     let ram = if running {
         format!("{ram_mb:.0} / {} MB", server.config.ram_mb)
     } else {
         format!("— / {} MB", server.config.ram_mb)
     };
-    info_card(
-        ui,
-        "RAM",
-        &ram,
-        running.then(|| (ram_mb / allocated).clamp(0.0, 1.0)),
-        theme::ACCENT,
-    );
     // Measured in the background; shows "calculating…" until the first result.
     let disk = match server.disk_bytes {
         Some(bytes) => crate::files::format_size(bytes),
         None => "calculating…".to_string(),
     };
-    info_card(ui, "DISK", &disk, None, theme::TEXT_FAINT);
-    info_card(ui, "JAVA", &server.config.java_path, None, theme::TEXT_FAINT);
+    let port = server.config.port.to_string();
+
+    let cards: [(&str, String, Option<f32>, Color32); 7] = [
+        ("STATUS", server.status.label().to_string(), None, theme::status_color(server.status)),
+        ("UPTIME", uptime, None, theme::TEXT_FAINT),
+        ("PORT", port, None, theme::TEXT_FAINT),
+        (
+            "CPU",
+            cpu,
+            running.then(|| (server.cpu_percent / 100.0).clamp(0.0, 1.0)),
+            theme::GREEN,
+        ),
+        (
+            "RAM",
+            ram,
+            running.then(|| (ram_mb / allocated).clamp(0.0, 1.0)),
+            theme::ACCENT,
+        ),
+        ("DISK", disk, None, theme::TEXT_FAINT),
+        ("JAVA", server.config.java_path.clone(), None, theme::TEXT_FAINT),
+    ];
+    ui.columns(cards.len(), |columns| {
+        for (column, (title, value, fraction, color)) in columns.iter_mut().zip(cards) {
+            info_card(column, title, &value, fraction, color);
+        }
+    });
 }
 
 fn info_card(ui: &mut egui::Ui, title: &str, value: &str, fraction: Option<f32>, color: Color32) {
@@ -184,7 +179,6 @@ fn info_card(ui: &mut egui::Ui, title: &str, value: &str, fraction: Option<f32>,
             ui.add(egui::ProgressBar::new(fraction).desired_height(6.0).fill(color));
         }
     });
-    ui.add_space(4.0);
 }
 
 /// One live graph: the newest sample is on the right, `max` is the top edge.
