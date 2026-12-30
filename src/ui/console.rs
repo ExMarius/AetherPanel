@@ -313,7 +313,7 @@ pub fn show(
             // line sits at the bottom edge of the box.
             // Real height of one monospace line. show_rows must use the same value,
             // otherwise the scrolled text stops short of the box.
-            let row_height = ui.fonts(|fonts| fonts.row_height(&FontId::monospace(12.5)));
+            let row_height = ui.ctx().fonts_mut(|fonts| fonts.row_height(&FontId::monospace(12.5)));
             let fits = visible.len() as f32 * row_height <= ui.available_height();
             if fits {
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
