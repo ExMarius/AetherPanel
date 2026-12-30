@@ -175,6 +175,12 @@ pub enum UiCommand {
         line: String,
     },
     /// Turns public listing on or off for one server and saves it in server.toml.
+    /// Saves the Startup settings to server.toml. They apply on the next start.
+    SaveStartup {
+        id: ServerId,
+        dir: PathBuf,
+        config: ServerConfig,
+    },
     SetCommunityPublish {
         id: ServerId,
         dir: PathBuf,

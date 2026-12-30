@@ -83,6 +83,8 @@ pub struct ServerUi {
     pub console_warnings_only: bool,
     /// Recent events of this server (status changes, commands), newest last.
     pub activity: VecDeque<String>,
+    /// Startup form being edited. None means it is reloaded from the config.
+    pub startup_form: Option<crate::ui::server_pages::StartupForm>,
 }
 
 /// Activity lines kept per server.
@@ -126,6 +128,7 @@ impl ServerUi {
             console_filter: String::new(),
             console_warnings_only: false,
             activity: VecDeque::new(),
+            startup_form: None,
         }
     }
 }

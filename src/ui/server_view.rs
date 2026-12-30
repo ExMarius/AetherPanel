@@ -206,7 +206,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
             crate::ui::server_pages::backups(ui);
         }
         ServerTab::Startup => {
-            crate::ui::server_pages::startup(ui, server);
+            crate::ui::server_pages::startup(ui, server, &cmd_tx);
         }
         ServerTab::Activity => {
             crate::ui::server_pages::activity(ui, server);

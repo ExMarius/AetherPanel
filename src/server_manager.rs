@@ -216,6 +216,18 @@ impl Manager {
             UiCommand::SendCommand { id, line } => {
                 self.send_line(&id, &line).await;
             }
+            UiCommand::SaveStartup { id, dir, config } => {
+                match save_server_config(&dir, &config) {
+                    Ok(()) => self.events.emit(DaemonEvent::Log {
+                        id,
+                        line: "[Aether] Startup settings saved. They apply on the next start.".to_string(),
+                    }),
+                    Err(err) => self.events.emit(DaemonEvent::Log {
+                        id,
+                        line: format!("[Aether] ERROR cannot save startup settings: {err:#}"),
+                    }),
+                }
+            }
             UiCommand::SetCommunityPublish { id, dir, enabled } => {
                 self.set_community_publish(id, dir, enabled);
             }

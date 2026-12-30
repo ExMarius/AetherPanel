@@ -2,7 +2,11 @@
 
 use eframe::egui::{self, RichText};
 
-use crate::{app::ServerUi, ui::theme};
+use crate::{
+    app::ServerUi,
+    models::{ServerConfig, UiCommand},
+    ui::theme,
+};
 
 /// Backups are not implemented yet: archiving needs a zip dependency.
 pub fn backups(ui: &mut egui::Ui) {
@@ -15,26 +19,154 @@ pub fn backups(ui: &mut egui::Ui) {
     );
 }
 
-/// Startup settings of the server, read from server.toml (editing comes later).
-pub fn startup(ui: &mut egui::Ui, server: &ServerUi) {
-    let config = &server.config;
+/// Editable Startup settings. Values are checked by `apply` before they reach server.toml.
+#[derive(Debug, Clone, Default)]
+pub struct StartupForm {
+    pub java_path: String,
+    pub ram_mb: String,
+    pub jar_file: String,
+    pub port: String,
+    pub aikar_flags: bool,
+    pub extra_args: String,
+    pub error: Option<String>,
+}
+
+impl StartupForm {
+    pub fn from_config(config: &ServerConfig) -> Self {
+        Self {
+            java_path: config.java_path.clone(),
+            ram_mb: config.ram_mb.to_string(),
+            jar_file: config.jar_file.clone(),
+            port: config.port.to_string(),
+            aikar_flags: config.aikar_flags,
+            extra_args: config.extra_args.join(" "),
+            error: None,
+        }
+    }
+
+    /// Checks the form and returns the new config. Fields the form does not show are kept from `base`.
+    pub fn apply(&self, base: &ServerConfig) -> Result<ServerConfig, String> {
+        let java_path = self.java_path.trim();
+        if java_path.is_empty() {
+            return Err("Java path cannot be empty.".to_string());
+        }
+        let ram_mb: u64 = self
+            .ram_mb
+            .trim()
+            .parse()
+            .map_err(|_| "Memory must be a number of MB.".to_string())?;
+        if !(512..=65_536).contains(&ram_mb) {
+            return Err("Memory must be between 512 and 65536 MB.".to_string());
+        }
+        let jar_file = self.jar_file.trim();
+        if jar_file.is_empty()
+            || jar_file.contains('/')
+            || jar_file.contains('\\')
+            || !jar_file.to_ascii_lowercase().ends_with(".jar")
+        {
+            return Err("Server JAR must be a file name ending in .jar.".to_string());
+        }
+        let port: u16 = self
+            .port
+            .trim()
+            .parse()
+            .map_err(|_| "Port must be a number.".to_string())?;
+        if port == 0 {
+            return Err("Port must be between 1 and 65535.".to_string());
+        }
+        let mut config = base.clone();
+        config.java_path = java_path.to_string();
+        config.ram_mb = ram_mb;
+        config.jar_file = jar_file.to_string();
+        config.port = port;
+        config.aikar_flags = self.aikar_flags;
+        config.extra_args = self.extra_args.split_whitespace().map(str::to_string).collect();
+        Ok(config)
+    }
+}
+
+/// Startup settings of the server. Saved to server.toml; they apply on the next start.
+pub fn startup(
+    ui: &mut egui::Ui,
+    server: &mut ServerUi,
+    cmd_tx: &tokio::sync::mpsc::UnboundedSender<UiCommand>,
+) {
     ui.label(RichText::new("Startup").size(18.0).strong().color(theme::TEXT));
     ui.add_space(6.0);
+
+    let mut form = server
+        .startup_form
+        .take()
+        .unwrap_or_else(|| StartupForm::from_config(&server.config));
+
     egui::Grid::new("startup_grid").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-        row(ui, "Java", &config.java_path);
-        row(ui, "Memory", &format!("{} MB", config.ram_mb));
-        row(ui, "Server JAR", &config.jar_file);
-        row(ui, "Port", &config.port.to_string());
-        row(ui, "Aikar flags", if config.aikar_flags { "on" } else { "off" });
-        row(ui, "Extra arguments", &config.extra_args.join(" "));
-        row(ui, "Server type", &format!("{:?}", config.server_type));
+        ui.label(RichText::new("Java").color(theme::TEXT_DIM));
+        ui.add(egui::TextEdit::singleline(&mut form.java_path).desired_width(380.0));
+        ui.end_row();
+        ui.label(RichText::new("Memory (MB)").color(theme::TEXT_DIM));
+        ui.add(egui::TextEdit::singleline(&mut form.ram_mb).desired_width(120.0));
+        ui.end_row();
+        ui.label(RichText::new("Server JAR").color(theme::TEXT_DIM));
+        ui.add(egui::TextEdit::singleline(&mut form.jar_file).desired_width(260.0));
+        ui.end_row();
+        ui.label(RichText::new("Port").color(theme::TEXT_DIM));
+        ui.add(egui::TextEdit::singleline(&mut form.port).desired_width(120.0));
+        ui.end_row();
+        ui.label(RichText::new("Aikar flags").color(theme::TEXT_DIM));
+        ui.checkbox(&mut form.aikar_flags, "Use Aikar's JVM flags");
+        ui.end_row();
+        ui.label(RichText::new("Extra arguments").color(theme::TEXT_DIM));
+        ui.add(
+            egui::TextEdit::singleline(&mut form.extra_args)
+                .hint_text("separated by spaces")
+                .desired_width(380.0),
+        );
+        ui.end_row();
     });
+
     ui.add_space(8.0);
+    let mut save = false;
+    let mut reset = false;
+    ui.horizontal(|ui| {
+        if ui
+            .add(egui::Button::new(RichText::new("Save").color(eframe::egui::Color32::WHITE)).fill(theme::ACCENT))
+            .clicked()
+        {
+            save = true;
+        }
+        if ui.button("Reset").clicked() {
+            reset = true;
+        }
+    });
+    if let Some(error) = &form.error {
+        ui.label(RichText::new(error).small().color(theme::LOG_ERROR));
+    }
     ui.label(
-        RichText::new("These values come from server.toml in the server folder.")
+        RichText::new("Saved to server.toml in the server folder. Restart the server to apply.")
             .small()
             .color(theme::TEXT_FAINT),
     );
+
+    if reset {
+        form = StartupForm::from_config(&server.config);
+    }
+    if save {
+        match form.apply(&server.config) {
+            Ok(config) => {
+                form.error = None;
+                server.config = config.clone();
+                server.record("Startup settings saved");
+                let _ = cmd_tx.send(UiCommand::SaveStartup {
+                    id: server.id.clone(),
+                    dir: server.dir.clone(),
+                    config,
+                });
+                form = StartupForm::from_config(&server.config);
+            }
+            Err(message) => form.error = Some(message),
+        }
+    }
+    server.startup_form = Some(form);
 }
 
 /// Recent events of the server, newest first.
@@ -56,4 +188,34 @@ fn row(ui: &mut egui::Ui, label: &str, value: &str) {
     ui.label(RichText::new(label).color(theme::TEXT_DIM));
     ui.label(RichText::new(value).color(theme::TEXT));
     ui.end_row();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_form_is_checked_before_saving() {
+        let base = ServerConfig::default();
+        let mut form = StartupForm::from_config(&base);
+        assert!(form.apply(&base).is_ok());
+
+        form.ram_mb = "100".into();
+        assert!(form.apply(&base).is_err());
+        form.ram_mb = "2048".into();
+
+        form.jar_file = "../evil.jar".into();
+        assert!(form.apply(&base).is_err());
+        form.jar_file = "paper.jar".into();
+
+        form.port = "0".into();
+        assert!(form.apply(&base).is_err());
+        form.port = "25570".into();
+
+        form.extra_args = "  -Dfoo=1   -Dbar=2 ".into();
+        let config = form.apply(&base).unwrap();
+        assert_eq!(config.ram_mb, 2048);
+        assert_eq!(config.port, 25570);
+        assert_eq!(config.extra_args, vec!["-Dfoo=1".to_string(), "-Dbar=2".to_string()]);
+    }
 }
