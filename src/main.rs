@@ -8,6 +8,7 @@ mod java;
 mod models;
 mod nip44;
 mod paper;
+mod players;
 mod minecraft_status;
 mod nostr_publish;
 mod remote_directory;

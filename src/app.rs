@@ -26,6 +26,7 @@ const EVENT_CHANNEL_CAPACITY: usize = 16_384;
 pub enum ServerTab {
     Console,
     Files,
+    Players,
     Community,
 }
 
@@ -67,6 +68,8 @@ pub struct ServerUi {
     pub history: Vec<String>,
     pub history_index: Option<usize>,
     pub tab: ServerTab,
+    /// Operators, whitelist and banned players, refreshed while the Players tab is open.
+    pub players: crate::players::PlayerLists,
 }
 
 impl ServerUi {
@@ -83,6 +86,7 @@ impl ServerUi {
             history: Vec::new(),
             history_index: None,
             tab: ServerTab::Console,
+            players: Default::default(),
         }
     }
 }

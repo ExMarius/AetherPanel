@@ -156,6 +156,11 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
         );
         ui.selectable_value(
             &mut server.tab,
+            ServerTab::Players,
+            RichText::new("Players").strong(),
+        );
+        ui.selectable_value(
+            &mut server.tab,
             ServerTab::Community,
             RichText::new("Community").strong(),
         );
@@ -178,6 +183,9 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
                 &cmd_tx,
                 files_height,
             );
+        }
+        ServerTab::Players => {
+            crate::ui::players::show(ui, server, &cmd_tx);
         }
         ServerTab::Community => {
             crate::ui::community::show(ui, server, &cmd_tx);
