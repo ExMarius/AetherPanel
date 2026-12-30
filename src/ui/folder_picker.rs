@@ -3,9 +3,12 @@
 
 use std::path::PathBuf;
 
-use eframe::egui::{self, RichText};
+use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
 
-use crate::{app::AetherApp, ui::theme};
+use crate::{
+    app::AetherApp,
+    ui::{theme, widgets},
+};
 
 pub struct FolderPicker {
     pub current: PathBuf,
@@ -83,15 +86,21 @@ pub fn show(ctx: &egui::Context, app: &mut AetherApp) {
     egui::Window::new("Choose base folder")
         .collapsible(false)
         .resizable(false)
-        .default_width(540.0)
+        .default_width(560.0)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .frame(theme::dialog_frame())
         .show(ctx, |ui| {
-            ui.set_width(540.0);
+            ui.set_width(560.0);
 
             ui.horizontal(|ui| {
-                if ui
-                    .add(egui::Button::new(RichText::new("Up").color(theme::TEXT)))
-                    .clicked()
+                if widgets::button(
+                    ui,
+                    "Up",
+                    widgets::Kind::Secondary,
+                    true,
+                    egui::vec2(56.0, 28.0),
+                )
+                .clicked()
                 {
                     up = true;
                 }
@@ -106,13 +115,13 @@ pub fn show(ctx: &egui::Context, app: &mut AetherApp) {
                 );
             });
 
-            ui.add_space(4.0);
+            ui.add_space(6.0);
 
             egui::Frame::new()
                 .fill(theme::BG_CONSOLE)
-                .stroke(egui::Stroke::new(1.0, theme::BORDER))
-                .corner_radius(egui::CornerRadius::same(6))
-                .inner_margin(egui::Margin::same(6))
+                .stroke(Stroke::new(1.0, theme::BORDER))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(8))
                 .show(ui, |ui| {
                     egui::ScrollArea::vertical()
                         .max_height(260.0)
@@ -137,39 +146,43 @@ pub fn show(ctx: &egui::Context, app: &mut AetherApp) {
                                     .map(|name| name.to_string_lossy().into_owned())
                                     .unwrap_or_default();
                                 let width = ui.available_width();
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new(format!("[dir]  {name}"))
-                                                .color(theme::TEXT),
-                                        )
-                                        .fill(theme::BG_CARD)
-                                        .min_size(egui::vec2(width, 26.0)),
-                                    )
-                                    .clicked()
+                                if widgets::button(
+                                    ui,
+                                    &format!("DIR   {name}"),
+                                    widgets::Kind::Secondary,
+                                    true,
+                                    egui::vec2(width, 28.0),
+                                )
+                                .clicked()
                                 {
                                     navigate = Some(path.clone());
                                 }
+                                ui.add_space(4.0);
                             }
                         });
                 });
 
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("Use this folder").color(egui::Color32::WHITE),
-                        )
-                        .fill(theme::ACCENT),
-                    )
-                    .clicked()
+                if widgets::button(
+                    ui,
+                    "Use this folder",
+                    widgets::Kind::Primary,
+                    true,
+                    egui::vec2(132.0, 32.0),
+                )
+                .clicked()
                 {
                     chosen = Some(picker.current.clone());
                 }
-                if ui
-                    .add(egui::Button::new(RichText::new("Cancel").color(theme::TEXT_DIM)))
-                    .clicked()
+                if widgets::button(
+                    ui,
+                    "Cancel",
+                    widgets::Kind::Secondary,
+                    true,
+                    egui::vec2(84.0, 32.0),
+                )
+                .clicked()
                 {
                     close = true;
                 }

@@ -1,8 +1,12 @@
 //! Popups: Java 25 one-click install, update confirmation and progress.
 
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, Color32, CornerRadius, RichText};
 
-use crate::{app::AetherApp, models::UiCommand, ui::theme};
+use crate::{
+    app::AetherApp,
+    models::UiCommand,
+    ui::{theme, widgets},
+};
 
 pub fn show(ctx: &egui::Context, app: &mut AetherApp) {
     show_java_missing(ctx, app);
@@ -32,16 +36,17 @@ fn show_java_missing(ctx: &egui::Context, app: &mut AetherApp) {
     egui::Window::new("Java 25 required")
         .collapsible(false)
         .resizable(false)
-        .default_width(470.0)
+        .default_width(490.0)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .frame(theme::dialog_frame())
         .show(ctx, |ui| {
-            ui.set_width(470.0);
+            ui.set_width(490.0);
             ui.label(
                 RichText::new(format!("Server: {server_name}"))
                     .strong()
-                    .color(theme::TEXT),
+                    .color(theme::ACCENT_HOVER),
             );
-            ui.add_space(4.0);
+            ui.add_space(8.0);
             ui.label(
                 RichText::new(
                     "Java 25 nu este instalat. AetherPanel îl poate descărca automat (versiune portabilă ultra-ușoară, ~45 MB).",
@@ -56,26 +61,27 @@ fn show_java_missing(ctx: &egui::Context, app: &mut AetherApp) {
                 .small()
                 .color(theme::TEXT_DIM),
             );
-            ui.add_space(10.0);
+            ui.add_space(14.0);
             ui.horizontal(|ui| {
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("Instalează Java 25 & Pornește Serverul")
-                                .color(Color32::WHITE),
-                        )
-                        .fill(theme::ACCENT)
-                        .min_size(egui::vec2(0.0, 32.0)),
-                    )
-                    .clicked()
+                if widgets::button(
+                    ui,
+                    "Instalează Java 25 & Pornește Serverul",
+                    widgets::Kind::Primary,
+                    true,
+                    egui::vec2(0.0, 34.0),
+                )
+                .clicked()
                 {
                     install = true;
                 }
-                if ui
-                    .add(egui::Button::new(
-                        RichText::new("Anulează").color(theme::TEXT_DIM),
-                    ))
-                    .clicked()
+                if widgets::button(
+                    ui,
+                    "Anulează",
+                    widgets::Kind::Secondary,
+                    true,
+                    egui::vec2(88.0, 34.0),
+                )
+                .clicked()
                 {
                     cancel = true;
                 }
@@ -101,20 +107,22 @@ fn progress_window(
     egui::Window::new(title)
         .collapsible(false)
         .resizable(false)
-        .default_width(430.0)
+        .default_width(440.0)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .frame(theme::dialog_frame())
         .show(ctx, |ui| {
-            ui.set_width(430.0);
+            ui.set_width(440.0);
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(RichText::new(text).small().color(theme::TEXT_DIM));
             });
             if let Some(fraction) = fraction {
-                ui.add_space(4.0);
+                ui.add_space(6.0);
                 ui.add(
                     egui::ProgressBar::new(fraction.clamp(0.0, 1.0))
                         .desired_height(8.0)
-                        .fill(theme::ACCENT),
+                        .fill(theme::ACCENT)
+                        .corner_radius(CornerRadius::same(4)),
                 );
             }
         });
@@ -146,12 +154,14 @@ fn show_update_confirm(ctx: &egui::Context, app: &mut AetherApp) {
     egui::Window::new("Update AetherPanel")
         .collapsible(false)
         .resizable(false)
-        .default_width(440.0)
+        .default_width(460.0)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .frame(theme::dialog_frame())
         .show(ctx, |ui| {
-            ui.set_width(440.0);
+            ui.set_width(460.0);
             ui.label(
                 RichText::new(format!("A newer version (v{}) is available.", info.version))
+                    .size(17.0)
                     .strong()
                     .color(theme::TEXT),
             );
@@ -164,33 +174,44 @@ fn show_update_confirm(ctx: &egui::Context, app: &mut AetherApp) {
                 .color(theme::TEXT_DIM),
             );
             if running > 0 {
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(format!(
-                        "Ai {running} server(e) pornite. Actualizarea le va opri înainte de repornire."
-                    ))
-                    .color(theme::AMBER),
-                );
+                ui.add_space(8.0);
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(44, 35, 14))
+                    .stroke(egui::Stroke::new(1.0, theme::AMBER.gamma_multiply(0.45)))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new(format!(
+                                "Ai {running} server(e) pornite. Actualizarea le va opri înainte de repornire."
+                            ))
+                            .small()
+                            .color(theme::AMBER),
+                        );
+                    });
             }
-            ui.add_space(10.0);
+            ui.add_space(14.0);
             ui.horizontal(|ui| {
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("Actualizează acum").color(Color32::WHITE),
-                        )
-                        .fill(theme::ACCENT)
-                        .min_size(egui::vec2(0.0, 32.0)),
-                    )
-                    .clicked()
+                if widgets::button(
+                    ui,
+                    "Actualizează acum",
+                    widgets::Kind::Primary,
+                    true,
+                    egui::vec2(0.0, 34.0),
+                )
+                .clicked()
                 {
                     confirm = true;
                 }
-                if ui
-                    .add(egui::Button::new(
-                        RichText::new("Anulează").color(theme::TEXT_DIM),
-                    ))
-                    .clicked()
+                if widgets::button(
+                    ui,
+                    "Anulează",
+                    widgets::Kind::Secondary,
+                    true,
+                    egui::vec2(88.0, 34.0),
+                )
+                .clicked()
                 {
                     cancel = true;
                 }

@@ -1,14 +1,14 @@
 //! Files tab: file list with folders, sizes, delete, and the built-in text
 //! editor window. All disk work happens on the tokio runtime.
 
-use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
+use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     app::{AetherApp, FileBrowserState, FileEditorState, ServerUi},
     files::{format_size, is_text_file},
     models::{FileEntry, UiCommand},
-    ui::theme,
+    ui::{theme, widgets},
 };
 
 pub fn show(
@@ -42,13 +42,16 @@ pub fn show(
     let mut delete_entry: Option<FileEntry> = None;
 
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
         let can_back = !browser.rel.is_empty();
-        if ui
-            .add_enabled(
-                can_back,
-                egui::Button::new(RichText::new(".. Back").color(theme::TEXT)),
-            )
-            .clicked()
+        if widgets::button(
+            ui,
+            "Back",
+            widgets::Kind::Secondary,
+            can_back,
+            egui::vec2(64.0, 30.0),
+        )
+        .clicked()
         {
             let parent = browser
                 .rel
@@ -69,11 +72,14 @@ pub fn show(
         );
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add(egui::Button::new(
-                    RichText::new("Refresh").color(theme::TEXT_DIM),
-                ))
-                .clicked()
+            if widgets::button(
+                ui,
+                "Refresh",
+                widgets::Kind::Secondary,
+                true,
+                egui::vec2(74.0, 30.0),
+            )
+            .clicked()
             {
                 refresh = true;
             }
@@ -90,8 +96,8 @@ pub fn show(
     let frame = egui::Frame::new()
         .fill(theme::BG_CONSOLE)
         .stroke(Stroke::new(1.0, theme::BORDER))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(8, 8));
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(10, 10));
 
     frame.show(ui, |ui| {
         ui.set_height(height);
@@ -111,14 +117,43 @@ pub fn show(
 
         if browser.entries.is_empty() {
             ui.centered_and_justified(|ui| {
-                ui.label(
-                    RichText::new("This folder is empty.")
-                        .small()
-                        .color(theme::TEXT_FAINT),
-                );
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        RichText::new("This folder is empty.")
+                            .small()
+                            .strong()
+                            .color(theme::TEXT_DIM),
+                    );
+                    ui.label(
+                        RichText::new("Generated files appear here after the server starts.")
+                            .size(10.5)
+                            .color(theme::TEXT_FAINT),
+                    );
+                });
             });
             return;
         }
+
+        // ---- column labels ----
+        ui.horizontal(|ui| {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("NAME")
+                    .size(9.5)
+                    .strong()
+                    .color(theme::TEXT_FAINT),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(78.0);
+                ui.label(
+                    RichText::new("SIZE")
+                        .size(9.5)
+                        .strong()
+                        .color(theme::TEXT_FAINT),
+                );
+            });
+        });
+        ui.add_space(2.0);
 
         let entries = browser.entries.clone();
         egui::ScrollArea::vertical()
@@ -133,19 +168,30 @@ pub fn show(
 
                     egui::Frame::new()
                         .fill(theme::BG_CARD)
-                        .corner_radius(CornerRadius::same(6))
+                        .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
+                        .corner_radius(CornerRadius::same(7))
                         .inner_margin(Margin::symmetric(10, 5))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                let (badge, badge_color) = if is_dir {
-                                    ("DIR", theme::AMBER)
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let badge_color = if is_dir {
+                                    theme::AMBER
                                 } else {
-                                    ("FILE", theme::TEXT_FAINT)
+                                    theme::ACCENT_HOVER
                                 };
-                                ui.label(
-                                    RichText::new(badge).small().strong().color(badge_color),
-                                );
+                                egui::Frame::new()
+                                    .fill(badge_color.gamma_multiply(0.12))
+                                    .corner_radius(CornerRadius::same(4))
+                                    .inner_margin(Margin::symmetric(5, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(if is_dir { "DIR" } else { "FILE" })
+                                                .size(9.5)
+                                                .strong()
+                                                .color(badge_color),
+                                        );
+                                    });
 
                                 let display_name = if is_dir {
                                     format!("{name} /")
@@ -191,6 +237,7 @@ pub fn show(
                                             delete_entry = Some(entry_for_delete);
                                         }
                                         if !is_dir {
+                                            ui.add_space(6.0);
                                             ui.label(
                                                 RichText::new(format_size(entry.size))
                                                     .small()
@@ -201,7 +248,7 @@ pub fn show(
                                 );
                             });
                         });
-                    ui.add_space(4.0);
+                    ui.add_space(5.0);
                 }
             });
     });
@@ -274,42 +321,55 @@ pub fn show_delete_confirm(ctx: &egui::Context, app: &mut AetherApp) {
     egui::Window::new("Delete")
         .collapsible(false)
         .resizable(false)
-        .default_width(380.0)
+        .default_width(400.0)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .frame(theme::dialog_frame())
         .show(ctx, |ui| {
-            ui.set_width(380.0);
+            ui.set_width(400.0);
+            ui.label(
+                RichText::new("Delete this entry?")
+                    .size(17.0)
+                    .strong()
+                    .color(theme::TEXT),
+            );
+            ui.add_space(4.0);
             ui.label(
                 RichText::new(format!(
-                    "Delete {} '{}'?",
-                    if entry.is_dir { "folder" } else { "file" },
+                    "{} '{}'",
+                    if entry.is_dir { "Folder" } else { "File" },
                     entry.name
                 ))
                 .strong()
-                .color(theme::TEXT),
+                .color(theme::TEXT_DIM),
             );
             if entry.is_dir {
                 ui.label(
                     RichText::new("Everything inside the folder will be deleted.")
                         .small()
-                        .color(theme::TEXT_DIM),
+                        .color(theme::AMBER),
                 );
             }
-            ui.add_space(8.0);
+            ui.add_space(12.0);
             ui.horizontal(|ui| {
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new("Delete").color(Color32::WHITE))
-                            .fill(theme::RED),
-                    )
-                    .clicked()
+                if widgets::button(
+                    ui,
+                    "Delete",
+                    widgets::Kind::Danger,
+                    true,
+                    egui::vec2(88.0, 32.0),
+                )
+                .clicked()
                 {
                     confirm = true;
                 }
-                if ui
-                    .add(egui::Button::new(
-                        RichText::new("Cancel").color(theme::TEXT_DIM),
-                    ))
-                    .clicked()
+                if widgets::button(
+                    ui,
+                    "Cancel",
+                    widgets::Kind::Secondary,
+                    true,
+                    egui::vec2(84.0, 32.0),
+                )
+                .clicked()
                 {
                     cancel = true;
                 }
@@ -354,9 +414,10 @@ pub fn show_editor(ctx: &egui::Context, app: &mut AetherApp) {
     egui::Window::new(title)
         .collapsible(false)
         .resizable(true)
-        .default_size([760.0, 540.0])
+        .default_size([780.0, 560.0])
         .min_size([520.0, 320.0])
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .frame(theme::dialog_frame())
         .show(ctx, |ui| {
             ui.set_min_width(520.0);
             ui.horizontal(|ui| {
@@ -368,24 +429,26 @@ pub fn show_editor(ctx: &egui::Context, app: &mut AetherApp) {
                             .color(theme::TEXT_DIM),
                     );
                 } else {
-                    if ui
-                        .add_enabled(
-                            !editor.saving && server_dir.is_some(),
-                            egui::Button::new(RichText::new("Save").color(Color32::WHITE))
-                                .fill(theme::ACCENT)
-                                .min_size(egui::vec2(78.0, 30.0)),
-                        )
-                        .clicked()
+                    if widgets::button(
+                        ui,
+                        "Save",
+                        widgets::Kind::Primary,
+                        !editor.saving && server_dir.is_some(),
+                        egui::vec2(78.0, 30.0),
+                    )
+                    .clicked()
                     {
                         save = true;
                     }
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Close").color(theme::TEXT_DIM))
-                                .min_size(egui::vec2(78.0, 30.0)),
-                        )
-                        .on_hover_text("Close the editor (unsaved changes are lost)")
-                        .clicked()
+                    if widgets::button(
+                        ui,
+                        "Close",
+                        widgets::Kind::Secondary,
+                        true,
+                        egui::vec2(78.0, 30.0),
+                    )
+                    .on_hover_text("Close the editor (unsaved changes are lost)")
+                    .clicked()
                     {
                         close = true;
                     }
@@ -403,6 +466,7 @@ pub fn show_editor(ctx: &egui::Context, app: &mut AetherApp) {
                         ui.label(
                             RichText::new("Modified - not saved")
                                 .small()
+                                .strong()
                                 .color(theme::AMBER),
                         );
                     } else {
@@ -412,20 +476,28 @@ pub fn show_editor(ctx: &egui::Context, app: &mut AetherApp) {
             });
 
             if let Some(error) = &editor.error {
+                ui.add_space(2.0);
                 ui.label(RichText::new(error).small().color(theme::LOG_ERROR));
             }
 
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             if !editor.loading {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
+                egui::Frame::new()
+                    .fill(theme::BG_CONSOLE)
+                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(8))
                     .show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(&mut editor.content)
-                                .code_editor()
-                                .desired_width(f32::INFINITY)
-                                .desired_rows(24),
-                        );
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut editor.content)
+                                        .code_editor()
+                                        .desired_width(f32::INFINITY)
+                                        .desired_rows(24),
+                                );
+                            });
                     });
             }
         });

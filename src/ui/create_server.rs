@@ -3,13 +3,13 @@
 
 use std::path::Path;
 
-use eframe::egui::{self, RichText};
+use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 
 use crate::{
     app::AetherApp,
     config::slugify,
     models::{CreateRequest, ServerType},
-    ui::theme,
+    ui::{theme, widgets},
 };
 
 pub struct CreateDialog {
@@ -66,154 +66,183 @@ pub fn show(ctx: &egui::Context, app: &mut AetherApp) {
         egui::Window::new("New Server")
             .collapsible(false)
             .resizable(false)
-            .default_width(480.0)
+            .default_width(540.0)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .frame(theme::dialog_frame())
             .show(ctx, |ui| {
-                ui.set_width(480.0);
+                ui.set_width(540.0);
 
-                ui.label(RichText::new("Server name").small().color(theme::TEXT_DIM));
-                ui.add(
-                    egui::TextEdit::singleline(&mut dialog.name)
-                        .hint_text("e.g. Survival SMP")
-                        .desired_width(f32::INFINITY),
-                );
-
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("Memory (RAM)").small().color(theme::TEXT_DIM));
-                        ui.add(
-                            egui::DragValue::new(&mut dialog.ram_mb)
-                                .range(256..=65_536)
-                                .speed(128)
-                                .suffix(" MB"),
-                        );
-                    });
-                    ui.add_space(18.0);
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("Port").small().color(theme::TEXT_DIM));
-                        ui.add(
-                            egui::DragValue::new(&mut dialog.port)
-                                .range(1..=65_535)
-                                .speed(1),
-                        );
-                    });
-                });
-
-                ui.add_space(6.0);
                 ui.label(
-                    RichText::new("Server folder")
+                    RichText::new("Set the basics now. You can edit server.toml later.")
                         .small()
                         .color(theme::TEXT_DIM),
                 );
-                ui.horizontal(|ui| {
-                    let width = (ui.available_width() - 92.0).max(120.0);
+                ui.add_space(10.0);
+
+                section(ui, "GENERAL", |ui| {
+                    field_label(ui, "Server name");
                     ui.add(
-                        egui::TextEdit::singleline(&mut dialog.base_dir).desired_width(width),
+                        egui::TextEdit::singleline(&mut dialog.name)
+                            .hint_text("e.g. Survival SMP")
+                            .desired_width(f32::INFINITY),
                     );
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Browse...").color(theme::TEXT))
-                                .min_size(egui::vec2(84.0, 30.0)),
+
+                    ui.add_space(9.0);
+                    let half = ((ui.available_width() - 16.0) / 2.0).max(120.0);
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(half);
+                            field_label(ui, "Memory (RAM)");
+                            ui.add(
+                                egui::DragValue::new(&mut dialog.ram_mb)
+                                    .range(256..=65_536)
+                                    .speed(128)
+                                    .suffix(" MB"),
+                            );
+                        });
+                        ui.add_space(16.0);
+                        ui.vertical(|ui| {
+                            ui.set_width(half);
+                            field_label(ui, "Port");
+                            ui.add(
+                                egui::DragValue::new(&mut dialog.port)
+                                    .range(1..=65_535)
+                                    .speed(1),
+                            );
+                        });
+                    });
+
+                    ui.add_space(9.0);
+                    field_label(ui, "Server folder");
+                    ui.horizontal(|ui| {
+                        let width = (ui.available_width() - 92.0).max(120.0);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut dialog.base_dir)
+                                .desired_width(width),
+                        );
+                        if widgets::button(
+                            ui,
+                            "Browse...",
+                            widgets::Kind::Secondary,
+                            true,
+                            egui::vec2(84.0, 30.0),
                         )
                         .clicked()
-                    {
-                        browse = true;
-                    }
+                        {
+                            browse = true;
+                        }
+                    });
+                    let preview_name = if dialog.name.trim().is_empty() {
+                        "server"
+                    } else {
+                        dialog.name.trim()
+                    };
+                    ui.label(
+                        RichText::new(format!(
+                            "New server folder: <chosen folder>/{}",
+                            slugify(preview_name)
+                        ))
+                        .size(10.5)
+                        .color(theme::TEXT_FAINT),
+                    );
                 });
 
-                let preview_name = if dialog.name.trim().is_empty() {
-                    "server"
-                } else {
-                    dialog.name.trim()
-                };
-                ui.label(
-                    RichText::new(format!(
-                        "New server folder: <chosen folder>/{}",
-                        slugify(preview_name)
-                    ))
-                    .small()
-                    .color(theme::TEXT_FAINT),
-                );
-
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new("Server type")
+                section(ui, "SERVER TYPE", |ui| {
+                    let gap = 10.0;
+                    let card_width = ((ui.available_width() - gap) / 2.0).max(140.0);
+                    ui.horizontal(|ui| {
+                        type_card(
+                            ui,
+                            card_width,
+                            &mut dialog.server_type,
+                            ServerType::Paper,
+                            "Paper",
+                            "Latest PaperMC build. server.jar and EULA are prepared automatically.",
+                        );
+                        ui.add_space(gap);
+                        type_card(
+                            ui,
+                            card_width,
+                            &mut dialog.server_type,
+                            ServerType::Basic,
+                            "Basic",
+                            "Empty structure with eula.txt and server.properties only.",
+                        );
+                    });
+                    ui.add_space(8.0);
+                    ui.checkbox(
+                        &mut dialog.aikar_flags,
+                        RichText::new(
+                            "Use Aikar's flags (G1GC) instead of the default ZGC flags",
+                        )
                         .small()
                         .color(theme::TEXT_DIM),
-                );
-                ui.horizontal(|ui| {
-                    ui.selectable_value(
-                        &mut dialog.server_type,
-                        ServerType::Paper,
-                        "Paper (latest)",
-                    );
-                    ui.selectable_value(
-                        &mut dialog.server_type,
-                        ServerType::Basic,
-                        "Basic (empty structure)",
                     );
                 });
-                ui.label(
-                    RichText::new(match dialog.server_type {
-                        ServerType::Paper => {
-                            "Downloads the latest PaperMC build as server.jar and accepts eula.txt automatically."
-                        }
-                        ServerType::Basic => {
-                            "Creates eula.txt and server.properties only. Add your own server.jar before starting."
-                        }
-                    })
-                    .small()
-                    .color(theme::TEXT_FAINT),
-                );
 
-                ui.add_space(6.0);
-                ui.checkbox(
-                    &mut dialog.aikar_flags,
-                    "Use Aikar's flags (G1GC) instead of the default Generational ZGC flags",
-                );
-
-                ui.collapsing("Advanced", |ui| {
-                    ui.label(RichText::new("Java executable").small().color(theme::TEXT_DIM));
+                egui::CollapsingHeader::new(
+                    RichText::new("Advanced options")
+                        .small()
+                        .strong()
+                        .color(theme::TEXT_DIM),
+                )
+                .show(ui, |ui| {
+                    field_label(ui, "Java executable");
                     ui.add(
                         egui::TextEdit::singleline(&mut dialog.java_path)
                             .hint_text("java")
                             .desired_width(f32::INFINITY),
                     );
                     ui.label(
-                        RichText::new("Use the full path if 'java' is not in PATH (e.g. C:\\Program Files\\Java\\bin\\java.exe).")
-                            .small()
-                            .color(theme::TEXT_FAINT),
+                        RichText::new(
+                            "Use the full path if 'java' is not in PATH (e.g. C:\\Program Files\\Java\\bin\\java.exe).",
+                        )
+                        .size(10.5)
+                        .color(theme::TEXT_FAINT),
                     );
                 });
 
                 if let Some(error) = &dialog.error {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(error).color(theme::LOG_ERROR));
+                    ui.add_space(8.0);
+                    egui::Frame::new()
+                        .fill(Color32::from_rgb(48, 20, 24))
+                        .stroke(Stroke::new(1.0, theme::RED.gamma_multiply(0.45)))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(RichText::new(error).small().color(theme::LOG_ERROR));
+                        });
                 }
 
-                ui.add_space(8.0);
+                ui.add_space(12.0);
                 ui.separator();
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Create Server").color(egui::Color32::WHITE),
-                            )
-                            .fill(theme::ACCENT)
-                            .min_size(egui::vec2(120.0, 32.0)),
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if widgets::button(
+                            ui,
+                            "Cancel",
+                            widgets::Kind::Secondary,
+                            true,
+                            egui::vec2(88.0, 34.0),
                         )
                         .clicked()
-                    {
-                        submit = true;
-                    }
-                    if ui
-                        .add(egui::Button::new(RichText::new("Cancel").color(theme::TEXT_DIM)))
+                        {
+                            cancel = true;
+                        }
+                        if widgets::button(
+                            ui,
+                            "Create Server",
+                            widgets::Kind::Primary,
+                            true,
+                            egui::vec2(128.0, 34.0),
+                        )
                         .clicked()
-                    {
-                        cancel = true;
-                    }
+                        {
+                            submit = true;
+                        }
+                    });
                 });
             });
     }
@@ -240,6 +269,95 @@ pub fn show(ctx: &egui::Context, app: &mut AetherApp) {
     }
 }
 
+fn section(ui: &mut egui::Ui, title: &str, add_contents: impl FnOnce(&mut egui::Ui)) {
+    ui.label(
+        RichText::new(title)
+            .size(10.5)
+            .strong()
+            .color(theme::TEXT_FAINT),
+    );
+    ui.add_space(4.0);
+    egui::Frame::new()
+        .fill(theme::BG_CARD)
+        .stroke(Stroke::new(1.0, theme::BORDER_SOFT))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add_contents(ui);
+        });
+    ui.add_space(10.0);
+}
+
+fn field_label(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).small().color(theme::TEXT_DIM));
+}
+
+fn type_card(
+    ui: &mut egui::Ui,
+    width: f32,
+    selected: &mut ServerType,
+    value: ServerType,
+    title: &str,
+    description: &str,
+) {
+    let active = *selected == value;
+    let fill = if active {
+        theme::ACCENT_SOFT
+    } else {
+        theme::BG_CONSOLE
+    };
+    let stroke = Stroke::new(
+        1.0,
+        if active {
+            theme::ACCENT
+        } else {
+            theme::BORDER
+        },
+    );
+    let response = egui::Frame::new()
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(10, 9))
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width((width - 22.0).max(80.0));
+                ui.set_min_height(58.0);
+                ui.horizontal(|ui| {
+                    let color = if active {
+                        theme::ACCENT_HOVER
+                    } else {
+                        theme::TEXT_DIM
+                    };
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                    ui.painter()
+                        .circle_stroke(rect.center(), 4.0, Stroke::new(1.5, color));
+                    if active {
+                        ui.painter().circle_filled(rect.center(), 2.0, color);
+                    }
+                    ui.label(
+                        RichText::new(title)
+                            .strong()
+                            .color(if active { theme::TEXT } else { theme::TEXT_DIM }),
+                    );
+                });
+                ui.label(
+                    RichText::new(description)
+                        .size(10.5)
+                        .color(theme::TEXT_FAINT),
+                );
+            });
+        })
+        .response
+        .interact(egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.clicked() {
+        *selected = value;
+    }
+}
+
 fn show_progress(ctx: &egui::Context, app: &AetherApp) {
     let Some(creating) = app.creating.as_ref() else {
         return;
@@ -248,10 +366,11 @@ fn show_progress(ctx: &egui::Context, app: &AetherApp) {
     egui::Window::new("Creating server")
         .collapsible(false)
         .resizable(false)
-        .default_width(420.0)
+        .default_width(430.0)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .frame(theme::dialog_frame())
         .show(ctx, |ui| {
-            ui.set_width(420.0);
+            ui.set_width(430.0);
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(

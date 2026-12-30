@@ -20,6 +20,8 @@ use crate::{
 };
 
 const EVENT_CHANNEL_CAPACITY: usize = 16_384;
+/// Number of resource samples kept for the CPU/RAM sparklines.
+const RESOURCE_HISTORY: usize = 60;
 
 /// Tab selected in the main area of a server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +64,9 @@ pub struct ServerUi {
     pub status: ServerStatus,
     pub cpu_percent: f32,
     pub ram_bytes: u64,
+    /// Recent CPU percentages and RAM usage (MB) for the stat card charts.
+    pub cpu_history: VecDeque<f32>,
+    pub ram_history: VecDeque<f32>,
     pub logs: VecDeque<LogEntry>,
     pub input: String,
     pub history: Vec<String>,
@@ -82,6 +87,8 @@ impl ServerUi {
             status: ServerStatus::Offline,
             cpu_percent: 0.0,
             ram_bytes: 0,
+            cpu_history: VecDeque::new(),
+            ram_history: VecDeque::new(),
             logs: VecDeque::new(),
             input: String::new(),
             history: Vec::new(),
@@ -327,6 +334,8 @@ impl AetherApp {
                         server.community_invite = None;
                         server.community_loading = false;
                         server.community_auto_started = false;
+                        server.cpu_history.clear();
+                        server.ram_history.clear();
                     }
                 }
             }
@@ -338,6 +347,16 @@ impl AetherApp {
                 if let Some(server) = self.server_mut(&id) {
                     server.cpu_percent = cpu_percent;
                     server.ram_bytes = ram_bytes;
+                    server.cpu_history.push_back(cpu_percent.clamp(0.0, 100.0));
+                    if server.cpu_history.len() > RESOURCE_HISTORY {
+                        server.cpu_history.pop_front();
+                    }
+                    server
+                        .ram_history
+                        .push_back((ram_bytes as f64 / 1_048_576.0) as f32);
+                    if server.ram_history.len() > RESOURCE_HISTORY {
+                        server.ram_history.pop_front();
+                    }
                 }
             }
             DaemonEvent::Error { id, message } => {
@@ -527,12 +546,12 @@ impl eframe::App for AetherApp {
 
         egui::Panel::left("aether_sidebar")
             .resizable(false)
-            .exact_size(284.0)
+            .exact_size(292.0)
             .show_separator_line(true)
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG_PANEL)
-                    .inner_margin(egui::Margin::symmetric(14, 14)),
+                    .inner_margin(egui::Margin::symmetric(14, 16)),
             )
             .show(ui, |ui| {
                 crate::ui::sidebar::show(ui, self);
@@ -542,7 +561,7 @@ impl eframe::App for AetherApp {
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG_MAIN)
-                    .inner_margin(egui::Margin::symmetric(20, 16)),
+                    .inner_margin(egui::Margin::symmetric(22, 18)),
             )
             .show(ui, |ui| {
                 crate::ui::server_view::show(ui, self);
