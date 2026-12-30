@@ -53,7 +53,11 @@ pub fn show(
             .raw
             .dropped_files
             .iter()
-            .filter_map(|file| file.path().map(|path| path.to_path_buf()))
+            .filter_map(|file| {
+            // Files dropped without a path (bytes only) cannot be copied; skip them.
+            let path = file.path().to_path_buf();
+            (!path.as_os_str().is_empty()).then_some(path)
+        })
             .collect()
     });
 
