@@ -1,16 +1,21 @@
 //! Console tab: circular log buffer (max 5000 lines), colored log levels,
 //! auto-scroll and a command input wired to the server stdin.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Duration};
 
-use eframe::egui::{self, Color32, FontId, Margin, RichText, Stroke};
+use eframe::egui::{self, Color32, CornerRadius, FontId, Margin, Pos2, RichText, Stroke};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
-    app::ServerUi,
+    app::{GRAPH_POINTS, ServerUi},
     models::{ServerStatus, UiCommand},
     ui::theme,
 };
+
+/// Width of the stat column on the right of the console page.
+const SIDE_WIDTH: f32 = 230.0;
+/// Height of the live graphs under the console.
+const GRAPH_HEIGHT: f32 = 120.0;
 
 /// Hard limit of lines kept per server, so RAM can never grow forever.
 pub const MAX_LOG_LINES: usize = 5_000;
@@ -79,6 +84,159 @@ pub fn matches_filter(entry: &LogEntry, needle_lower: &str, warnings_only: bool)
     needle_lower.is_empty() || entry.text.to_ascii_lowercase().contains(needle_lower)
 }
 
+/// Console page: console and command row on the left, stat cards on the right,
+/// live CPU and RAM graphs underneath.
+pub fn page(ui: &mut egui::Ui, server: &mut ServerUi, cmd_tx: &UnboundedSender<UiCommand>) {
+    // Uptime and graphs keep moving while the page is open.
+    ui.ctx().request_repaint_after(Duration::from_secs(1));
+
+    let total_width = ui.available_width();
+    let total_height = ui.available_height();
+    let left_width = (total_width - SIDE_WIDTH - 12.0).max(300.0);
+    let console_height = (total_height - GRAPH_HEIGHT - 16.0).max(200.0);
+
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(left_width);
+            show(ui, server, cmd_tx, console_height);
+        });
+        ui.vertical(|ui| {
+            ui.set_width(SIDE_WIDTH);
+            stat_cards(ui, server);
+        });
+    });
+
+    ui.add_space(8.0);
+    let chart_width = ((total_width - 12.0) / 2.0).max(150.0);
+    let ram_max = (server.config.ram_mb as f32)
+        .max(server.ram_history.iter().copied().fold(1.0, f32::max));
+    ui.horizontal(|ui| {
+        chart(ui, "CPU", &server.cpu_history, 100.0, "%", theme::GREEN, chart_width);
+        chart(ui, "RAM", &server.ram_history, ram_max, "MB", theme::ACCENT, chart_width);
+    });
+}
+
+/// Right column of the console page: status, uptime, port, CPU, RAM, disk, Java.
+fn stat_cards(ui: &mut egui::Ui, server: &ServerUi) {
+    let running = server.status.is_running();
+    let ram_mb = server.ram_bytes as f32 / 1_048_576.0;
+    let allocated = server.config.ram_mb.max(1) as f32;
+
+    info_card(
+        ui,
+        "STATUS",
+        server.status.label(),
+        None,
+        theme::status_color(server.status),
+    );
+    let uptime = match server.started_at {
+        Some(at) => format_uptime(at.elapsed().as_secs()),
+        None => "—".to_string(),
+    };
+    info_card(ui, "UPTIME", &uptime, None, theme::TEXT_FAINT);
+    info_card(ui, "PORT", &server.config.port.to_string(), None, theme::TEXT_FAINT);
+    let cpu = if running { format!("{:.1}%", server.cpu_percent) } else { "—".to_string() };
+    info_card(
+        ui,
+        "CPU",
+        &cpu,
+        running.then(|| (server.cpu_percent / 100.0).clamp(0.0, 1.0)),
+        theme::GREEN,
+    );
+    let ram = if running {
+        format!("{ram_mb:.0} / {} MB", server.config.ram_mb)
+    } else {
+        format!("— / {} MB", server.config.ram_mb)
+    };
+    info_card(
+        ui,
+        "RAM",
+        &ram,
+        running.then(|| (ram_mb / allocated).clamp(0.0, 1.0)),
+        theme::ACCENT,
+    );
+    // Measured in the background; shows "calculating…" until the first result.
+    let disk = match server.disk_bytes {
+        Some(bytes) => crate::files::format_size(bytes),
+        None => "calculating…".to_string(),
+    };
+    info_card(ui, "DISK", &disk, None, theme::TEXT_FAINT);
+    info_card(ui, "JAVA", &server.config.java_path, None, theme::TEXT_FAINT);
+}
+
+fn info_card(ui: &mut egui::Ui, title: &str, value: &str, fraction: Option<f32>, color: Color32) {
+    theme::card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(title).small().strong().color(theme::TEXT_FAINT));
+        ui.add(egui::Label::new(RichText::new(value).monospace().color(theme::TEXT)).truncate());
+        if let Some(fraction) = fraction {
+            ui.add(egui::ProgressBar::new(fraction).desired_height(6.0).fill(color));
+        }
+    });
+    ui.add_space(4.0);
+}
+
+/// One live graph: the newest sample is on the right, `max` is the top edge.
+fn chart(
+    ui: &mut egui::Ui,
+    title: &str,
+    values: &VecDeque<f32>,
+    max: f32,
+    unit: &str,
+    color: Color32,
+    width: f32,
+) {
+    theme::card_frame().show(ui, |ui| {
+        ui.set_width(width - 24.0);
+        let current = values.back().map_or_else(|| "—".to_string(), |v| format!("{v:.1} {unit}"));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title).small().strong().color(theme::TEXT_FAINT));
+            ui.label(RichText::new(current).monospace().color(theme::TEXT));
+        });
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), GRAPH_HEIGHT - 42.0),
+            egui::Sense::hover(),
+        );
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, CornerRadius::same(4), theme::BG_CONSOLE);
+        let middle = rect.bottom() - rect.height() * 0.5;
+        painter.line_segment(
+            [Pos2::new(rect.left(), middle), Pos2::new(rect.right(), middle)],
+            Stroke::new(1.0, theme::BORDER),
+        );
+
+        let points = values.len();
+        if points >= 2 {
+            let step = rect.width() / (GRAPH_POINTS as f32 - 1.0);
+            let line: Vec<Pos2> = values
+                .iter()
+                .enumerate()
+                .map(|(index, value)| {
+                    let x = rect.right() - (points - 1 - index) as f32 * step;
+                    let fraction = (value / max.max(1.0)).clamp(0.0, 1.0);
+                    Pos2::new(x, rect.bottom() - fraction * rect.height())
+                })
+                .collect();
+            for pair in line.windows(2) {
+                painter.line_segment([pair[0], pair[1]], Stroke::new(2.0, color));
+            }
+        }
+    });
+}
+
+/// 1d 02:03:04 or 02:03:04.
+pub fn format_uptime(secs: u64) -> String {
+    let days = secs / 86_400;
+    let hours = (secs % 86_400) / 3_600;
+    let minutes = (secs % 3_600) / 60;
+    let seconds = secs % 60;
+    if days > 0 {
+        format!("{days}d {hours:02}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{hours:02}:{minutes:02}:{seconds:02}")
+    }
+}
+
 /// Render the console area and the command input row.
 pub fn show(
     ui: &mut egui::Ui,
@@ -140,7 +298,8 @@ pub fn show(
                 });
                 return;
             }
-            egui::ScrollArea::vertical()
+            // Both directions: long lines scroll sideways instead of being cut off.
+            egui::ScrollArea::both()
                 .stick_to_bottom(true)
                 .auto_shrink([false, false])
                 .show_rows(ui, ROW_HEIGHT, visible.len(), |ui, range| {
@@ -268,6 +427,13 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uptime_is_readable() {
+        assert_eq!(format_uptime(0), "00:00:00");
+        assert_eq!(format_uptime(3_725), "01:02:05");
+        assert_eq!(format_uptime(90_061), "1d 01:01:01");
+    }
 
     #[test]
     fn filter_matches_text_and_levels() {

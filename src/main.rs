@@ -5,6 +5,7 @@ mod app;
 mod auth;
 mod backups;
 mod config;
+mod disk_usage;
 mod files;
 mod java;
 mod models;

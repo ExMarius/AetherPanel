@@ -94,7 +94,18 @@ pub struct ServerUi {
     pub backup_error: Option<String>,
     /// Backup waiting for the second click that confirms a restore.
     pub pending_restore: Option<String>,
+    /// When the server last went from Offline to Starting. None while offline.
+    pub started_at: Option<std::time::Instant>,
+    /// Size of the server folder, measured in the background. None until the first measurement.
+    pub disk_bytes: Option<u64>,
+    /// Recent CPU percentages, oldest first, for the live graph.
+    pub cpu_history: VecDeque<f32>,
+    /// Recent RAM use in MB, oldest first, for the live graph.
+    pub ram_history: VecDeque<f32>,
 }
+
+/// Samples kept for the live graphs (about one per resource update).
+pub const GRAPH_POINTS: usize = 120;
 
 /// Activity lines kept per server.
 pub const ACTIVITY_LIMIT: usize = 200;
@@ -143,6 +154,23 @@ impl ServerUi {
             backup_busy: false,
             backup_error: None,
             pending_restore: None,
+            started_at: None,
+            disk_bytes: None,
+            cpu_history: VecDeque::new(),
+            ram_history: VecDeque::new(),
+        }
+    }
+
+    /// Adds one resource sample to the graphs.
+    pub fn push_sample(&mut self, cpu_percent: f32, ram_bytes: u64) {
+        let ram_mb = ram_bytes as f32 / 1_048_576.0;
+        self.cpu_history.push_back(cpu_percent);
+        self.ram_history.push_back(ram_mb);
+        while self.cpu_history.len() > GRAPH_POINTS {
+            self.cpu_history.pop_front();
+        }
+        while self.ram_history.len() > GRAPH_POINTS {
+            self.ram_history.pop_front();
         }
     }
 }
@@ -381,6 +409,11 @@ impl AetherApp {
                     if server.status != status {
                         server.record(format!("Status: {}", status.label()));
                     }
+                    if status == ServerStatus::Offline {
+                        server.started_at = None;
+                    } else if server.status == ServerStatus::Offline {
+                        server.started_at = Some(std::time::Instant::now());
+                    }
                     server.status = status;
                 }
             }
@@ -392,6 +425,7 @@ impl AetherApp {
                 if let Some(server) = self.server_mut(&id) {
                     server.cpu_percent = cpu_percent;
                     server.ram_bytes = ram_bytes;
+                    server.push_sample(cpu_percent, ram_bytes);
                 }
             }
             DaemonEvent::Error { id, message } => {
@@ -548,6 +582,19 @@ impl eframe::App for AetherApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         while let Ok(event) = self.events_rx.try_recv() {
             self.handle_event(event);
+        }
+
+        // Folder sizes are measured in the background; results arrive here.
+        let folders: Vec<(ServerId, PathBuf)> = self
+            .servers
+            .iter()
+            .map(|server| (server.id.clone(), server.dir.clone()))
+            .collect();
+        crate::disk_usage::tick(&folders);
+        for (id, bytes) in crate::disk_usage::drain() {
+            if let Some(server) = self.server_mut(&id) {
+                server.disk_bytes = Some(bytes);
+            }
         }
 
         // Remote guests can browse files of every listed server, even offline ones.

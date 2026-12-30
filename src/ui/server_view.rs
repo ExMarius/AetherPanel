@@ -95,55 +95,58 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
 
     ui.add_space(6.0);
 
-    // ---- live resource cards ----
-    let used_mb = if status.is_running() {
-        server.ram_bytes as f64 / 1_048_576.0
-    } else {
-        0.0
-    };
-    let allocated_mb = server.config.ram_mb.max(1) as f64;
-    let memory_text = if status.is_running() {
-        format!("{used_mb:.1} / {} MB", server.config.ram_mb)
-    } else {
-        format!("— / {} MB", server.config.ram_mb)
-    };
-    let cpu_text = if status.is_running() {
-        format!("{:.1}%", server.cpu_percent)
-    } else {
-        "—".to_string()
-    };
+    // The console page shows these values in its own column.
+    if server.tab != ServerTab::Console {
+        // ---- live resource cards ----
+        let used_mb = if status.is_running() {
+            server.ram_bytes as f64 / 1_048_576.0
+        } else {
+            0.0
+        };
+        let allocated_mb = server.config.ram_mb.max(1) as f64;
+        let memory_text = if status.is_running() {
+            format!("{used_mb:.1} / {} MB", server.config.ram_mb)
+        } else {
+            format!("— / {} MB", server.config.ram_mb)
+        };
+        let cpu_text = if status.is_running() {
+            format!("{:.1}%", server.cpu_percent)
+        } else {
+            "—".to_string()
+        };
 
-    ui.horizontal(|ui| {
-        stat_card(
-            ui,
-            "MEMORY",
-            &memory_text,
-            if status.is_running() {
-                Some((used_mb / allocated_mb).clamp(0.0, 1.0) as f32)
-            } else {
-                None
-            },
-            theme::ACCENT,
-        );
-        stat_card(
-            ui,
-            "CPU",
-            &cpu_text,
-            if status.is_running() {
-                Some((server.cpu_percent / 100.0).clamp(0.0, 1.0))
-            } else {
-                None
-            },
-            theme::GREEN,
-        );
-        stat_card(
-            ui,
-            "JVM",
-            &server.config.java_path,
-            None,
-            theme::TEXT_FAINT,
-        );
-    });
+        ui.horizontal(|ui| {
+            stat_card(
+                ui,
+                "MEMORY",
+                &memory_text,
+                if status.is_running() {
+                    Some((used_mb / allocated_mb).clamp(0.0, 1.0) as f32)
+                } else {
+                    None
+                },
+                theme::ACCENT,
+            );
+            stat_card(
+                ui,
+                "CPU",
+                &cpu_text,
+                if status.is_running() {
+                    Some((server.cpu_percent / 100.0).clamp(0.0, 1.0))
+                } else {
+                    None
+                },
+                theme::GREEN,
+            );
+            stat_card(
+                ui,
+                "JVM",
+                &server.config.java_path,
+                None,
+                theme::TEXT_FAINT,
+            );
+        });
+    }
 
     ui.add_space(8.0);
 
@@ -153,9 +156,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
 
     match server.tab {
         ServerTab::Console => {
-            let input_row_height = 46.0;
-            let console_height = (ui.available_height() - input_row_height).max(120.0);
-            console::show(ui, server, &cmd_tx, console_height);
+            console::page(ui, server, &cmd_tx);
         }
         ServerTab::Files => {
             let files_height = (ui.available_height() - 44.0).max(120.0);
