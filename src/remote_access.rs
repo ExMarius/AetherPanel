@@ -261,6 +261,8 @@ pub struct View {
 struct HostServer {
     status: Option<ServerStatus>,
     name: String,
+    /// Server folder, known as soon as the panel lists the server.
+    dir: Option<PathBuf>,
     launch: Option<(PathBuf, ServerConfig)>,
     log: VecDeque<String>,
 }
@@ -508,7 +510,21 @@ pub fn note_launch(id: &str, dir: &Path, config: &ServerConfig) {
     if let Some(host) = lock(&HOST).as_mut() {
         let server = host.server(id);
         server.name = config.name.clone();
+        server.dir = Some(dir.to_path_buf());
         server.launch = Some((dir.to_path_buf(), config.clone()));
+    }
+}
+
+/// Keeps the host's server list equal to the panel's: every server the panel
+/// lists is known (also while it is offline), removed servers are forgotten.
+pub fn sync_servers(servers: &[(ServerId, String, PathBuf)]) {
+    if let Some(host) = lock(&HOST).as_mut() {
+        host.servers.retain(|id, _| servers.iter().any(|(known, _, _)| known == id));
+        for (id, name, dir) in servers {
+            let server = host.server(id);
+            server.name = name.clone();
+            server.dir = Some(dir.clone());
+        }
     }
 }
 
@@ -679,9 +695,9 @@ async fn execute_files(guest: &Guest, request: &Value) -> Value {
         let Some(host) = guard.as_ref() else {
             return failure("the panel is not ready yet");
         };
-        match host.servers.get(&server).and_then(|state| state.launch.as_ref()) {
-            Some((dir, _)) => dir.clone(),
-            None => return failure("start this server once from the panel first"),
+        match host.servers.get(&server).and_then(|state| state.dir.clone()) {
+            Some(dir) => dir,
+            None => return failure("the panel does not know this server"),
         }
     };
 

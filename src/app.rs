@@ -550,6 +550,14 @@ impl eframe::App for AetherApp {
             self.handle_event(event);
         }
 
+        // Remote guests can browse files of every listed server, even offline ones.
+        let listed: Vec<_> = self
+            .servers
+            .iter()
+            .map(|server| (server.id.clone(), server.config.name.clone(), server.dir.clone()))
+            .collect();
+        crate::remote_access::sync_servers(&listed);
+
         // The executable was replaced: start the new binary and close this one.
         if self.update_ready.take().is_some() {
             match std::env::current_exe() {
