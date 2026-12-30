@@ -6,17 +6,17 @@ use eframe::egui::{
 
 use crate::models::ServerStatus;
 
-pub const BG_MAIN: Color32 = Color32::from_rgb(10, 14, 20);
-pub const BG_PANEL: Color32 = Color32::from_rgb(15, 20, 28);
-pub const BG_CARD: Color32 = Color32::from_rgb(21, 28, 38);
-pub const BG_CARD_HOVER: Color32 = Color32::from_rgb(30, 41, 59);
-pub const BG_CONSOLE: Color32 = Color32::from_rgb(7, 10, 14);
-pub const BORDER: Color32 = Color32::from_rgb(34, 44, 58);
-pub const ACCENT: Color32 = Color32::from_rgb(220, 38, 38);
-pub const ACCENT_SOFT: Color32 = Color32::from_rgb(92, 24, 24);
-pub const TEXT: Color32 = Color32::from_rgb(226, 232, 240);
-pub const TEXT_DIM: Color32 = Color32::from_rgb(148, 163, 184);
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(100, 116, 139);
+pub const BG_MAIN: Color32 = Color32::from_rgb(26, 17, 19);
+pub const BG_PANEL: Color32 = Color32::from_rgb(18, 11, 13);
+pub const BG_CARD: Color32 = Color32::from_rgb(41, 26, 29);
+pub const BG_CARD_HOVER: Color32 = Color32::from_rgb(58, 36, 41);
+pub const BG_CONSOLE: Color32 = Color32::from_rgb(13, 8, 9);
+pub const BORDER: Color32 = Color32::from_rgb(74, 42, 48);
+pub const ACCENT: Color32 = Color32::from_rgb(229, 56, 59);
+pub const ACCENT_SOFT: Color32 = Color32::from_rgb(92, 24, 26);
+pub const TEXT: Color32 = Color32::from_rgb(244, 234, 234);
+pub const TEXT_DIM: Color32 = Color32::from_rgb(184, 154, 157);
+pub const TEXT_FAINT: Color32 = Color32::from_rgb(140, 112, 116);
 pub const GREEN: Color32 = Color32::from_rgb(34, 197, 94);
 pub const AMBER: Color32 = Color32::from_rgb(245, 158, 11);
 pub const ORANGE: Color32 = Color32::from_rgb(249, 115, 22);
@@ -147,5 +147,5 @@ pub fn paint_background(ctx: &egui::Context, texture: &egui::TextureHandle) {
         egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
         Color32::WHITE,
     );
-    painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(10, 14, 20, 214));
+    painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(26, 17, 19, 214));
 }
