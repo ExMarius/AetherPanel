@@ -3,14 +3,10 @@ package com.aetherpanel.community;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
-import net.fabricmc.fabric.api.client.screen.v1.Screens;
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gui.screen.GameMenuScreen;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.screen.multiplayer.ConnectScreen;
 import net.minecraft.client.gui.screen.multiplayer.MultiplayerScreen;
-import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.network.ServerAddress;
 import net.minecraft.client.network.ServerInfo;
 import net.minecraft.client.toast.SystemToast;
@@ -49,14 +45,8 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
             return;
         }
         client = MinecraftClient.getInstance();
-        // Do not open public relay connections until the opt-in screen is used.
-        ScreenEvents.AFTER_INIT.register((minecraft, screen, width, height) -> {
-            // Multiplayer gets no extra buttons: panel servers are rows in the vanilla list.
-            // The Esc menu lists WebRTC servers in every state, not only in singleplayer.
-            if (screen instanceof GameMenuScreen gameMenu) {
-                addGameMenuButton(minecraft, gameMenu, width, height);
-            }
-        });
+        // No extra buttons anywhere: panel servers are rows in vanilla Multiplayer, and
+        // "Open to LAN" publishes the world over WebRTC.
         ClientTickEvents.END_CLIENT_TICK.register(WebRtcCommunityClient::tick);
         ClientLifecycleEvents.CLIENT_STOPPING.register(minecraft -> closeAll());
     }
@@ -355,25 +345,6 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
             directory.close();
             directory = null;
         }
-    }
-
-    private static void addGameMenuButton(MinecraftClient minecraft, GameMenuScreen screen,
-                                          int width, int height) {
-        String label = "WebRTC community (experimental)";
-        if (findButtonByLabel(screen, label) != null) {
-            return;
-        }
-        Screens.getButtons(screen).add(ButtonWidget.builder(Text.literal(label),
-                        button -> openCommunityServers(minecraft, screen))
-                .dimensions(width / 2 - 102, height - 28, 204, 20).build());
-    }
-
-    private static ButtonWidget findButtonByLabel(Screen screen, String label) {
-        return Screens.getButtons(screen).stream()
-                .filter(ButtonWidget.class::isInstance)
-                .map(ButtonWidget.class::cast)
-                .filter(button -> button.getMessage().getString().equals(label))
-                .findFirst().orElse(null);
     }
 
     private static String rootMessage(Throwable error) {
