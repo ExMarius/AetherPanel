@@ -310,7 +310,28 @@ pub fn show(
                 });
                 return;
             }
-            // Both directions: long lines scroll sideways instead of being cut off.
+            // Few lines: stack them from the bottom, like a terminal, so the newest
+            // line sits at the bottom edge of the box.
+            let fits = visible.len() as f32 * ROW_HEIGHT <= ui.available_height();
+            if fits {
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for &index in visible.iter().rev() {
+                        let entry = &logs[index];
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&entry.text)
+                                    .font(FontId::monospace(12.5))
+                                    .color(entry.level.color()),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend)
+                            .selectable(true),
+                        );
+                    }
+                });
+                return;
+            }
+            // Many lines: long lines scroll sideways instead of being cut off.
             egui::ScrollArea::both()
                 .stick_to_bottom(true)
                 .auto_shrink([false, false])
