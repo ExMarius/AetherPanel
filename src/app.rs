@@ -106,6 +106,8 @@ pub struct AetherApp {
     pub creating: Option<CreatingState>,
     /// Shows the global remote access page instead of a server.
     pub remote_page: bool,
+    /// Bundled background texture, if it could be loaded.
+    background: Option<egui::TextureHandle>,
     pending_create: Option<CreateRequest>,
     next_request_id: u64,
     shutdown_sent: bool,
@@ -132,6 +134,7 @@ pub struct AetherApp {
 impl AetherApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::apply(&cc.egui_ctx);
+        let background = theme::load_background(&cc.egui_ctx);
 
         let paths = AppPaths::discover();
         if let Err(err) = paths.ensure() {
@@ -167,6 +170,7 @@ impl AetherApp {
             folder_picker: None,
             creating: None,
             remote_page: false,
+            background,
             pending_create: None,
             next_request_id: 1,
             shutdown_sent: false,
@@ -474,10 +478,13 @@ impl eframe::App for AetherApp {
                 crate::ui::sidebar::show(ui, self);
             });
 
+        if let Some(texture) = self.background.clone() {
+            theme::paint_background(ui.ctx(), &texture);
+        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(theme::BG_MAIN)
+                    .fill(if self.background.is_some() { egui::Color32::TRANSPARENT } else { theme::BG_MAIN })
                     .inner_margin(egui::Margin::symmetric(20, 16)),
             )
             .show(ui, |ui| {

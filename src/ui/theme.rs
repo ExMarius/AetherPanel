@@ -119,3 +119,33 @@ pub fn card_frame() -> egui::Frame {
         .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(12, 10))
 }
+
+/// Size of the bundled background, in pixels (RGBA, 4 bytes per pixel, no header).
+pub const BACKGROUND_WIDTH: usize = 384;
+pub const BACKGROUND_HEIGHT: usize = 216;
+static BACKGROUND_RGBA: &[u8] = include_bytes!("../../assets/theme/background.rgba");
+
+/// Uploads the bundled background once. Returns None if the asset size does not match.
+pub fn load_background(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    if BACKGROUND_RGBA.len() != BACKGROUND_WIDTH * BACKGROUND_HEIGHT * 4 {
+        return None;
+    }
+    let image = egui::ColorImage::from_rgba_unmultiplied(
+        [BACKGROUND_WIDTH, BACKGROUND_HEIGHT],
+        BACKGROUND_RGBA,
+    );
+    Some(ctx.load_texture("aether-background", image, egui::TextureOptions::LINEAR))
+}
+
+/// Paints the background behind all panels, with a dark veil so text stays readable.
+pub fn paint_background(ctx: &egui::Context, texture: &egui::TextureHandle) {
+    let painter = ctx.layer_painter(egui::LayerId::background());
+    let rect = ctx.content_rect();
+    painter.image(
+        texture.id(),
+        rect,
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
+    painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(10, 14, 20, 214));
+}
