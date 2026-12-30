@@ -14,7 +14,6 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use sha2::{Digest, Sha256};
 
 pub const MAX_BACKUPS: usize = 5;
 const PREFIX: &str = "backup_";
@@ -28,26 +27,16 @@ pub struct BackupInfo {
     pub created: u64,
 }
 
-/// Folder that holds the backups of one server.
-///
-/// Plain slugs keep their folder name. Other ids (servers loaded from a folder
-/// use the full folder path as id) are mapped to a stable hashed folder name,
-/// so the result is always one safe folder directly under `<data>/backups`.
+/// Folder that holds the backups of one server. The id must be a plain slug.
 pub fn backups_dir(data_dir: &Path, server_id: &str) -> Result<PathBuf> {
-    if server_id.is_empty() {
-        bail!("invalid server id for backups: empty");
+    if server_id.is_empty()
+        || !server_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        bail!("invalid server id for backups: {server_id}");
     }
-    let is_slug = server_id
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    let folder = if is_slug {
-        server_id.to_string()
-    } else {
-        let hash = Sha256::digest(server_id.as_bytes());
-        let hex: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
-        format!("server-{hex}")
-    };
-    Ok(data_dir.join("backups").join(folder))
+    Ok(data_dir.join("backups").join(server_id))
 }
 
 /// Checks that a name is one of our archive names, so no path can escape the folder.
@@ -232,18 +221,10 @@ mod tests {
     }
 
     #[test]
-    fn ids_map_to_safe_folders() {
+    fn ids_must_be_plain_slugs() {
         let data = Path::new("/data");
-        let root = data.join("backups");
-        assert_eq!(
-            backups_dir(data, "my-server_1").unwrap(),
-            root.join("my-server_1")
-        );
-        let path_id = backups_dir(data, "/tmp/servers/survival-smp").unwrap();
-        let traversal = backups_dir(data, "../etc").unwrap();
-        assert_eq!(path_id.parent(), Some(root.as_path()));
-        assert_eq!(traversal.parent(), Some(root.as_path()));
-        assert!(path_id.file_name().unwrap().to_string_lossy().starts_with("server-"));
+        assert!(backups_dir(data, "my-server_1").is_ok());
+        assert!(backups_dir(data, "../etc").is_err());
         assert!(backups_dir(data, "").is_err());
     }
 

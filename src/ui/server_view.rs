@@ -93,10 +93,64 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
         );
     });
 
+    ui.add_space(6.0);
+
+    // The console page shows these values in its own column.
+    if server.tab != ServerTab::Console {
+        // ---- live resource cards ----
+        let used_mb = if status.is_running() {
+            server.ram_bytes as f64 / 1_048_576.0
+        } else {
+            0.0
+        };
+        let allocated_mb = server.config.ram_mb.max(1) as f64;
+        let memory_text = if status.is_running() {
+            format!("{used_mb:.1} / {} MB", server.config.ram_mb)
+        } else {
+            format!("— / {} MB", server.config.ram_mb)
+        };
+        let cpu_text = if status.is_running() {
+            format!("{:.1}%", server.cpu_percent)
+        } else {
+            "—".to_string()
+        };
+
+        ui.horizontal(|ui| {
+            stat_card(
+                ui,
+                "MEMORY",
+                &memory_text,
+                if status.is_running() {
+                    Some((used_mb / allocated_mb).clamp(0.0, 1.0) as f32)
+                } else {
+                    None
+                },
+                theme::ACCENT,
+            );
+            stat_card(
+                ui,
+                "CPU",
+                &cpu_text,
+                if status.is_running() {
+                    Some((server.cpu_percent / 100.0).clamp(0.0, 1.0))
+                } else {
+                    None
+                },
+                theme::GREEN,
+            );
+            stat_card(
+                ui,
+                "JVM",
+                &server.config.java_path,
+                None,
+                theme::TEXT_FAINT,
+            );
+        });
+    }
+
     ui.add_space(8.0);
 
     // ---- server menu: Pterodactyl-style order, one underline for the open page ----
-    // The menu stays at the same height on every page, so the tabs do not jump.
     server_nav(ui, &mut server.tab);
     ui.add_space(4.0);
 
@@ -222,4 +276,33 @@ fn action_button(ui: &mut egui::Ui, label: &str, color: Color32, enabled: bool) 
             .min_size(egui::vec2(76.0, 30.0)),
     )
     .clicked()
+}
+
+fn stat_card(ui: &mut egui::Ui, title: &str, value: &str, fraction: Option<f32>, color: Color32) {
+    theme::card_frame().show(ui, |ui| {
+        ui.set_width(190.0);
+        ui.set_min_height(56.0);
+        ui.label(
+            RichText::new(title)
+                .small()
+                .strong()
+                .color(theme::TEXT_FAINT),
+        );
+        ui.add(
+            egui::Label::new(RichText::new(value).monospace().color(theme::TEXT)).truncate(),
+        );
+        match fraction {
+            Some(fraction) => {
+                ui.add_space(2.0);
+                ui.add(
+                    egui::ProgressBar::new(fraction)
+                        .desired_height(6.0)
+                        .fill(color),
+                );
+            }
+            None => {
+                ui.add_space(8.0);
+            }
+        }
+    });
 }

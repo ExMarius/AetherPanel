@@ -78,44 +78,29 @@ pub fn show(
     });
     ui.add_space(12.0);
 
-    let kinds = ListKind::ALL;
-    ui.columns(kinds.len(), |columns| {
-        for (column, kind) in columns.iter_mut().zip(kinds) {
-            let entries = server.players.get(kind);
-            theme::card_frame().show(column, |ui| {
-                ui.set_width(ui.available_width());
-                ui.set_min_height(132.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(kind.title()).strong().color(theme::TEXT));
-                    ui.label(
-                        RichText::new(entries.len().to_string())
-                            .small()
-                            .color(theme::TEXT_DIM),
-                    );
-                });
-                ui.add_space(4.0);
-                if entries.is_empty() {
-                    ui.label(RichText::new("No players.").small().color(theme::TEXT_FAINT));
-                }
-                for entry in entries {
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::Label::new(RichText::new(&entry.name).color(theme::TEXT))
-                                .truncate(),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add_enabled(online, egui::Button::new(kind.remove_label()).small())
-                                .clicked()
-                            {
-                                commands.push(format!("{} {}", kind.remove_command(), entry.name));
-                            }
-                        });
-                    });
+    for kind in ListKind::ALL {
+        let entries = server.players.get(kind);
+        ui.label(
+            RichText::new(format!("{} ({})", kind.title(), entries.len()))
+                .strong()
+                .color(theme::TEXT),
+        );
+        if entries.is_empty() {
+            ui.label(RichText::new("None.").small().color(theme::TEXT_FAINT));
+        }
+        for entry in entries {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&entry.name).color(theme::TEXT));
+                if ui
+                    .add_enabled(online, egui::Button::new(kind.remove_label()).small())
+                    .clicked()
+                {
+                    commands.push(format!("{} {}", kind.remove_command(), entry.name));
                 }
             });
         }
-    });
+        ui.add_space(8.0);
+    }
 
     for line in commands {
         let _ = cmd_tx.send(UiCommand::SendCommand {

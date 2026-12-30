@@ -26,49 +26,29 @@ pub fn show(
             .color(theme::TEXT_DIM),
     );
     ui.add_space(8.0);
+    show_friend_servers(ui);
 
-    // The card keeps its inner margin inside the available width, so it fits on
-    // narrow windows and does not grow past 680 px on wide ones.
-    let inner_width = (ui.available_width().min(680.0) - 24.0).max(200.0);
-
-    theme::card_frame().show(ui, |ui| {
-        ui.set_width(inner_width);
-        show_friend_servers(ui);
-    });
-
+    let mut publish = server.config.community_publish;
+    if ui
+        .checkbox(&mut publish, "List this server publicly for AetherPanel users")
+        .changed()
+    {
+        server.config.community_publish = publish;
+        let _ = cmd_tx.send(UiCommand::SetCommunityPublish {
+            id: server.id.clone(),
+            dir: server.dir.clone(),
+            enabled: publish,
+        });
+    }
     ui.add_space(8.0);
 
-    theme::card_frame().show(ui, |ui| {
-        ui.set_width(inner_width);
+    if server.status != ServerStatus::Online {
         ui.label(
-            RichText::new("Public listing")
-                .strong()
-                .color(theme::TEXT),
+            RichText::new("Start the server to list it publicly.")
+                .small()
+                .color(theme::TEXT_DIM),
         );
-        ui.add_space(2.0);
-
-        let mut publish = server.config.community_publish;
-        if ui
-            .checkbox(&mut publish, "List this server publicly for AetherPanel users")
-            .changed()
-        {
-            server.config.community_publish = publish;
-            let _ = cmd_tx.send(UiCommand::SetCommunityPublish {
-                id: server.id.clone(),
-                dir: server.dir.clone(),
-                enabled: publish,
-            });
-        }
-
-        if server.status != ServerStatus::Online {
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new("Start the server to list it publicly.")
-                    .small()
-                    .color(theme::TEXT_DIM),
-            );
-        }
-    });
+    }
 }
 
 /// Lists servers announced by other AetherPanel installations that are online now.
@@ -91,4 +71,6 @@ fn show_friend_servers(ui: &mut egui::Ui) {
         }
     }
     ui.ctx().request_repaint_after(std::time::Duration::from_secs(5));
+    ui.add_space(12.0);
 }
+

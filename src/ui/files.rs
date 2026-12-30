@@ -100,7 +100,7 @@ pub fn show(
         });
     });
 
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut browser.new_folder)
                 .desired_width(220.0)

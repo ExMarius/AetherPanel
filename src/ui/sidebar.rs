@@ -68,25 +68,11 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
     }
 
     ui.add_space(6.0);
-    let remote_active = app.remote_page;
     if ui
         .add(
-            egui::Button::new(RichText::new("Remote access").color(if remote_active {
-                theme::TEXT
-            } else {
-                theme::TEXT_DIM
-            }))
-            .fill(if remote_active {
-                theme::ACCENT_SOFT
-            } else {
-                theme::BG_CARD
-            })
-            .stroke(if remote_active {
-                Stroke::new(1.0, theme::ACCENT)
-            } else {
-                Stroke::NONE
-            })
-            .min_size(egui::vec2(ui.available_width(), 30.0)),
+            egui::Button::new(RichText::new("Remote access").color(theme::TEXT))
+                .fill(theme::BG_CARD)
+                .min_size(egui::vec2(ui.available_width(), 30.0)),
         )
         .clicked()
     {
