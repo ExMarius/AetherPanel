@@ -298,7 +298,7 @@ pub async fn copy_into_folder(root: &Path, folder_rel: &str, sources: &[PathBuf]
 }
 
 #[cfg(test)]
-mod tests {
+mod name_checks {
     use super::*;
 
     #[test]

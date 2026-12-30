@@ -53,7 +53,7 @@ pub fn show(
             .raw
             .dropped_files
             .iter()
-            .filter_map(|file| file.path.clone())
+            .filter_map(|file| file.path())
             .collect()
     });
 
