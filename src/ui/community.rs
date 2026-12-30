@@ -1,4 +1,4 @@
-//! Community prototype: automatic LAN discovery and optional shared registry.
+//! Community tab: public listing switch and servers announced by other installations.
 
 use eframe::egui::{self, RichText};
 
@@ -44,86 +44,10 @@ pub fn show(
 
     if server.status != ServerStatus::Online {
         ui.label(
-            RichText::new("Start the server to create an invitation code or list it publicly.")
+            RichText::new("Start the server to list it publicly.")
                 .small()
                 .color(theme::TEXT_DIM),
         );
-        return;
-    }
-
-    if server.community_loading {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(
-                RichText::new("Starting Tailcat and community discovery...")
-                    .small()
-                    .color(theme::TEXT_DIM),
-            );
-        });
-        return;
-    }
-
-    if let Some(address) = server.community_invite.clone() {
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new("Invitation for other networks:")
-                .small()
-                .color(theme::TEXT_DIM),
-        );
-        ui.add(
-            egui::Label::new(
-                RichText::new(address.clone())
-                    .monospace()
-                    .color(theme::TEXT),
-            )
-            .selectable(true),
-        );
-        ui.label(
-            RichText::new(format!("Minecraft port: {}", server.config.port))
-                .small()
-                .color(theme::TEXT_DIM),
-        );
-        ui.horizontal(|ui| {
-            if ui.button("Copy invitation").clicked() {
-                ui.ctx().copy_text(address.clone());
-            }
-            if ui.button("Stop Tailcat").clicked() {
-                let _ = cmd_tx.send(UiCommand::StopCommunityInvite {
-                    id: server.id.clone(),
-                });
-            }
-        });
-        return;
-    }
-
-    if let Some(error) = server.community_error.clone() {
-        ui.label(RichText::new(error).color(theme::LOG_ERROR));
-        ui.add_space(6.0);
-        if ui.button("Retry").clicked() {
-            server.community_loading = true;
-            server.community_error = None;
-            let _ = cmd_tx.send(UiCommand::CreateCommunityInvite {
-                id: server.id.clone(),
-                name: server.config.name.clone(),
-                port: server.config.port,
-            });
-        }
-        return;
-    }
-
-    ui.label(
-        RichText::new("Invitation codes are a manual fallback for other networks.")
-            .small()
-            .color(theme::TEXT_DIM),
-    );
-    if ui.button("Create invitation code").clicked() {
-        server.community_loading = true;
-        server.community_error = None;
-        let _ = cmd_tx.send(UiCommand::CreateCommunityInvite {
-            id: server.id.clone(),
-            name: server.config.name.clone(),
-            port: server.config.port,
-        });
     }
 }
 

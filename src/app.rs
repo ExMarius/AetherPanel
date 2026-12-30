@@ -67,10 +67,6 @@ pub struct ServerUi {
     pub history: Vec<String>,
     pub history_index: Option<usize>,
     pub tab: ServerTab,
-    pub community_invite: Option<String>,
-    pub community_loading: bool,
-    pub community_auto_started: bool,
-    pub community_error: Option<String>,
 }
 
 impl ServerUi {
@@ -87,10 +83,6 @@ impl ServerUi {
             history: Vec::new(),
             history_index: None,
             tab: ServerTab::Console,
-            community_invite: None,
-            community_loading: false,
-            community_auto_started: false,
-            community_error: None,
         }
     }
 }
@@ -297,41 +289,9 @@ impl AetherApp {
     fn handle_event(&mut self, event: DaemonEvent) {
         match event {
             DaemonEvent::Log { id, line } => self.push_log(&id, line),
-            DaemonEvent::CommunityInvite { id, address } => {
-                if let Some(server) = self.server_mut(&id) {
-                    server.community_invite = Some(address);
-                    server.community_loading = false;
-                    server.community_auto_started = true;
-                    server.community_error = None;
-                }
-                self.push_log(&id, "[Community] Tailcat is ready.".to_string());
-            }
-            DaemonEvent::CommunityInviteError { id, message } => {
-                if let Some(server) = self.server_mut(&id) {
-                    server.community_invite = None;
-                    server.community_loading = false;
-                    server.community_auto_started = true;
-                    server.community_error = Some(message.clone());
-                }
-                self.push_log(&id, format!("[Aether] ERROR {message}"));
-            }
-            DaemonEvent::CommunityInviteStopped { id } => {
-                if let Some(server) = self.server_mut(&id) {
-                    server.community_invite = None;
-                    server.community_loading = false;
-                    server.community_auto_started = true;
-                    server.community_error = None;
-                }
-                self.push_log(&id, "[Community] Tailcat stopped.".to_string());
-            }
             DaemonEvent::Status { id, status } => {
                 if let Some(server) = self.server_mut(&id) {
                     server.status = status;
-                    if status == ServerStatus::Offline {
-                        server.community_invite = None;
-                        server.community_loading = false;
-                        server.community_auto_started = false;
-                    }
                 }
             }
             DaemonEvent::Resources {
@@ -473,34 +433,6 @@ impl AetherApp {
     }
 }
 
-impl AetherApp {
-    /// Publish each online server once per run. This runs independently of
-    /// which tab is visible and also enables automatic LAN discovery.
-    fn auto_publish_community_servers(&mut self) {
-        let mut requests = Vec::new();
-        for server in &mut self.servers {
-            if server.status == ServerStatus::Online
-                && server.config.community_publish
-                && !server.community_loading
-                && server.community_invite.is_none()
-                && !server.community_auto_started
-            {
-                server.community_auto_started = true;
-                server.community_loading = true;
-                server.community_error = None;
-                requests.push(UiCommand::CreateCommunityInvite {
-                    id: server.id.clone(),
-                    name: server.config.name.clone(),
-                    port: server.config.port,
-                });
-            }
-        }
-        for request in requests {
-            let _ = self.cmd_tx.send(request);
-        }
-    }
-}
-
 impl eframe::App for AetherApp {
     /// Called before every pass. Draining events here keeps the UI state fresh
     /// even when the window is hidden.
@@ -508,7 +440,6 @@ impl eframe::App for AetherApp {
         while let Ok(event) = self.events_rx.try_recv() {
             self.handle_event(event);
         }
-        self.auto_publish_community_servers();
 
         // The executable was replaced: start the new binary and close this one.
         if self.update_ready.take().is_some() {

@@ -174,15 +174,6 @@ pub enum UiCommand {
         id: ServerId,
         line: String,
     },
-    /// Start the host-side Tailcat process for the community prototype.
-    CreateCommunityInvite {
-        id: ServerId,
-        name: String,
-        port: u16,
-    },
-    StopCommunityInvite {
-        id: ServerId,
-    },
     /// Turns public listing on or off for one server and saves it in server.toml.
     SetCommunityPublish {
         id: ServerId,
@@ -236,17 +227,6 @@ pub enum DaemonEvent {
     Log {
         id: ServerId,
         line: String,
-    },
-    CommunityInvite {
-        id: ServerId,
-        address: String,
-    },
-    CommunityInviteError {
-        id: ServerId,
-        message: String,
-    },
-    CommunityInviteStopped {
-        id: ServerId,
     },
     Status {
         id: ServerId,

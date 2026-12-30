@@ -20,7 +20,7 @@ use tokio::{
 
 use crate::{
     config::{AIKAR_FLAGS, ZGC_FLAGS, save_server_config, slugify, write_base_files},
-    community, discovery, files, java, nostr_publish, registry,
+    files, java, nostr_publish,
     models::*,
     paper, update,
 };
@@ -31,8 +31,6 @@ const PROCESS_TICK: Duration = Duration::from_millis(250);
 const RESOURCE_TICK: Duration = Duration::from_secs(1);
 /// Time a server gets to stop gracefully after the `stop` command.
 const STOP_TIMEOUT: Duration = Duration::from_secs(20);
-/// Tailcat should print its invitation immediately after startup.
-const COMMUNITY_START_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Start the manager task. Must be called inside a tokio runtime.
 pub fn spawn(events: EventSink, data_dir: PathBuf) -> mpsc::UnboundedSender<UiCommand> {
@@ -82,14 +80,6 @@ enum InternalEvent {
         config: ServerConfig,
         java_path: PathBuf,
     },
-    CommunityAddress {
-        id: ServerId,
-        address: String,
-    },
-    CommunityLog {
-        id: ServerId,
-        line: String,
-    },
 }
 
 struct Manager {
@@ -100,9 +90,6 @@ struct Manager {
     data_dir: PathBuf,
     running: HashMap<ServerId, Running>,
     restart_queue: HashMap<ServerId, (PathBuf, ServerConfig)>,
-    community: HashMap<ServerId, community::Session>,
-    community_hosts: HashMap<ServerId, (String, u16)>,
-    community_entries: HashMap<ServerId, registry::RegistryEntry>,
     nostr_announcers: HashMap<ServerId, (std::sync::Arc<nostr_publish::Announcer>, tokio::task::JoinHandle<()>)>,
     nostr_enabled: bool,
     nostr_relays: Vec<String>,
@@ -110,8 +97,6 @@ struct Manager {
     community_publish: HashMap<ServerId, (String, u16)>,
     /// Servers that printed "Done" and have not exited yet.
     online: std::collections::HashSet<ServerId>,
-    discovery: discovery::Discovery,
-    registry: Option<registry::RegistryClient>,
     system: Option<System>,
 }
 
@@ -133,16 +118,11 @@ impl Manager {
             data_dir,
             running: HashMap::new(),
             restart_queue: HashMap::new(),
-            community: HashMap::new(),
-            community_hosts: HashMap::new(),
-            community_entries: HashMap::new(),
             nostr_announcers: HashMap::new(),
             nostr_enabled: nostr_publish::enabled_from_env(),
             nostr_relays: nostr_publish::relays_from_env(),
             community_publish: HashMap::new(),
             online: std::collections::HashSet::new(),
-            discovery: discovery::Discovery::spawn(),
-            registry: registry::RegistryClient::from_env(),
             system: System::new().ok(),
         }
     }
@@ -196,21 +176,6 @@ impl Manager {
                             });
                             self.start_server(id, dir, config).await;
                         }
-                        Some(InternalEvent::CommunityAddress { id, address }) => {
-                            if let Some(session) = self.community.get_mut(&id) {
-                                session.address = Some(address.clone());
-                                self.events.emit(DaemonEvent::CommunityInvite {
-                                    id: id.clone(),
-                                    address: address.clone(),
-                                });
-                            }
-                        }
-                        Some(InternalEvent::CommunityLog { id, line }) => {
-                            self.events.emit(DaemonEvent::Log {
-                                id,
-                                line: format!("[Tailcat] {line}"),
-                            });
-                        }
                         None => {}
                     }
                 }
@@ -253,12 +218,6 @@ impl Manager {
             }
             UiCommand::SetCommunityPublish { id, dir, enabled } => {
                 self.set_community_publish(id, dir, enabled);
-            }
-            UiCommand::CreateCommunityInvite { id, name, port } => {
-                self.create_community_invite(id, name, port).await;
-            }
-            UiCommand::StopCommunityInvite { id } => {
-                self.stop_community_invite(&id);
             }
             UiCommand::CreateServer {
                 request_id,
@@ -365,55 +324,6 @@ impl Manager {
         false
     }
 
-    async fn create_community_invite(&mut self, id: ServerId, name: String, port: u16) {
-        if self.community.contains_key(&id) {
-            self.events.emit(DaemonEvent::CommunityInviteError {
-                id,
-                message: "A Tailcat session is already active for this server."
-                    .to_string(),
-            });
-            return;
-        }
-        self.community_hosts.insert(id.clone(), (name, port));
-        match community::start(port).await {
-            Ok((session, mut lines)) => {
-                self.community.insert(id.clone(), session);
-                let tx = self.internal_tx.clone();
-                let event_id = id.clone();
-                tokio::spawn(async move {
-                    while let Some(line) = lines.recv().await {
-                        if let Some(address) = community::extract_address(&line) {
-                            if tx
-                                .send(InternalEvent::CommunityAddress {
-                                    id: event_id.clone(),
-                                    address,
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                        } else if tx
-                            .send(InternalEvent::CommunityLog {
-                                id: event_id.clone(),
-                                line,
-                            })
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                });
-            }
-            Err(err) => {
-                self.community_hosts.remove(&id);
-                self.events.emit(DaemonEvent::CommunityInviteError {
-                    id,
-                    message: format!("{err:#}"),
-                });
-            }
-        }
-    }
-
     fn set_community_publish(&mut self, id: ServerId, dir: PathBuf, enabled: bool) {
         match crate::config::load_server_config(&dir) {
             Ok(mut config) => {
@@ -440,24 +350,6 @@ impl Manager {
         });
     }
 
-    fn unregister_community(&self, id: &ServerId) {
-        if let Some(registry_client) = self.registry.clone() {
-            let registry_id = registry::registry_id(id);
-            tokio::spawn(async move {
-                if let Err(err) = registry_client.unregister(&registry_id).await {
-                    tracing::warn!("cannot unregister community server: {err:#}");
-                }
-            });
-        }
-    }
-
-    fn remove_community_entry(&mut self, id: &ServerId) {
-        if let Some(entry) = self.community_entries.remove(id) {
-            self.discovery.remove(&entry);
-        }
-        self.unregister_community(id);
-    }
-
     fn start_nostr_announcements(&mut self, id: &ServerId, name: String, port: u16) {
         if !self.nostr_enabled {
             return;
@@ -475,7 +367,7 @@ impl Manager {
             }
         };
         let announcer = match nostr_publish::Announcer::new(
-            registry::registry_id(id),
+            nostr_publish::registry_id(id),
             self.nostr_relays.clone(),
             identity,
         ) {
@@ -489,7 +381,7 @@ impl Manager {
             }
         };
         // Offers are accepted only while this server is listed (set here, cleared in stop_nostr_announcements).
-        crate::webrtc_bridge::set_target(&registry::registry_id(id), port);
+        crate::webrtc_bridge::set_target(&nostr_publish::registry_id(id), port);
         let task_announcer = announcer.clone();
         let events = self.events.clone();
         let log_id = id.clone();
@@ -524,36 +416,13 @@ impl Manager {
     }
 
     fn stop_nostr_announcements(&mut self, id: &ServerId) {
-        crate::webrtc_bridge::remove_target(&registry::registry_id(id));
+        crate::webrtc_bridge::remove_target(&nostr_publish::registry_id(id));
         if let Some((announcer, handle)) = self.nostr_announcers.remove(id) {
             handle.abort();
             // The withdrawal is independent of the aborted announcement loop.
             tokio::spawn(async move {
                 let _ = announcer.withdraw().await;
             });
-        }
-    }
-
-    fn stop_community_session(&mut self, id: &ServerId) {
-        self.stop_nostr_announcements(id);
-        self.remove_community_entry(id);
-        self.community_hosts.remove(id);
-        if let Some(mut session) = self.community.remove(id) {
-            let _ = session.child.start_kill();
-        }
-    }
-
-    fn stop_community_invite(&mut self, id: &ServerId) {
-        let had_session = self.community.contains_key(id);
-        if had_session {
-            self.stop_community_session(id);
-        } else {
-            self.remove_community_entry(id);
-            self.community_hosts.remove(id);
-        }
-        if had_session {
-            self.events
-                .emit(DaemonEvent::CommunityInviteStopped { id: id.clone() });
         }
     }
 
@@ -796,7 +665,6 @@ impl Manager {
 
     /// Ask the server to stop by writing `stop` into its stdin.
     async fn request_stop(&mut self, id: &ServerId) {
-        self.stop_community_invite(id);
         let Some(running) = self.running.get_mut(id) else {
             return;
         };
@@ -829,7 +697,6 @@ impl Manager {
     }
 
     fn kill_server(&mut self, id: &ServerId) {
-        self.stop_community_invite(id);
         let Some(running) = self.running.get_mut(id) else {
             return;
         };
@@ -912,46 +779,11 @@ impl Manager {
                 self.handle_exit(id, status).await;
             }
         }
-
-        let mut community_errors = Vec::new();
-        for (id, session) in self.community.iter_mut() {
-            match session.child.try_wait() {
-                Ok(Some(status)) => {
-                    community_errors
-                        .push((id.clone(), format!("Tailcat exited with status {status}.")));
-                }
-                Err(err) => {
-                    community_errors
-                        .push((id.clone(), format!("Cannot check Tailcat process: {err}")));
-                }
-                Ok(None)
-                    if session.address.is_none()
-                        && session.started_at.elapsed() >= COMMUNITY_START_TIMEOUT =>
-                {
-                    let _ = session.child.start_kill();
-                    community_errors.push((
-                        id.clone(),
-                        format!(
-                            "Tailcat did not create an address within {} seconds. Check that the executable and port are valid.",
-                            COMMUNITY_START_TIMEOUT.as_secs()
-                        ),
-                    ));
-                }
-                Ok(None) => {}
-            }
-        }
-
-        for (id, message) in community_errors {
-            self.stop_community_session(&id);
-            self.events
-                .emit(DaemonEvent::CommunityInviteError { id, message });
-        }
     }
 
     async fn handle_exit(&mut self, id: ServerId, status: std::process::ExitStatus) {
         self.online.remove(&id);
         self.stop_nostr_announcements(&id);
-        self.stop_community_invite(&id);
         self.running.remove(&id);
         let code = status
             .code()
@@ -1053,25 +885,6 @@ impl Manager {
     }
 
     async fn shutdown_all(&mut self) {
-        let community_entries: Vec<registry::RegistryEntry> =
-            self.community_entries.values().cloned().collect();
-        for entry in &community_entries {
-            self.discovery.remove(entry);
-        }
-        self.community_entries.clear();
-        let community_ids: Vec<ServerId> = self.community.keys().cloned().collect();
-        for id in community_ids {
-            if let Some(registry_client) = self.registry.clone() {
-                let _ = registry_client
-                    .unregister(&registry::registry_id(&id))
-                    .await;
-            }
-            if let Some(mut session) = self.community.remove(&id) {
-                let _ = session.child.start_kill();
-            }
-        }
-        self.community.clear();
-        self.community_hosts.clear();
         for (_, (announcer, handle)) in self.nostr_announcers.drain() {
             handle.abort();
             let _ = announcer.withdraw().await;

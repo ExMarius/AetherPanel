@@ -2,9 +2,7 @@
 //! AetherPanel: native desktop panel for Minecraft servers, in pure Rust.
 
 mod app;
-mod community;
 mod config;
-mod discovery;
 mod files;
 mod java;
 mod models;
@@ -13,7 +11,6 @@ mod paper;
 mod minecraft_status;
 mod nostr_publish;
 mod remote_directory;
-mod registry;
 mod remote_access;
 mod server_manager;
 mod ui;
