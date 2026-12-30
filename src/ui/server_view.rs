@@ -124,6 +124,9 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
         ServerTab::Startup => {
             crate::ui::server_pages::startup(ui, server, &cmd_tx);
         }
+        ServerTab::Settings => {
+            crate::ui::server_pages::settings(ui, server, &cmd_tx);
+        }
         ServerTab::Activity => {
             crate::ui::server_pages::activity(ui, server);
         }
@@ -134,12 +137,13 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
 }
 
 /// Pages of one server, in the order of the menu. Only pages that exist are listed.
-const SERVER_PAGES: [(ServerTab, &str); 7] = [
+const SERVER_PAGES: [(ServerTab, &str); 8] = [
     (ServerTab::Console, "Console"),
     (ServerTab::Files, "Files"),
     (ServerTab::Players, "Players"),
     (ServerTab::Backups, "Backups"),
     (ServerTab::Startup, "Startup"),
+    (ServerTab::Settings, "Settings"),
     (ServerTab::Activity, "Activity"),
     (ServerTab::Community, "Community"),
 ];

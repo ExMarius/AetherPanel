@@ -8,6 +8,103 @@ use crate::{
     ui::theme,
 };
 
+/// Settings: rename (only the name changes) and delete (host only, server stopped).
+pub fn settings(
+    ui: &mut egui::Ui,
+    server: &mut ServerUi,
+    cmd_tx: &tokio::sync::mpsc::UnboundedSender<UiCommand>,
+) {
+    ui.label(RichText::new("Settings").size(18.0).strong().color(theme::TEXT));
+    ui.add_space(6.0);
+    if server.settings_name.is_empty() {
+        server.settings_name = server.config.name.clone();
+    }
+    let running = server.status.is_running();
+
+    ui.scope(|ui| {
+        ui.set_max_width(680.0);
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Server name").strong().color(theme::TEXT));
+            ui.label(
+                RichText::new(
+                    "Changes the name only. Backups, permissions and the server folder stay the same.",
+                )
+                .small()
+                .color(theme::TEXT_DIM),
+            );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut server.settings_name)
+                        .hint_text("Server name")
+                        .desired_width(320.0),
+                );
+                let name = server.settings_name.trim().to_string();
+                let can_rename = !name.is_empty() && name != server.config.name;
+                if ui.add_enabled(can_rename, egui::Button::new("Rename")).clicked() {
+                    server.config.name = name.clone();
+                    let _ = cmd_tx.send(UiCommand::RenameServer {
+                        id: server.id.clone(),
+                        dir: server.dir.clone(),
+                        name,
+                    });
+                }
+            });
+        });
+
+        ui.add_space(12.0);
+
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Delete server").strong().color(theme::RED));
+            ui.label(
+                RichText::new(
+                    "Deleting removes the server folder. It is possible only when the server is stopped. Only the host can delete it; guests cannot.",
+                )
+                .small()
+                .color(theme::TEXT_DIM),
+            );
+            ui.add_space(6.0);
+            ui.checkbox(&mut server.keep_backups, "Keep the backups of this server");
+            ui.add_space(6.0);
+            if running {
+                ui.label(
+                    RichText::new("Stop the server first.")
+                        .small()
+                        .color(theme::AMBER),
+                );
+            }
+            ui.horizontal(|ui| {
+                ui.add_enabled(
+                    !running,
+                    egui::TextEdit::singleline(&mut server.delete_confirm)
+                        .hint_text(format!("Type \"{}\" to confirm", server.config.name))
+                        .desired_width(320.0),
+                );
+                let confirmed = server.delete_confirm.trim() == server.config.name.trim()
+                    && !server.config.name.trim().is_empty();
+                let can_delete = !running && confirmed;
+                if ui
+                    .add_enabled(
+                        can_delete,
+                        egui::Button::new(RichText::new("Delete server").color(egui::Color32::WHITE))
+                            .fill(theme::RED),
+                    )
+                    .clicked()
+                {
+                    let _ = cmd_tx.send(UiCommand::DeleteServer {
+                        id: server.id.clone(),
+                        dir: server.dir.clone(),
+                        delete_backups: !server.keep_backups,
+                    });
+                    server.delete_confirm.clear();
+                }
+            });
+        });
+    });
+}
+
 /// Zip backups of the server folder: create, restore (server stopped), delete.
 pub fn backups(
     ui: &mut egui::Ui,

@@ -265,6 +265,19 @@ pub enum UiCommand {
         version: String,
     },
     ShutdownAll,
+    /// Changes only the display name in server.toml. Backups, permissions and the folder stay.
+    RenameServer {
+        id: ServerId,
+        dir: PathBuf,
+        name: String,
+    },
+    /// Deletes the server folder. Refused while the server runs. Backups are removed only
+    /// when `delete_backups` is true.
+    DeleteServer {
+        id: ServerId,
+        dir: PathBuf,
+        delete_backups: bool,
+    },
 }
 
 /// Events sent from the async runtime back to the UI thread.
@@ -355,6 +368,10 @@ pub enum DaemonEvent {
     BackupFailed {
         id: ServerId,
         message: String,
+    },
+    /// The server folder was deleted: remove it from the list.
+    ServerDeleted {
+        id: ServerId,
     },
     FileError {
         id: ServerId,

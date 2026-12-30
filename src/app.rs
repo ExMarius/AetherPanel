@@ -29,6 +29,7 @@ pub enum ServerTab {
     Players,
     Backups,
     Startup,
+    Settings,
     Activity,
     Community,
 }
@@ -102,6 +103,12 @@ pub struct ServerUi {
     pub cpu_history: VecDeque<f32>,
     /// Recent RAM use in MB, oldest first, for the live graph.
     pub ram_history: VecDeque<f32>,
+    /// Name typed in the Settings rename field.
+    pub settings_name: String,
+    /// Name typed to confirm deletion.
+    pub delete_confirm: String,
+    /// Keep the backups when the server is deleted.
+    pub keep_backups: bool,
 }
 
 /// Samples kept for the live graphs (about one per resource update).
@@ -158,6 +165,9 @@ impl ServerUi {
             disk_bytes: None,
             cpu_history: VecDeque::new(),
             ram_history: VecDeque::new(),
+            settings_name: String::new(),
+            delete_confirm: String::new(),
+            keep_backups: true,
         }
     }
 
@@ -532,6 +542,15 @@ impl AetherApp {
                 }
                 if let Some(dir) = dir {
                     let _ = self.cmd_tx.send(UiCommand::ListBackups { id, dir });
+                }
+            }
+            DaemonEvent::ServerDeleted { id } => {
+                self.servers.retain(|server| server.id != id);
+                if self.selected.as_ref() == Some(&id) {
+                    self.selected = None;
+                }
+                if self.file_browser.server_id.as_ref() == Some(&id) {
+                    self.file_browser = Default::default();
                 }
             }
             DaemonEvent::BackupFailed { id, message } => {

@@ -301,6 +301,16 @@ impl Manager {
                     }),
                 }
             }
+            UiCommand::RenameServer { id, dir, name } => {
+                self.rename_server(id, dir, name);
+            }
+            UiCommand::DeleteServer {
+                id,
+                dir,
+                delete_backups,
+            } => {
+                self.delete_server(id, dir, delete_backups);
+            }
             UiCommand::SetCommunityPublish { id, dir, enabled } => {
                 self.set_community_publish(id, dir, enabled);
             }
@@ -453,6 +463,69 @@ impl Manager {
             }
         }
         false
+    }
+
+    fn rename_server(&mut self, id: ServerId, dir: PathBuf, name: String) {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            self.events.emit(DaemonEvent::Log {
+                id,
+                line: "[Aether] ERROR the server name cannot be empty.".to_string(),
+            });
+            return;
+        }
+        let result = crate::config::load_server_config(&dir)
+            .and_then(|mut config| {
+                config.name = name.clone();
+                save_server_config(&dir, &config)
+            });
+        let line = match result {
+            Ok(()) => format!(
+                "[Aether] Server renamed to {name}. Backups, permissions and the server folder are unchanged."
+            ),
+            Err(err) => format!("[Aether] ERROR cannot rename the server: {err:#}"),
+        };
+        self.events.emit(DaemonEvent::Log { id, line });
+    }
+
+    fn delete_server(&mut self, id: ServerId, dir: PathBuf, delete_backups: bool) {
+        if self.running.contains_key(&id) || self.online.contains(&id) {
+            self.events.emit(DaemonEvent::Log {
+                id,
+                line: "[Aether] ERROR stop the server before deleting it.".to_string(),
+            });
+            return;
+        }
+        if let Err(err) = std::fs::remove_dir_all(&dir) {
+            self.events.emit(DaemonEvent::Log {
+                id,
+                line: format!("[Aether] ERROR cannot delete the server folder: {err}"),
+            });
+            return;
+        }
+        if delete_backups {
+            let store = backups::backups_dir(&self.data_dir, &id);
+            match store {
+                Ok(store) if store.exists() => {
+                    if let Err(err) = std::fs::remove_dir_all(&store) {
+                        self.events.emit(DaemonEvent::Log {
+                            id,
+                            line: format!("[Aether] ERROR cannot delete the backups: {err}"),
+                        });
+                        return;
+                    }
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    self.events.emit(DaemonEvent::Log {
+                        id,
+                        line: format!("[Aether] ERROR cannot find the backups: {err:#}"),
+                    });
+                    return;
+                }
+            }
+        }
+        self.events.emit(DaemonEvent::ServerDeleted { id });
     }
 
     fn set_community_publish(&mut self, id: ServerId, dir: PathBuf, enabled: bool) {
