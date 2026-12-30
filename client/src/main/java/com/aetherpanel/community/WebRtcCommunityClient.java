@@ -52,7 +52,8 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
         // Do not open public relay connections until the opt-in screen is used.
         ScreenEvents.AFTER_INIT.register((minecraft, screen, width, height) -> {
             // Multiplayer gets no extra buttons: panel servers are rows in the vanilla list.
-            if (screen instanceof GameMenuScreen gameMenu && minecraft.getServer() != null) {
+            // The Esc menu lists WebRTC servers in every state, not only in singleplayer.
+            if (screen instanceof GameMenuScreen gameMenu) {
                 addGameMenuButton(minecraft, gameMenu, width, height);
             }
         });
