@@ -63,7 +63,7 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
         lastError = null;
         if (error != null) {
             SystemToast.add(minecraft.getToastManager(), SystemToast.Type.PERIODIC_NOTIFICATION,
-                    Text.literal("AetherPanel WebRTC (experimental)"), Text.literal(error));
+                    Text.literal("AetherPanel"), Text.literal(error));
         }
     }
 
@@ -247,6 +247,9 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
         Throwable current = error;
         while (current.getCause() != null) {
             current = current.getCause();
+        }
+        if (current instanceof java.util.concurrent.TimeoutException) {
+            return "the host did not answer in time. Check that the world is still open to LAN, then try again";
         }
         return current.getMessage() == null ? current.toString() : current.getMessage();
     }
