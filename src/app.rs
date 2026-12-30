@@ -623,6 +623,12 @@ impl eframe::App for AetherApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Paint the background first, behind the login screen, the sidebar and the
+        // main area. Panels draw in the root layer, so painting later would cover
+        // the sidebar.
+        if let Some(texture) = self.background.clone() {
+            theme::paint_background(ui.ctx(), &texture);
+        }
         if !self.login.unlocked {
             let path = self.login_path.clone();
             crate::ui::login::show(ui, &mut self.login, &path);
@@ -643,9 +649,6 @@ impl eframe::App for AetherApp {
                 crate::ui::sidebar::show(ui, self);
             });
 
-        if let Some(texture) = self.background.clone() {
-            theme::paint_background(ui.ctx(), &texture);
-        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()

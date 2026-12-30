@@ -98,26 +98,29 @@ pub fn page(ui: &mut egui::Ui, server: &mut ServerUi, cmd_tx: &UnboundedSender<U
     // clip its text. The console takes what is left after the other rows.
     let total_width = ui.available_width();
     let total_height = ui.available_height();
+    // On short windows the graphs get smaller so the console, the command row
+    // and both graphs stay visible without cutting anything off.
+    let graph_height = if total_height < 470.0 { 92.0 } else { GRAPH_HEIGHT };
     let console_height = (total_height
         - STATS_ROW_HEIGHT
-        - GRAPH_HEIGHT
+        - graph_height
         - FILTER_ROW_HEIGHT
         - INPUT_ROW_HEIGHT
         - GAP_HEIGHT)
-        .max(160.0);
+        .max(72.0);
 
     stat_row(ui, server);
     ui.add_space(6.0);
 
-    show(ui, server, cmd_tx, console_height);
+    show(ui, server, cmd_tx, console_height, total_width);
 
     ui.add_space(8.0);
     let chart_width = ((total_width - 12.0) / 2.0).max(150.0);
     let ram_max = (server.config.ram_mb as f32)
         .max(server.ram_history.iter().copied().fold(1.0, f32::max));
     ui.horizontal(|ui| {
-        chart(ui, "CPU", &server.cpu_history, 100.0, "%", theme::GREEN, chart_width);
-        chart(ui, "RAM", &server.ram_history, ram_max, "MB", theme::ACCENT, chart_width);
+        chart(ui, "CPU", &server.cpu_history, 100.0, "%", theme::GREEN, chart_width, graph_height);
+        chart(ui, "RAM", &server.ram_history, ram_max, "MB", theme::ACCENT, chart_width, graph_height);
     });
 }
 
@@ -133,9 +136,9 @@ fn stat_row(ui: &mut egui::Ui, server: &ServerUi) {
     };
     let cpu = if running { format!("{:.1}%", server.cpu_percent) } else { "—".to_string() };
     let ram = if running {
-        format!("{ram_mb:.0} / {} MB", server.config.ram_mb)
+        format!("{ram_mb:.0}/{} MB", server.config.ram_mb)
     } else {
-        format!("— / {} MB", server.config.ram_mb)
+        format!("—/{} MB", server.config.ram_mb)
     };
     // Measured in the background; shows "calculating…" until the first result.
     let disk = match server.disk_bytes {
@@ -174,7 +177,11 @@ fn info_card(ui: &mut egui::Ui, title: &str, value: &str, fraction: Option<f32>,
     theme::card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new(title).small().strong().color(theme::TEXT_FAINT));
-        ui.add(egui::Label::new(RichText::new(value).monospace().color(theme::TEXT)).truncate());
+        let value_color = if title == "STATUS" { color } else { theme::TEXT };
+        ui.add(
+            egui::Label::new(RichText::new(value).monospace().color(value_color)).truncate(),
+        )
+        .on_hover_text(value);
         if let Some(fraction) = fraction {
             ui.add(egui::ProgressBar::new(fraction).desired_height(6.0).fill(color));
         }
@@ -190,6 +197,7 @@ fn chart(
     unit: &str,
     color: Color32,
     width: f32,
+    height: f32,
 ) {
     theme::card_frame().show(ui, |ui| {
         ui.set_width(width - 24.0);
@@ -199,7 +207,7 @@ fn chart(
             ui.label(RichText::new(current).monospace().color(theme::TEXT));
         });
         let (rect, _) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), GRAPH_HEIGHT - 42.0),
+            egui::vec2(ui.available_width(), (height - 42.0).max(30.0)),
             egui::Sense::hover(),
         );
         let painter = ui.painter_at(rect);
@@ -248,6 +256,7 @@ pub fn show(
     server: &mut ServerUi,
     cmd_tx: &UnboundedSender<UiCommand>,
     height: f32,
+    width: f32,
 ) {
     ui.horizontal(|ui| {
         ui.add(
@@ -275,7 +284,7 @@ pub fn show(
 
     frame.show(ui, |ui| {
         ui.set_height(height);
-        ui.set_width(ui.available_width());
+        ui.set_width((width - 24.0).max(80.0));
 
         if server.logs.is_empty() {
             ui.centered_and_justified(|ui| {
@@ -379,8 +388,12 @@ pub fn show(
             }
         }
 
-        let buttons_width = 138.0;
-        let edit_width = (ui.available_width() - buttons_width).max(120.0);
+        // The text edit also adds its own horizontal margin, so include it and
+        // the spaces between the widgets; otherwise the Clear button is pushed
+        // past the right edge of the window.
+        let spacing = ui.spacing().item_spacing.x;
+        let buttons_width = 58.0 + 58.0 + spacing * 2.0 + 20.0;
+        let edit_width = (width - buttons_width).max(80.0);
 
         let edit = egui::TextEdit::singleline(&mut server.input)
             .hint_text("Send a command, e.g. say hello or stop")

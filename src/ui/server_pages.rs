@@ -222,53 +222,59 @@ pub fn startup(
         .take()
         .unwrap_or_else(|| StartupForm::from_config(&server.config));
 
-    egui::Grid::new("startup_grid").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-        ui.label(RichText::new("Java").color(theme::TEXT_DIM));
-        ui.add(egui::TextEdit::singleline(&mut form.java_path).desired_width(380.0));
-        ui.end_row();
-        ui.label(RichText::new("Memory (MB)").color(theme::TEXT_DIM));
-        ui.add(egui::TextEdit::singleline(&mut form.ram_mb).desired_width(120.0));
-        ui.end_row();
-        ui.label(RichText::new("Server JAR").color(theme::TEXT_DIM));
-        ui.add(egui::TextEdit::singleline(&mut form.jar_file).desired_width(260.0));
-        ui.end_row();
-        ui.label(RichText::new("Port").color(theme::TEXT_DIM));
-        ui.add(egui::TextEdit::singleline(&mut form.port).desired_width(120.0));
-        ui.end_row();
-        ui.label(RichText::new("Aikar flags").color(theme::TEXT_DIM));
-        ui.checkbox(&mut form.aikar_flags, "Use Aikar's JVM flags");
-        ui.end_row();
-        ui.label(RichText::new("Extra arguments").color(theme::TEXT_DIM));
-        ui.add(
-            egui::TextEdit::singleline(&mut form.extra_args)
-                .hint_text("separated by spaces")
-                .desired_width(380.0),
-        );
-        ui.end_row();
-    });
-
-    ui.add_space(8.0);
     let mut save = false;
     let mut reset = false;
-    ui.horizontal(|ui| {
-        if ui
-            .add(egui::Button::new(RichText::new("Save").color(eframe::egui::Color32::WHITE)).fill(theme::ACCENT))
-            .clicked()
-        {
-            save = true;
-        }
-        if ui.button("Reset").clicked() {
-            reset = true;
-        }
+    ui.scope(|ui| {
+        ui.set_max_width(680.0);
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::Grid::new("startup_grid").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+                ui.label(RichText::new("Java").color(theme::TEXT_DIM));
+                ui.add(egui::TextEdit::singleline(&mut form.java_path).desired_width(380.0));
+                ui.end_row();
+                ui.label(RichText::new("Memory (MB)").color(theme::TEXT_DIM));
+                ui.add(egui::TextEdit::singleline(&mut form.ram_mb).desired_width(120.0));
+                ui.end_row();
+                ui.label(RichText::new("Server JAR").color(theme::TEXT_DIM));
+                ui.add(egui::TextEdit::singleline(&mut form.jar_file).desired_width(260.0));
+                ui.end_row();
+                ui.label(RichText::new("Port").color(theme::TEXT_DIM));
+                ui.add(egui::TextEdit::singleline(&mut form.port).desired_width(120.0));
+                ui.end_row();
+                ui.label(RichText::new("Aikar flags").color(theme::TEXT_DIM));
+                ui.checkbox(&mut form.aikar_flags, "Use Aikar's JVM flags");
+                ui.end_row();
+                ui.label(RichText::new("Extra arguments").color(theme::TEXT_DIM));
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.extra_args)
+                        .hint_text("separated by spaces")
+                        .desired_width(380.0),
+                );
+                ui.end_row();
+            });
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add(egui::Button::new(RichText::new("Save").color(eframe::egui::Color32::WHITE)).fill(theme::ACCENT))
+                    .clicked()
+                {
+                    save = true;
+                }
+                if ui.button("Reset").clicked() {
+                    reset = true;
+                }
+            });
+            if let Some(error) = &form.error {
+                ui.label(RichText::new(error).small().color(theme::LOG_ERROR));
+            }
+            ui.label(
+                RichText::new("Saved to server.toml in the server folder. Restart the server to apply.")
+                    .small()
+                    .color(theme::TEXT_FAINT),
+            );
+        });
     });
-    if let Some(error) = &form.error {
-        ui.label(RichText::new(error).small().color(theme::LOG_ERROR));
-    }
-    ui.label(
-        RichText::new("Saved to server.toml in the server folder. Restart the server to apply.")
-            .small()
-            .color(theme::TEXT_FAINT),
-    );
 
     if reset {
         form = StartupForm::from_config(&server.config);

@@ -38,12 +38,24 @@ impl LoginState {
 pub fn show(ui: &mut egui::Ui, login: &mut LoginState, account_path: &Path) {
     let creating = login.account.is_none();
     egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(theme::BG_MAIN).inner_margin(egui::Margin::symmetric(20, 16)))
+        .frame(egui::Frame::new().fill(egui::Color32::TRANSPARENT).inner_margin(egui::Margin::symmetric(20, 16)))
         .show(ui, |ui| {
             ui.vertical_centered(|ui| {
-                ui.add_space(ui.available_height() * 0.2);
+                ui.add_space(ui.available_height() * 0.16);
+                ui.label(
+                    RichText::new("AetherPanel")
+                        .size(28.0)
+                        .strong()
+                        .color(theme::TEXT),
+                );
+                ui.label(
+                    RichText::new("Minecraft server manager")
+                        .small()
+                        .color(theme::TEXT_DIM),
+                );
+                ui.add_space(16.0);
                 egui::Frame::new()
-                    .fill(theme::BG_PANEL)
+                    .fill(theme::BG_CARD)
                     .stroke(egui::Stroke::new(1.0, theme::BORDER))
                     .corner_radius(egui::CornerRadius::same(10))
                     .inner_margin(egui::Margin::symmetric(28, 24))
