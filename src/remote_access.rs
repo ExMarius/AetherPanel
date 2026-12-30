@@ -7,8 +7,9 @@
 //! ciphertext and only the invited guest can read or send messages. Revoking a
 //! guest deletes its secret, after which that guest's messages are ignored.
 //!
-//! Guests can list servers, read the last console lines and, when their role
-//! allows it, start, stop, restart, kill a server or send a console command.
+//! Each guest has permissions per server, like Pterodactyl subusers: View
+//! (see the server, status and console), Console (send commands) and Power
+//! (start, restart, stop, force stop). A server the guest cannot view is not listed.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -50,6 +51,41 @@ const LOG_SENT: usize = 80;
 const LOG_LINE_MAX: usize = 300;
 const LINE_MAX: usize = 256;
 
+/// What a guest may do on one server. Like Pterodactyl subuser permissions:
+/// `View` is always needed to see a server, the others are granted per server.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum Perm {
+    /// Server list, status and console output (Pterodactyl: websocket.connect).
+    View,
+    /// Send console commands (Pterodactyl: control.console).
+    Console,
+    /// Start, restart, stop and force-stop (Pterodactyl: control.start/stop/restart).
+    Power,
+}
+
+impl Perm {
+    pub const ALL: [Perm; 3] = [Perm::View, Perm::Console, Perm::Power];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::View => "View console",
+            Self::Console => "Send commands",
+            Self::Power => "Start / stop",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::View => "view",
+            Self::Console => "console",
+            Self::Power => "power",
+        }
+    }
+}
+
+/// Old access level, kept so guests created before per-server permissions still work.
+/// It applies to every server.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
@@ -58,19 +94,19 @@ pub enum Role {
 }
 
 impl Role {
-    pub fn label(self) -> &'static str {
+    fn perms(self) -> Vec<Perm> {
         match self {
-            Self::View => "doar vizualizare",
-            Self::Control => "control complet",
+            Self::View => vec![Perm::View],
+            Self::Control => Perm::ALL.to_vec(),
         }
     }
+}
 
-    fn key(self) -> &'static str {
-        match self {
-            Self::View => "view",
-            Self::Control => "control",
-        }
-    }
+/// The permissions a guest has on one server.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Grant {
+    pub server: ServerId,
+    pub perms: Vec<Perm>,
 }
 
 /// A person this panel has given access to (host side).
@@ -78,8 +114,61 @@ impl Role {
 pub struct Guest {
     pub id: String,
     pub name: String,
-    pub role: Role,
     pub secret: String,
+    #[serde(default)]
+    pub grants: Vec<Grant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
+}
+
+impl Guest {
+    /// Sorted, without duplicates. Empty when the guest has no access to the server.
+    pub fn perms_for(&self, server: &str) -> Vec<Perm> {
+        let mut perms: Vec<Perm> = self
+            .grants
+            .iter()
+            .filter(|grant| grant.server == server)
+            .flat_map(|grant| grant.perms.iter().copied())
+            .collect();
+        if let Some(role) = self.role {
+            perms.extend(role.perms());
+        }
+        perms.sort();
+        perms.dedup();
+        if perms.is_empty() {
+            return perms;
+        }
+        // Every grant needs View to see the server at all.
+        if perms.contains(&Perm::View) { perms } else { Vec::new() }
+    }
+
+    pub fn can(&self, server: &str, perm: Perm) -> bool {
+        self.perms_for(server).contains(&perm)
+    }
+}
+
+/// Cleans grants from the UI: drops empty ones and duplicate servers, checks ids.
+pub fn clean_grants(grants: Vec<Grant>) -> Result<Vec<Grant>> {
+    let mut cleaned: Vec<Grant> = Vec::new();
+    for grant in grants {
+        let server = grant.server.trim().to_string();
+        if server.is_empty() || server.len() > 128 {
+            bail!("invalid server in the permissions");
+        }
+        let mut perms = grant.perms;
+        if perms.is_empty() || cleaned.iter().any(|item| item.server == server) {
+            continue;
+        }
+        // Like Pterodactyl: any permission on a server also includes seeing it.
+        perms.push(Perm::View);
+        perms.sort();
+        perms.dedup();
+        cleaned.push(Grant { server, perms });
+    }
+    if cleaned.is_empty() {
+        bail!("choose at least one server and one permission");
+    }
+    Ok(cleaned)
 }
 
 /// A panel another person has shared with us (guest side).
@@ -100,7 +189,8 @@ pub struct ServerInfo {
 /// What the guest UI shows for one shared panel.
 #[derive(Clone, Debug, Default)]
 pub struct View {
-    pub role: String,
+    /// Permissions on the open server, as keys: "view", "console", "power".
+    pub perms: Vec<String>,
     pub servers: Vec<ServerInfo>,
     pub status: String,
     pub log: Vec<String>,
@@ -382,7 +472,8 @@ pub fn guests() -> Vec<Guest> {
 }
 
 /// Creates a guest with a fresh secret and returns the invitation text.
-pub fn create_invite(label: &str, role: Role) -> Result<String> {
+pub fn create_invite(label: &str, grants: Vec<Grant>) -> Result<String> {
+    let grants = clean_grants(grants)?;
     let mut guard = lock(&HOST);
     let host = guard.as_mut().context("the panel is not ready yet")?;
     let secret = random_hex(32)?;
@@ -390,12 +481,24 @@ pub fn create_invite(label: &str, role: Role) -> Result<String> {
     host.guests.push(Guest {
         id: random_hex(8)?,
         name: name.clone(),
-        role,
         secret: secret.clone(),
+        grants,
+        role: None,
     });
     save_json(&host.store.join("guests.json"), &host.guests)?;
     let body = json!({"h": &host.identity.pubkey, "s": &secret, "n": &name}).to_string();
     Ok(format!("{INVITE_PREFIX}{}", URL_SAFE_NO_PAD.encode(body)))
+}
+
+/// Changes what an existing guest may do. Their invitation stays the same.
+pub fn set_grants(id: &str, grants: Vec<Grant>) -> Result<()> {
+    let grants = clean_grants(grants)?;
+    let mut guard = lock(&HOST);
+    let host = guard.as_mut().context("the panel is not ready yet")?;
+    let guest = host.guests.iter_mut().find(|guest| guest.id == id).context("unknown guest")?;
+    guest.grants = grants;
+    guest.role = None;
+    save_json(&host.store.join("guests.json"), &host.guests)
 }
 
 /// Removes a guest. Their secret stops working immediately.
@@ -409,8 +512,8 @@ pub fn revoke(id: &str) -> Result<()> {
 fn execute(guest: &Guest, request: &Value) -> Value {
     let action = request.get("action").and_then(Value::as_str).unwrap_or("");
     let server = request.get("server").and_then(Value::as_str).unwrap_or("").to_string();
-    let role = guest.role.key();
     let failure = |message: &str| json!({"ok": false, "error": message});
+    let keys = |perms: &[Perm]| -> Vec<&'static str> { perms.iter().map(|perm| perm.key()).collect() };
 
     let mut guard = lock(&HOST);
     let Some(host) = guard.as_mut() else {
@@ -418,17 +521,24 @@ fn execute(guest: &Guest, request: &Value) -> Value {
     };
     match action {
         "list" => {
+            // Only servers this guest may view. Others are not listed at all.
             let servers: Vec<Value> = host
                 .servers
                 .iter()
+                .filter(|(id, _)| guest.can(id, Perm::View))
                 .map(|(id, state)| {
                     let name = if state.name.is_empty() { id } else { &state.name };
                     json!({"id": id, "name": name, "status": state.status_label()})
                 })
                 .collect();
-            json!({"ok": true, "role": role, "message": "", "servers": servers})
+            json!({"ok": true, "perms": Vec::<&str>::new(), "message": "", "servers": servers})
         }
         "status" => {
+            // Same answer for "no access" and "no such server", so ids are not leaked.
+            let perms = guest.perms_for(&server);
+            if !perms.contains(&Perm::View) {
+                return failure("unknown server");
+            }
             let Some(state) = host.servers.get(&server) else {
                 return failure("unknown server");
             };
@@ -436,15 +546,16 @@ fn execute(guest: &Guest, request: &Value) -> Value {
             let log: Vec<&String> = state.log.iter().skip(skip).collect();
             json!({
                 "ok": true,
-                "role": role,
+                "perms": keys(&perms),
                 "message": "",
                 "status": state.status_label(),
                 "log": log,
             })
         }
         "start" | "restart" | "stop" | "kill" | "say" => {
-            if guest.role != Role::Control {
-                return failure("you only have view access to this panel");
+            let needed = if action == "say" { Perm::Console } else { Perm::Power };
+            if !guest.can(&server, needed) {
+                return failure("you do not have this permission on this server");
             }
             let Some(state) = host.servers.get(&server) else {
                 return failure("unknown server");
@@ -484,7 +595,7 @@ fn execute(guest: &Guest, request: &Value) -> Value {
             if sender.send(command).is_err() {
                 return failure("the panel cannot run commands");
             }
-            json!({"ok": true, "role": role, "message": format!("{action}: sent")})
+            json!({"ok": true, "perms": keys(&guest.perms_for(&server)), "message": format!("{action}: sent")})
         }
         _ => failure("unknown action"),
     }
@@ -722,8 +833,8 @@ fn apply_reply(host: &str, elapsed: Duration, result: Result<(usize, Value)>) {
             view.rtt_ms = Some(elapsed.as_millis() as u64);
             view.last_ok = Some(Instant::now());
             view.last_error.clear();
-            if let Some(role) = reply.get("role").and_then(Value::as_str) {
-                view.role = role.to_string();
+            if let Some(perms) = reply.get("perms").and_then(Value::as_array) {
+                view.perms = perms.iter().filter_map(|perm| perm.as_str().map(str::to_string)).collect();
             }
             if reply.get("ok").and_then(Value::as_bool) == Some(true) {
                 if let Some(message) = reply.get("message").and_then(Value::as_str) {
@@ -817,7 +928,7 @@ async fn guest_session(relay: &str, guest_pub: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Role, cipher_for, open, seal};
+    use super::{Grant, Guest, Perm, Role, clean_grants, cipher_for, open, seal};
 
     #[test]
     fn sealed_message_opens_only_with_the_same_secret() {
@@ -832,8 +943,38 @@ mod tests {
     }
 
     #[test]
-    fn roles_have_stable_keys() {
-        assert_eq!(Role::View.key(), "view");
-        assert_eq!(Role::Control.key(), "control");
+    fn perms_are_per_server_and_need_view() {
+        let guest = Guest {
+            id: "g".into(),
+            name: "Ion".into(),
+            secret: "33".repeat(32),
+            grants: vec![Grant { server: "a".into(), perms: vec![Perm::Console] }],
+            role: None,
+        };
+        // A grant without View still needs View to see the server.
+        assert!(guest.perms_for("a").is_empty());
+        assert!(!guest.can("b", Perm::View));
+        let cleaned = clean_grants(guest.grants.clone()).expect("grants");
+        assert_eq!(cleaned[0].perms, vec![Perm::View, Perm::Console]);
+    }
+
+    #[test]
+    fn old_roles_still_apply_to_every_server() {
+        let guest = Guest {
+            id: "g".into(),
+            name: "Old".into(),
+            secret: "44".repeat(32),
+            grants: Vec::new(),
+            role: Some(Role::Control),
+        };
+        assert!(guest.can("any", Perm::Power));
+        assert!(guest.can("any", Perm::Console));
+    }
+
+    #[test]
+    fn empty_grants_are_refused() {
+        assert!(clean_grants(Vec::new()).is_err());
+        assert!(clean_grants(vec![Grant { server: "a".into(), perms: Vec::new() }]).is_err());
+        assert!(clean_grants(vec![Grant { server: " ".into(), perms: vec![Perm::View] }]).is_err());
     }
 }
