@@ -161,6 +161,21 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
         );
         ui.selectable_value(
             &mut server.tab,
+            ServerTab::Backups,
+            RichText::new("Backups").strong(),
+        );
+        ui.selectable_value(
+            &mut server.tab,
+            ServerTab::Startup,
+            RichText::new("Startup").strong(),
+        );
+        ui.selectable_value(
+            &mut server.tab,
+            ServerTab::Activity,
+            RichText::new("Activity").strong(),
+        );
+        ui.selectable_value(
+            &mut server.tab,
             ServerTab::Community,
             RichText::new("Community").strong(),
         );
@@ -186,6 +201,15 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
         }
         ServerTab::Players => {
             crate::ui::players::show(ui, server, &cmd_tx);
+        }
+        ServerTab::Backups => {
+            crate::ui::server_pages::backups(ui);
+        }
+        ServerTab::Startup => {
+            crate::ui::server_pages::startup(ui, server);
+        }
+        ServerTab::Activity => {
+            crate::ui::server_pages::activity(ui, server);
         }
         ServerTab::Community => {
             crate::ui::community::show(ui, server, &cmd_tx);

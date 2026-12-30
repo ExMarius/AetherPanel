@@ -27,6 +27,9 @@ pub enum ServerTab {
     Console,
     Files,
     Players,
+    Backups,
+    Startup,
+    Activity,
     Community,
 }
 
@@ -78,6 +81,31 @@ pub struct ServerUi {
     pub console_filter: String,
     /// Show only warning and error lines in the console.
     pub console_warnings_only: bool,
+    /// Recent events of this server (status changes, commands), newest last.
+    pub activity: VecDeque<String>,
+}
+
+/// Activity lines kept per server.
+pub const ACTIVITY_LIMIT: usize = 200;
+
+/// Current UTC time as HH:MM:SS, for activity lines.
+pub fn utc_clock() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let day = secs % 86_400;
+    format!("{:02}:{:02}:{:02} UTC", day / 3600, (day / 60) % 60, day % 60)
+}
+
+impl ServerUi {
+    /// Adds one line to the activity list of this server.
+    pub fn record(&mut self, text: impl Into<String>) {
+        self.activity.push_back(format!("{}  {}", utc_clock(), text.into()));
+        while self.activity.len() > ACTIVITY_LIMIT {
+            self.activity.pop_front();
+        }
+    }
 }
 
 impl ServerUi {
@@ -97,6 +125,7 @@ impl ServerUi {
             players: Default::default(),
             console_filter: String::new(),
             console_warnings_only: false,
+            activity: VecDeque::new(),
         }
     }
 }
@@ -324,6 +353,9 @@ impl AetherApp {
             DaemonEvent::Log { id, line } => self.push_log(&id, line),
             DaemonEvent::Status { id, status } => {
                 if let Some(server) = self.server_mut(&id) {
+                    if server.status != status {
+                        server.record(format!("Status: {}", status.label()));
+                    }
                     server.status = status;
                 }
             }

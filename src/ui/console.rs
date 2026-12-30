@@ -246,6 +246,7 @@ pub fn show(
     if submit {
         let line = server.input.trim().to_string();
         if !line.is_empty() {
+            server.record(format!("Command: {line}"));
             let _ = cmd_tx.send(UiCommand::SendCommand {
                 id: server.id.clone(),
                 line: line.clone(),
