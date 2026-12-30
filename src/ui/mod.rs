@@ -4,6 +4,7 @@ pub mod create_server;
 pub mod dialogs;
 pub mod files;
 pub mod folder_picker;
+pub mod login;
 pub mod players;
 pub mod server_pages;
 pub mod remote_access;

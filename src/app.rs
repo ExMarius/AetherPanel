@@ -166,6 +166,10 @@ pub struct AetherApp {
     pub creating: Option<CreatingState>,
     /// Shows the global remote access page instead of a server.
     pub remote_page: bool,
+    /// Local login: the panel is hidden until the user unlocks it.
+    pub login: crate::ui::login::LoginState,
+    /// Where the local account is stored (`<data>/login.json`).
+    pub login_path: PathBuf,
     /// Bundled background texture, if it could be loaded.
     background: Option<egui::TextureHandle>,
     pending_create: Option<CreateRequest>,
@@ -201,6 +205,8 @@ impl AetherApp {
             tracing::warn!("{err:#}");
         }
         let app_config = AppConfig::load(&paths.config_file);
+        let login_path = paths.data_dir.join("login.json");
+        let login_account = crate::auth::load(&login_path);
 
         let (event_tx, events_rx): (Sender<DaemonEvent>, Receiver<DaemonEvent>) =
             crossbeam_channel::bounded(EVENT_CHANNEL_CAPACITY);
@@ -230,6 +236,8 @@ impl AetherApp {
             folder_picker: None,
             creating: None,
             remote_page: false,
+            login: crate::ui::login::LoginState::new(login_account),
+            login_path,
             background,
             pending_create: None,
             next_request_id: 1,
@@ -560,6 +568,11 @@ impl eframe::App for AetherApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if !self.login.unlocked {
+            let path = self.login_path.clone();
+            crate::ui::login::show(ui, &mut self.login, &path);
+            return;
+        }
         let ctx = ui.ctx().clone();
 
         egui::Panel::left("aether_sidebar")

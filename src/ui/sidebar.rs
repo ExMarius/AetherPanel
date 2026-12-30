@@ -22,6 +22,12 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
             .small()
             .color(theme::TEXT_FAINT),
     );
+    if ui
+        .add(egui::Button::new(RichText::new("Log out").small().color(theme::TEXT_DIM)).frame(false))
+        .clicked()
+    {
+        app.login.lock();
+    }
 
     // ---- auto-updater banner ----
     if let Some(info) = app.update_available.clone() {
