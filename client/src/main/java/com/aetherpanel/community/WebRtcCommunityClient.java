@@ -4,9 +4,15 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.multiplayer.ConnectScreen;
+import net.minecraft.client.network.ServerAddress;
+import net.minecraft.client.network.ServerInfo;
+import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.toast.SystemToast;
 import net.minecraft.text.Text;
 
+import java.io.IOException;
+import java.util.concurrent.TimeUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -112,6 +118,74 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
     /** Servers currently announced to this client, without Tailcat addresses. */
     public static List<CommunityServer> listedServers() {
         return servers;
+    }
+
+    /** Connects to one discovered server without a Tailcat invitation code. */
+    public static void join(MinecraftClient minecraft, Screen parent, CommunityServer server) {
+        CommunityDirectory currentDirectory = ensureDirectory();
+        if (server == null || currentDirectory == null) {
+            return;
+        }
+        final CommunityClientConnection connection;
+        final String key = server.hostKey() + ":" + server.id();
+        synchronized (WebRtcCommunityClient.class) {
+            if (joinInFlight || CONNECTIONS.containsKey(key)) {
+                return;
+            }
+            manualStop = false;
+            joinInFlight = true;
+            try {
+                connection = new CommunityClientConnection(currentDirectory.identity(),
+                        currentDirectory.relay(), server, error -> {
+                            lastError = rootMessage(error);
+                            refreshFromNetwork();
+                        });
+                CONNECTIONS.put(key, connection);
+            } catch (IOException | RuntimeException e) {
+                joinInFlight = false;
+                lastError = "Could not connect to the community server: " + rootMessage(e);
+                return;
+            }
+        }
+
+        connection.ready().orTimeout(30, TimeUnit.SECONDS).whenComplete((port, error) -> {
+            synchronized (WebRtcCommunityClient.class) {
+                joinInFlight = false;
+            }
+            if (error != null) {
+                CONNECTIONS.remove(key, connection);
+                connection.close();
+                lastError = "Could not connect to " + server.name() + ": " + rootMessage(error);
+                refreshFromNetwork();
+                return;
+            }
+            int localPort = port;
+            minecraft.execute(() -> {
+                if (connection.isClosed() || manualStop) {
+                    connection.close();
+                    return;
+                }
+                ServerInfo info = new ServerInfo(server.name(), "127.0.0.1:" + localPort,
+                        ServerInfo.ServerType.OTHER);
+                ConnectScreen.connect(parent, minecraft,
+                        ServerAddress.parse("127.0.0.1:" + localPort), info, false, null);
+            });
+        });
+    }
+
+    public static boolean isHosting() {
+        return host != null;
+    }
+
+    private static void closeHost() {
+        hostGeneration++;
+        hostStarting = false;
+        CommunityHost current = host;
+        host = null;
+        if (current != null) {
+            current.close();
+        }
+        refreshFromNetwork();
     }
 
     /**
