@@ -25,7 +25,6 @@ const GAP_HEIGHT: f32 = 24.0;
 /// Hard limit of lines kept per server, so RAM can never grow forever.
 pub const MAX_LOG_LINES: usize = 5_000;
 const HISTORY_LIMIT: usize = 100;
-const ROW_HEIGHT: f32 = 17.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
@@ -312,7 +311,10 @@ pub fn show(
             }
             // Few lines: stack them from the bottom, like a terminal, so the newest
             // line sits at the bottom edge of the box.
-            let fits = visible.len() as f32 * ROW_HEIGHT <= ui.available_height();
+            // Real height of one monospace line. show_rows must use the same value,
+            // otherwise the scrolled text stops short of the box.
+            let row_height = ui.fonts(|fonts| fonts.row_height(&FontId::monospace(12.5)));
+            let fits = visible.len() as f32 * row_height <= ui.available_height();
             if fits {
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -335,7 +337,7 @@ pub fn show(
             egui::ScrollArea::both()
                 .stick_to_bottom(true)
                 .auto_shrink([false, false])
-                .show_rows(ui, ROW_HEIGHT, visible.len(), |ui, range| {
+                .show_rows(ui, row_height, visible.len(), |ui, range| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for row in range {
                         let entry = &logs[visible[row]];
