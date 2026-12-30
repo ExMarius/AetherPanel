@@ -200,6 +200,25 @@ pub enum UiCommand {
         dir: PathBuf,
         rel: String,
     },
+    CreateFolder {
+        id: ServerId,
+        dir: PathBuf,
+        rel: String,
+        name: String,
+    },
+    RenamePath {
+        id: ServerId,
+        dir: PathBuf,
+        rel: String,
+        new_name: String,
+    },
+    /// Copies files dropped onto the Files tab into `rel` (a folder inside the server).
+    CopyIntoFolder {
+        id: ServerId,
+        dir: PathBuf,
+        rel: String,
+        sources: Vec<PathBuf>,
+    },
     ReadFile {
         id: ServerId,
         dir: PathBuf,
@@ -291,6 +310,10 @@ pub enum DaemonEvent {
         rel: String,
     },
     FileDeleted {
+        id: ServerId,
+    },
+    /// A folder was created, renamed or filled: the list is refreshed, the editor stays open.
+    FileChanged {
         id: ServerId,
     },
     FileError {

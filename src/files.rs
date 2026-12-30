@@ -3,7 +3,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
 use crate::models::FileEntry;
 
@@ -213,5 +213,102 @@ mod tests {
         assert!(is_text_file("server.toml"));
         assert!(!is_text_file("server.jar"));
         assert!(!is_text_file("world/region/r.0.0.mca"));
+    }
+}
+
+/// Checks a file or folder name typed by the user or taken from a dropped file.
+pub fn check_name(name: &str) -> Result<()> {
+    let name = name.trim();
+    if name.is_empty() {
+        bail!("the name cannot be empty");
+    }
+    if name == "." || name == ".." {
+        bail!("invalid name: {name}");
+    }
+    if name.chars().count() > 200 {
+        bail!("the name is too long");
+    }
+    if name
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+    {
+        bail!("the name contains characters that are not allowed: {name}");
+    }
+    Ok(())
+}
+
+/// Create an empty folder inside `parent_rel`. Existing names are never replaced.
+pub async fn create_folder(root: &Path, parent_rel: &str, name: &str) -> Result<()> {
+    check_name(name)?;
+    let parent = resolve_in_dir(root, parent_rel)?;
+    let path = parent.join(name.trim());
+    if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+        bail!("{} already exists here", name.trim());
+    }
+    tokio::fs::create_dir(&path)
+        .await
+        .with_context(|| format!("cannot create folder {}", name.trim()))?;
+    Ok(())
+}
+
+/// Rename a file or folder in place. Existing names are never replaced.
+pub async fn rename_path(root: &Path, rel: &str, new_name: &str) -> Result<()> {
+    check_name(new_name)?;
+    if rel.trim().is_empty() {
+        bail!("refusing to rename the server folder itself");
+    }
+    let from = resolve_in_dir(root, rel)?;
+    let to = from.with_file_name(new_name.trim());
+    if tokio::fs::try_exists(&to).await.unwrap_or(false) {
+        bail!("{} already exists here", new_name.trim());
+    }
+    tokio::fs::rename(&from, &to)
+        .await
+        .with_context(|| format!("cannot rename {rel}"))?;
+    Ok(())
+}
+
+/// Copy dropped files into `folder_rel`. Folders are refused and existing names are never replaced.
+pub async fn copy_into_folder(root: &Path, folder_rel: &str, sources: &[PathBuf]) -> Result<usize> {
+    let target_dir = resolve_in_dir(root, folder_rel)?;
+    let mut copied = 0;
+    for source in sources {
+        let name = source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| anyhow!("invalid file name: {}", source.display()))?
+            .to_string();
+        check_name(&name)?;
+        let metadata = tokio::fs::metadata(source)
+            .await
+            .with_context(|| format!("cannot read {name}"))?;
+        if metadata.is_dir() {
+            bail!("folders cannot be copied yet: {name}");
+        }
+        let target = target_dir.join(&name);
+        if tokio::fs::try_exists(&target).await.unwrap_or(false) {
+            bail!("{name} already exists in this folder");
+        }
+        tokio::fs::copy(source, &target)
+            .await
+            .with_context(|| format!("cannot copy {name}"))?;
+        copied += 1;
+    }
+    Ok(copied)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_checked() {
+        assert!(check_name("plugins").is_ok());
+        assert!(check_name("world backup 2").is_ok());
+        assert!(check_name("").is_err());
+        assert!(check_name("..").is_err());
+        assert!(check_name("a/b").is_err());
+        assert!(check_name("a\\b").is_err());
+        assert!(check_name("bad:name").is_err());
     }
 }

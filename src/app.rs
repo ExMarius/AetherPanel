@@ -40,6 +40,10 @@ pub struct FileBrowserState {
     pub error: Option<String>,
     /// Entry waiting for the delete confirmation popup.
     pub pending_delete: Option<FileEntry>,
+    /// Name typed for the next new folder.
+    pub new_folder: String,
+    /// Entry being renamed inline: (relative path, new name being typed).
+    pub renaming: Option<(String, String)>,
 }
 
 /// State of the built-in text editor window.
@@ -294,6 +298,21 @@ impl AetherApp {
         }
     }
 
+    /// Asks the runtime for the current folder listing of one server, if its Files tab is open.
+    fn refresh_file_list(&mut self, id: &ServerId) {
+        if self.file_browser.server_id.as_deref() == Some(id.as_str()) {
+            self.file_browser.loading = true;
+            let rel = self.file_browser.rel.clone();
+            if let Some(server) = self.servers.iter().find(|server| server.id == *id) {
+                let _ = self.cmd_tx.send(UiCommand::ListFiles {
+                    id: id.clone(),
+                    dir: server.dir.clone(),
+                    rel,
+                });
+            }
+        }
+    }
+
     fn handle_event(&mut self, event: DaemonEvent) {
         match event {
             DaemonEvent::Log { id, line } => self.push_log(&id, line),
@@ -395,17 +414,10 @@ impl AetherApp {
                 if self.editor.as_ref().is_some_and(|editor| editor.server_id == id) {
                     self.editor = None;
                 }
-                if self.file_browser.server_id.as_deref() == Some(id.as_str()) {
-                    self.file_browser.loading = true;
-                    let rel = self.file_browser.rel.clone();
-                    if let Some(server) = self.servers.iter().find(|server| server.id == id) {
-                        let _ = self.cmd_tx.send(UiCommand::ListFiles {
-                            id: id.clone(),
-                            dir: server.dir.clone(),
-                            rel,
-                        });
-                    }
-                }
+                self.refresh_file_list(&id);
+            }
+            DaemonEvent::FileChanged { id } => {
+                self.refresh_file_list(&id);
             }
             DaemonEvent::FileError { id, message } => {
                 let mut handled = false;

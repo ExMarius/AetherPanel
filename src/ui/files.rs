@@ -1,5 +1,8 @@
-//! Files tab: file list with folders, sizes, delete, and the built-in text
-//! editor window. All disk work happens on the tokio runtime.
+//! Files tab: file list with folders, sizes, new folder, rename, delete, drag-and-drop
+//! copy into the open folder, and the built-in text editor window. All disk work
+//! happens on the tokio runtime.
+
+use std::path::PathBuf;
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 use tokio::sync::mpsc::UnboundedSender;
@@ -28,6 +31,8 @@ pub fn show(
             loading: true,
             error: None,
             pending_delete: None,
+            new_folder: String::new(),
+            renaming: None,
         };
         let _ = cmd_tx.send(UiCommand::ListFiles {
             id: server.id.clone(),
@@ -40,6 +45,17 @@ pub fn show(
     let mut refresh = false;
     let mut open_file: Option<FileEntry> = None;
     let mut delete_entry: Option<FileEntry> = None;
+    let mut create_folder: Option<String> = None;
+    let mut rename_commit: Option<(String, String)> = None;
+    let mut renaming = browser.renaming.take();
+    let dropped: Vec<PathBuf> = ui.ctx().input(|input| {
+        input
+            .raw
+            .dropped_files
+            .iter()
+            .filter_map(|file| file.path.clone())
+            .collect()
+    });
 
     ui.horizontal(|ui| {
         let can_back = !browser.rel.is_empty();
@@ -78,6 +94,28 @@ pub fn show(
                 refresh = true;
             }
         });
+    });
+
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut browser.new_folder)
+                .desired_width(220.0)
+                .hint_text("New folder name"),
+        );
+        if ui
+            .add_enabled(
+                !browser.new_folder.trim().is_empty(),
+                egui::Button::new("New folder"),
+            )
+            .clicked()
+        {
+            create_folder = Some(browser.new_folder.trim().to_string());
+        }
+        ui.label(
+            RichText::new("Drop files onto the list to copy them into this folder.")
+                .small()
+                .color(theme::TEXT_FAINT),
+        );
     });
 
     ui.add_space(4.0);
@@ -130,6 +168,7 @@ pub fn show(
                     let rel = entry.rel.clone();
                     let entry_for_open = entry.clone();
                     let entry_for_delete = entry.clone();
+                    let is_renaming = renaming.as_ref().is_some_and(|(r, _)| *r == rel);
 
                     egui::Frame::new()
                         .fill(theme::BG_CARD)
@@ -147,29 +186,63 @@ pub fn show(
                                     RichText::new(badge).small().strong().color(badge_color),
                                 );
 
-                                let display_name = if is_dir {
-                                    format!("{name} /")
+                                if is_renaming {
+                                    let mut commit = false;
+                                    let mut cancel = false;
+                                    if let Some((_, buffer)) = renaming.as_mut() {
+                                        let response = ui.add(
+                                            egui::TextEdit::singleline(buffer)
+                                                .desired_width(260.0),
+                                        );
+                                        if response.lost_focus() {
+                                            let (enter, escape) = ui.input(|input| {
+                                                (
+                                                    input.key_pressed(egui::Key::Enter),
+                                                    input.key_pressed(egui::Key::Escape),
+                                                )
+                                            });
+                                            commit = enter;
+                                            cancel = escape;
+                                        }
+                                    }
+                                    if ui.small_button("Save").clicked() {
+                                        commit = true;
+                                    }
+                                    if ui.small_button("Cancel").clicked() {
+                                        cancel = true;
+                                    }
+                                    if commit {
+                                        if let Some((_, buffer)) = renaming.take() {
+                                            rename_commit = Some((rel.clone(), buffer));
+                                        }
+                                    } else if cancel {
+                                        renaming = None;
+                                    }
                                 } else {
-                                    name.clone()
-                                };
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new(display_name).color(theme::TEXT),
+                                    let display_name = if is_dir {
+                                        format!("{name} /")
+                                    } else {
+                                        name.clone()
+                                    };
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(display_name).color(theme::TEXT),
+                                            )
+                                            .frame(false),
                                         )
-                                        .frame(false),
-                                    )
-                                    .on_hover_text(if is_dir {
-                                        "Open folder"
-                                    } else {
-                                        "Open in editor"
-                                    })
-                                    .clicked()
-                                {
-                                    if is_dir {
-                                        navigate = Some(rel.clone());
-                                    } else {
-                                        open_file = Some(entry_for_open);
+                                        .on_hover_text(if is_dir {
+                                            "Open folder"
+                                        } else {
+                                            "Open in editor"
+                                        })
+                                        .clicked()
+                                    {
+                                        if is_dir {
+                                            navigate = Some(rel.clone());
+                                        } else {
+                                            open_file = Some(entry_for_open);
+                                        }
                                     }
                                 }
 
@@ -189,6 +262,20 @@ pub fn show(
                                             .clicked()
                                         {
                                             delete_entry = Some(entry_for_delete);
+                                        }
+                                        if !is_renaming
+                                            && ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new("Rename")
+                                                            .small()
+                                                            .color(theme::TEXT_DIM),
+                                                    )
+                                                    .frame(false),
+                                                )
+                                                .clicked()
+                                        {
+                                            renaming = Some((rel.clone(), name.clone()));
                                         }
                                         if !is_dir {
                                             ui.label(
@@ -224,6 +311,32 @@ pub fn show(
             rel: browser.rel.clone(),
         });
     }
+    if let Some(name) = create_folder {
+        browser.new_folder.clear();
+        let _ = cmd_tx.send(UiCommand::CreateFolder {
+            id: server.id.clone(),
+            dir: server.dir.clone(),
+            rel: browser.rel.clone(),
+            name,
+        });
+    }
+    if let Some((rel, new_name)) = rename_commit {
+        let _ = cmd_tx.send(UiCommand::RenamePath {
+            id: server.id.clone(),
+            dir: server.dir.clone(),
+            rel,
+            new_name,
+        });
+    }
+    if !dropped.is_empty() {
+        let _ = cmd_tx.send(UiCommand::CopyIntoFolder {
+            id: server.id.clone(),
+            dir: server.dir.clone(),
+            rel: browser.rel.clone(),
+            sources: dropped,
+        });
+    }
+    browser.renaming = renaming;
     if let Some(entry) = open_file {
         if is_text_file(&entry.name) {
             *editor = Some(FileEditorState {

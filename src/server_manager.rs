@@ -257,6 +257,52 @@ impl Manager {
                     }
                 });
             }
+            UiCommand::CreateFolder { id, dir, rel, name } => {
+                let events = self.events.clone();
+                tokio::spawn(async move {
+                    match files::create_folder(&dir, &rel, &name).await {
+                        Ok(()) => events.emit(DaemonEvent::FileChanged { id }),
+                        Err(err) => events.emit(DaemonEvent::FileError {
+                            id,
+                            message: format!("{err:#}"),
+                        }),
+                    }
+                });
+            }
+            UiCommand::RenamePath {
+                id,
+                dir,
+                rel,
+                new_name,
+            } => {
+                let events = self.events.clone();
+                tokio::spawn(async move {
+                    match files::rename_path(&dir, &rel, &new_name).await {
+                        Ok(()) => events.emit(DaemonEvent::FileChanged { id }),
+                        Err(err) => events.emit(DaemonEvent::FileError {
+                            id,
+                            message: format!("{err:#}"),
+                        }),
+                    }
+                });
+            }
+            UiCommand::CopyIntoFolder {
+                id,
+                dir,
+                rel,
+                sources,
+            } => {
+                let events = self.events.clone();
+                tokio::spawn(async move {
+                    match files::copy_into_folder(&dir, &rel, &sources).await {
+                        Ok(_) => events.emit(DaemonEvent::FileChanged { id }),
+                        Err(err) => events.emit(DaemonEvent::FileError {
+                            id,
+                            message: format!("{err:#}"),
+                        }),
+                    }
+                });
+            }
             UiCommand::ReadFile { id, dir, rel } => {
                 let events = self.events.clone();
                 let rel_for_task = rel.clone();
