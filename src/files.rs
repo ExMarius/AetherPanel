@@ -419,7 +419,7 @@ fn add_to_zip<W: std::io::Write + std::io::Seek>(
             add_to_zip(zip, root, &entry?.path(), options)?;
         }
     } else if metadata.is_file() {
-        zip.start_file(rel, options)?;
+        zip.start_file(rel.clone(), options)?;
         let mut input = std::fs::File::open(path).with_context(|| format!("cannot open {rel}"))?;
         std::io::copy(&mut input, zip)?;
     }
