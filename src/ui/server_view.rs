@@ -30,6 +30,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
         show_empty(ui, app);
         return;
     };
+    app.friend_guide = false;
 
     let cmd_tx = app.cmd_tx.clone();
     let server = &mut app.servers[index];
@@ -228,35 +229,59 @@ fn server_nav(ui: &mut egui::Ui, current: &mut ServerTab) {
 }
 
 fn show_empty(ui: &mut egui::Ui, app: &mut AetherApp) {
+    if app.friend_guide {
+        match crate::ui::remote_access::show_friend_guide(ui) {
+            crate::ui::remote_access::GuideAction::Stay => {}
+            crate::ui::remote_access::GuideAction::Back => app.friend_guide = false,
+            crate::ui::remote_access::GuideAction::Open(host) => {
+                crate::ui::remote_access::select_host(&host);
+                app.friend_guide = false;
+                app.remote_page = true;
+            }
+        }
+        return;
+    }
+
     let mut open_create = false;
+    let mut open_guide = false;
     ui.centered_and_justified(|ui| {
         ui.vertical_centered(|ui| {
-            ui.add_space(ui.available_height() * 0.30);
-            ui.label(
-                RichText::new("No server selected")
-                    .size(22.0)
-                    .strong()
-                    .color(theme::TEXT),
-            );
+            ui.add_space(ui.available_height() * 0.28);
+            ui.label(RichText::new("Bun venit în AetherPanel").size(22.0).strong().color(theme::TEXT));
             ui.add_space(4.0);
             ui.label(
-                RichText::new("Create a new Paper server or open an existing folder structure.")
+                RichText::new("Creează un server nou sau intră la un prieten care îți dă acces la serverele lui.")
                     .color(theme::TEXT_DIM),
             );
-            ui.add_space(12.0);
+            ui.add_space(18.0);
             if ui
                 .add(
-                    egui::Button::new(RichText::new("+ New Server").color(Color32::WHITE))
-                        .fill(theme::ACCENT),
+                    egui::Button::new(RichText::new("Creează un server").size(16.0).color(Color32::WHITE))
+                        .fill(theme::ACCENT)
+                        .min_size(egui::vec2(260.0, 44.0)),
                 )
                 .clicked()
             {
                 open_create = true;
             }
+            ui.add_space(8.0);
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("Intră la un prieten").size(16.0).color(theme::TEXT))
+                        .fill(theme::BG_CARD)
+                        .min_size(egui::vec2(260.0, 44.0)),
+                )
+                .clicked()
+            {
+                open_guide = true;
+            }
         });
     });
     if open_create {
         app.open_create_dialog();
+    }
+    if open_guide {
+        app.friend_guide = true;
     }
 }
 

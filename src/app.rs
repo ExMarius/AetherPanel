@@ -213,6 +213,8 @@ pub struct AetherApp {
     pub creating: Option<CreatingState>,
     /// Shows the global remote access page instead of a server.
     pub remote_page: bool,
+    /// Empty start screen shows the friend guide (step by step) instead of the two buttons.
+    pub friend_guide: bool,
     /// Local login: the panel is hidden until the user unlocks it.
     pub login: crate::ui::login::LoginState,
     /// Where the local account is stored (`<data>/login.json`).
@@ -284,6 +286,7 @@ impl AetherApp {
             folder_picker: None,
             creating: None,
             remote_page: false,
+            friend_guide: false,
             login: crate::ui::login::LoginState::new(login_account, &profile_path),
             login_path,
             background,
@@ -659,6 +662,11 @@ impl eframe::App for AetherApp {
         }
         let ctx = ui.ctx().clone();
 
+        // Background first, so the sidebar and the page are drawn on top of it.
+        if let Some(texture) = self.background.clone() {
+            theme::paint_background(ui.ctx(), &texture);
+        }
+
         egui::Panel::left("aether_sidebar")
             .resizable(false)
             .exact_size(284.0)
@@ -672,9 +680,6 @@ impl eframe::App for AetherApp {
                 crate::ui::sidebar::show(ui, self);
             });
 
-        if let Some(texture) = self.background.clone() {
-            theme::paint_background(ui.ctx(), &texture);
-        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()

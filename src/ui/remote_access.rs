@@ -45,6 +45,10 @@ struct UiState {
     renaming: Option<(String, String)>,
     /// Row waiting for a second click to delete.
     delete_armed: Option<String>,
+    guide_name: String,
+    guide_code: String,
+    guide_error: String,
+    guide_note: String,
     users_name: String,
     users_code: String,
     users_error: String,
@@ -910,4 +914,138 @@ pub fn show_server_users(ui: &mut egui::Ui, server_id: &str, server_name: &str) 
             }
         }
     }
+}
+
+/// What the friend guide asks the app to do next.
+pub enum GuideAction {
+    Stay,
+    Back,
+    /// Open the remote page with this host selected.
+    Open(String),
+}
+
+/// Shows the friend guide on the empty start screen, in plain Romanian.
+pub fn show_friend_guide(ui: &mut egui::Ui) -> GuideAction {
+    let mut guard = state();
+    let s = &mut *guard;
+    let mut action = GuideAction::Stay;
+
+    if ui.button("← Înapoi").clicked() {
+        action = GuideAction::Back;
+    }
+    ui.add_space(6.0);
+    ui.label(RichText::new("Intră la un prieten").size(22.0).strong().color(theme::TEXT));
+    ui.label(
+        RichText::new("Urmează cei trei pași, în ordine. Gazda trebuie să fie deschisă și online.")
+            .color(theme::TEXT_DIM),
+    );
+    ui.add_space(10.0);
+
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        // Step 1: your code.
+        ui.label(RichText::new("1. Copiază codul tău și trimite-l gazdei.").strong().color(theme::TEXT));
+        match remote_access::my_friend_code() {
+            Some(code) => {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(RichText::new(code.as_str()).small().monospace()).wrap());
+                    if ui.button("Copiază codul").clicked() {
+                        ui.ctx().copy_text(code.clone());
+                    }
+                });
+            }
+            None => {
+                ui.label(
+                    RichText::new(format!(
+                        "Accesul la distanță nu pornește: {}",
+                        remote_access::init_error().unwrap_or_else(|| "motiv necunoscut".to_string())
+                    ))
+                    .color(theme::RED),
+                );
+            }
+        }
+        ui.label(
+            RichText::new("Gazda îl adaugă în pagina Users a serverului și îți trimite și ea codul ei.")
+                .small()
+                .color(theme::TEXT_DIM),
+        );
+        ui.add_space(12.0);
+
+        // Step 2: the host's code.
+        ui.label(RichText::new("2. Lipește codul gazdei.").strong().color(theme::TEXT));
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut s.guide_name)
+                    .hint_text("Nume, ex. Ana")
+                    .desired_width(140.0),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut s.guide_code)
+                    .hint_text("APK1.…")
+                    .desired_width(320.0),
+            );
+            if ui.button("Adaugă gazda").clicked() {
+                let name = if s.guide_name.trim().is_empty() { "Gazda" } else { s.guide_name.as_str() };
+                match remote_access::add_host_code(name, &s.guide_code) {
+                    Ok(()) => {
+                        s.guide_error.clear();
+                        s.guide_note = "Gazda a fost adăugată. Serverele ei apar la pasul 3.".to_string();
+                        s.guide_code.clear();
+                        s.guide_name.clear();
+                    }
+                    Err(err) => {
+                        s.guide_note.clear();
+                        s.guide_error = format!("{err:#}");
+                    }
+                }
+            }
+        });
+        if !s.guide_note.is_empty() {
+            ui.label(RichText::new(&s.guide_note).small().color(theme::TEXT_DIM));
+        }
+        if !s.guide_error.is_empty() {
+            ui.label(RichText::new(&s.guide_error).small().color(theme::RED));
+        }
+        ui.add_space(12.0);
+
+        // Step 3: the servers of the hosts you added.
+        ui.label(RichText::new("3. Serverele ei apar aici.").strong().color(theme::TEXT));
+        let hosts = remote_access::shared_panels();
+        if hosts.is_empty() {
+            ui.label(
+                RichText::new("Nu ai încă nicio gazdă. După pasul 2, gazda apare aici.")
+                    .small()
+                    .color(theme::TEXT_DIM),
+            );
+        }
+        for panel in hosts {
+            let view = remote_access::view(&panel.host);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(panel.label.as_str()).color(theme::TEXT));
+                if view.last_ok.is_some() {
+                    ui.label(RichText::new("răspunde").small().color(theme::TEXT_DIM));
+                } else {
+                    ui.label(
+                        RichText::new("nu a răspuns încă. Gazda trebuie să fie deschisă și online.")
+                            .small()
+                            .color(theme::RED),
+                    );
+                }
+                if ui.button("Deschide serverele").clicked() {
+                    action = GuideAction::Open(panel.host.clone());
+                }
+            });
+            if !view.last_error.is_empty() {
+                ui.label(RichText::new(&view.last_error).small().color(theme::RED));
+            }
+        }
+    });
+
+    action
+}
+
+/// Selects a host on the remote page, so its servers are listed.
+pub fn select_host(host: &str) {
+    let mut s = state();
+    s.selected_host = Some(host.to_string());
+    s.selected_server = None;
 }
