@@ -685,6 +685,13 @@ pub fn sync_servers(servers: &[(ServerId, String, PathBuf)]) {
             let server = host.server(id);
             server.name = name.clone();
             server.dir = Some(dir.clone());
+            // A remote Start needs a launch config even if the owner never
+            // started this server from the panel.
+            if server.launch.is_none() {
+                if let Ok(config) = crate::config::load_server_config(dir) {
+                    server.launch = Some((dir.clone(), config));
+                }
+            }
         }
     }
 }

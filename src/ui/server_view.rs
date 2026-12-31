@@ -10,6 +10,22 @@ use crate::{
 };
 
 pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
+    // A friend's server opened from the sidebar takes the whole main area,
+    // exactly like a local server.
+    if let Some((host, server_id)) = app.selected_remote.clone() {
+        app.friend_guide = false;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            crate::ui::remote_access::show_remote_server(
+                ui,
+                &host,
+                &server_id,
+                &mut app.remote_command,
+                &mut app.remote_last_poll,
+            );
+        });
+        return;
+    }
+
     if app.remote_page {
         egui::ScrollArea::vertical().show(ui, |ui| {
             let servers: Vec<(String, String)> = app

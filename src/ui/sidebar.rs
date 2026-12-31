@@ -39,6 +39,25 @@ fn server_meta(server: &ServerUi) -> String {
     }
 }
 
+/// Romanian label for a friend server's status, as reported by its panel.
+fn remote_status_ro(status: &str) -> &'static str {
+    match status {
+        "Online" => "Online",
+        "Starting" => "Pornire",
+        "Stopping" => "Se oprește",
+        _ => "Oprit",
+    }
+}
+
+fn remote_status_enum(status: &str) -> ServerStatus {
+    match status {
+        "Online" => ServerStatus::Online,
+        "Starting" => ServerStatus::Starting,
+        "Stopping" => ServerStatus::Stopping,
+        _ => ServerStatus::Offline,
+    }
+}
+
 /// One full-width row of the bottom navigation. Returns true when clicked.
 fn nav_item(
     ui: &mut egui::Ui,
@@ -146,6 +165,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
     ui.add_space(6.0);
 
     let mut clicked: Option<ServerId> = None;
+    let mut clicked_remote: Option<(String, String)> = None;
 
     // Reserve room for the bottom navigation and the user chip, so the
     // server list scrolls instead of pushing them off the screen.
@@ -259,11 +279,126 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
 
                 ui.add_space(6.0);
             }
+
+            // Servers on friends' panels, right under your own, so they can
+            // be opened and controlled exactly like local ones.
+            let mut remote_entries: Vec<(String, String, String, String)> = Vec::new();
+            for panel in crate::remote_access::shared_panels() {
+                let view = crate::remote_access::view(&panel.host);
+                for server in &view.servers {
+                    remote_entries.push((
+                        panel.host.clone(),
+                        server.id.clone(),
+                        server.name.clone(),
+                        server.status.clone(),
+                    ));
+                }
+            }
+            if !remote_entries.is_empty() {
+                ui.add_space(4.0);
+                theme::section_label(ui, "De la prieteni", Some(remote_entries.len()));
+                ui.add_space(6.0);
+                for (host, id, name, status) in &remote_entries {
+                    let selected = app
+                        .selected_remote
+                        .as_ref()
+                        .is_some_and(|(picked_host, picked_id)| picked_host == host && picked_id == id);
+                    let fill = if selected {
+                        Color32::from_rgba_unmultiplied(229, 56, 59, 48)
+                    } else {
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 5)
+                    };
+                    let stroke = if selected {
+                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(229, 56, 59, 128))
+                    } else {
+                        Stroke::NONE
+                    };
+                    let dot_color = theme::status_color(remote_status_enum(status));
+                    let response = egui::Frame::new()
+                        .fill(fill)
+                        .stroke(stroke)
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(11, 9))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Min),
+                                |ui| {
+                                    let (bar, _) = ui.allocate_exact_size(
+                                        egui::vec2(3.0, 34.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    if selected {
+                                        ui.painter().rect_filled(
+                                            bar,
+                                            CornerRadius::same(1),
+                                            theme::RED_HI,
+                                        );
+                                    }
+                                    let (dot_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(9.0, 17.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    let center = dot_rect.center();
+                                    if status != "Offline" {
+                                        ui.painter().circle_filled(
+                                            center,
+                                            7.0,
+                                            Color32::from_rgba_unmultiplied(
+                                                dot_color.r(),
+                                                dot_color.g(),
+                                                dot_color.b(),
+                                                45,
+                                            ),
+                                        );
+                                    }
+                                    ui.painter().circle_filled(center, 4.0, dot_color);
+                                    ui.vertical(|ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(name.as_str())
+                                                    .strong()
+                                                    .color(theme::TEXT),
+                                            )
+                                            .truncate(),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(remote_status_ro(status))
+                                                    .size(10.5)
+                                                    .color(theme::TEXT_DIM),
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
+                                },
+                            );
+                        })
+                        .response
+                        .interact(egui::Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if response.clicked() {
+                        clicked_remote = Some((host.clone(), id.clone()));
+                    }
+                    ui.add_space(6.0);
+                }
+            }
         });
 
     if let Some(id) = clicked {
         app.selected = Some(id);
+        app.selected_remote = None;
+        app.remote_command.clear();
+        app.remote_last_poll = None;
         app.remote_page = false;
+    }
+    if let Some((host, id)) = clicked_remote {
+        app.selected_remote = Some((host, id));
+        app.selected = None;
+        app.remote_command.clear();
+        app.remote_last_poll = None;
+        app.remote_page = false;
+        app.friend_guide = false;
     }
 
     // ---- bottom navigation ----
@@ -281,11 +416,13 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
 
     if nav_item(ui, "Acces prieteni", app.remote_page, true, None) {
         app.remote_page = true;
+        app.selected_remote = None;
     }
     ui.add_space(3.0);
     // With a server selected this opens its Community tab; without one it
     // opens the friend guide, which has the same host discovery list.
     if nav_item(ui, "Comunitate", community_on, true, None) {
+        app.selected_remote = None;
         match selected_index {
             Some(index) => {
                 app.servers[index].tab = ServerTab::Community;

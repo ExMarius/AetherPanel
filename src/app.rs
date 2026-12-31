@@ -215,6 +215,14 @@ pub struct AetherApp {
     pub remote_page: bool,
     /// Empty start screen shows the friend guide (step by step) instead of the two buttons.
     pub friend_guide: bool,
+    /// A server on a friend's panel, opened from the sidebar: (host pubkey, server id on the host).
+    pub selected_remote: Option<(String, String)>,
+    /// Console command being typed for the open friend's server.
+    pub remote_command: String,
+    /// Last status poll of the open friend's server page.
+    pub remote_last_poll: Option<std::time::Instant>,
+    /// Last background server-list poll of the shared panels.
+    remote_last_list_poll: Option<std::time::Instant>,
     /// Local login: the panel is hidden until the user unlocks it.
     pub login: crate::ui::login::LoginState,
     /// Where the local account is stored (`<data>/login.json`).
@@ -287,6 +295,10 @@ impl AetherApp {
             creating: None,
             remote_page: false,
             friend_guide: false,
+            selected_remote: None,
+            remote_command: String::new(),
+            remote_last_poll: None,
+            remote_last_list_poll: None,
             login: crate::ui::login::LoginState::new(login_account, &profile_path),
             login_path,
             background,
@@ -636,6 +648,21 @@ impl eframe::App for AetherApp {
             .map(|server| (server.id.clone(), server.config.name.clone(), server.dir.clone()))
             .collect();
         crate::remote_access::sync_servers(&listed);
+
+        // Keep friends' server lists fresh in the background, so their
+        // servers show in the sidebar (and shared panels stop saying
+        // "not answering") even before the Remote access page is opened.
+        let list_due = self
+            .remote_last_list_poll
+            .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(5));
+        if list_due {
+            self.remote_last_list_poll = Some(std::time::Instant::now());
+            for panel in crate::remote_access::shared_panels() {
+                if !crate::remote_access::view(&panel.host).busy {
+                    crate::remote_access::request(&panel.host, "list", "", "");
+                }
+            }
+        }
 
         // The executable was replaced: start the new binary and close this one.
         if self.update_ready.take().is_some() {
