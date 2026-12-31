@@ -252,6 +252,7 @@ impl AetherApp {
         }
         let app_config = AppConfig::load(&paths.config_file);
         let login_path = paths.data_dir.join("login.json");
+        let profile_path = paths.data_dir.join("profile.json");
         let login_account = crate::auth::load(&login_path);
 
         let (event_tx, events_rx): (Sender<DaemonEvent>, Receiver<DaemonEvent>) =
@@ -282,7 +283,7 @@ impl AetherApp {
             folder_picker: None,
             creating: None,
             remote_page: false,
-            login: crate::ui::login::LoginState::new(login_account),
+            login: crate::ui::login::LoginState::new(login_account, &profile_path),
             login_path,
             background,
             pending_create: None,

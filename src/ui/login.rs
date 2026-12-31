@@ -1,42 +1,87 @@
-//! Local login screen. Shown before the panel until the user unlocks it.
-//! With no account yet, it asks for a user name and password to create one.
+//! Start screen. No password any more: the first start asks only for a name,
+//! then the panel opens directly. An old local account keeps its user name.
 
-use std::path::Path;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, OnceLock},
+};
 
+use anyhow::{Context, Result};
 use eframe::egui::{self, RichText};
+use serde::{Deserialize, Serialize};
 
 use crate::{auth, ui::theme};
 
-/// Login state of the window. Not remote: this only guards the panel on this PC.
+/// Name of this panel's owner, shown in the panel. Not a password and gives no rights.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Profile {
+    name: String,
+}
+
+static NAME: Mutex<String> = Mutex::new(String::new());
+static PROFILE_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+fn name_guard() -> MutexGuard<'static, String> {
+    NAME.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The name saved for this panel, or empty on the first start.
+pub fn current_name() -> String {
+    name_guard().clone()
+}
+
+/// Saves a new name (shown in Remote access). Empty names are refused.
+pub fn save_name(name: &str) -> Result<()> {
+    let name = name.trim().to_string();
+    anyhow::ensure!(!name.is_empty(), "type a name");
+    let path = PROFILE_PATH.get().context("the profile is not ready yet")?;
+    let text = serde_json::to_string_pretty(&Profile { name: name.clone() }).context("cannot encode the name")?;
+    fs::write(path, text).with_context(|| format!("cannot write {}", path.display()))?;
+    *name_guard() = name;
+    Ok(())
+}
+
+/// Login state of the window. Only a name, no password.
 #[derive(Debug, Default)]
 pub struct LoginState {
+    /// Old local account, if one exists. Only its user name is kept (no password is asked).
+    #[allow(dead_code)]
     pub account: Option<auth::Account>,
     pub unlocked: bool,
-    pub user: String,
-    pub pass: String,
-    pub pass2: String,
+    pub name: String,
     pub error: Option<String>,
 }
 
 impl LoginState {
-    pub fn new(account: Option<auth::Account>) -> Self {
+    /// Reads the saved name. With a name (or an old account) the panel opens directly.
+    pub fn new(account: Option<auth::Account>, profile_path: &Path) -> Self {
+        let _ = PROFILE_PATH.set(profile_path.to_path_buf());
+        let saved = fs::read_to_string(profile_path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Profile>(&text).ok())
+            .map(|profile| profile.name)
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| account.as_ref().map(|account| account.username.clone()))
+            .unwrap_or_default();
+        *name_guard() = saved.clone();
         Self {
+            unlocked: !saved.trim().is_empty(),
+            name: saved,
             account,
-            ..Default::default()
+            error: None,
         }
     }
 
-    /// Clears the typed password and returns to the login screen.
+    /// Returns to the start screen, where the name is shown and the panel opens again.
     pub fn lock(&mut self) {
         self.unlocked = false;
-        self.pass.clear();
-        self.pass2.clear();
         self.error = None;
     }
 }
 
-pub fn show(ui: &mut egui::Ui, login: &mut LoginState, account_path: &Path) {
-    let creating = login.account.is_none();
+pub fn show(ui: &mut egui::Ui, login: &mut LoginState, _profile_path: &Path) {
+    let first_start = login.name.trim().is_empty();
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(theme::BG_MAIN).inner_margin(egui::Margin::symmetric(20, 16)))
         .show(ui, |ui| {
@@ -50,55 +95,41 @@ pub fn show(ui: &mut egui::Ui, login: &mut LoginState, account_path: &Path) {
                     .show(ui, |ui| {
                         ui.set_width(340.0);
                         ui.label(
-                            RichText::new(if creating { "Create the panel account" } else { "Log in" })
+                            RichText::new(if first_start { "Welcome" } else { "AetherPanel" })
                                 .size(20.0)
                                 .strong()
                                 .color(theme::TEXT),
                         );
                         ui.label(
-                            RichText::new(if creating {
-                                "This account is stored on this PC only."
+                            RichText::new(if first_start {
+                                "Type a name. You can change it later in Remote access."
                             } else {
-                                "Enter the user name and password you chose."
+                                "Continue as the name below."
                             })
                             .small()
                             .color(theme::TEXT_DIM),
                         );
                         ui.add_space(12.0);
-
-                        ui.label(RichText::new("User name").color(theme::TEXT_DIM));
-                        let user_edit = ui.add(egui::TextEdit::singleline(&mut login.user).desired_width(300.0));
-                        ui.add_space(6.0);
-                        ui.label(RichText::new("Password").color(theme::TEXT_DIM));
-                        let pass_edit = ui.add(
-                            egui::TextEdit::singleline(&mut login.pass)
-                                .password(true)
-                                .desired_width(300.0),
-                        );
-                        if creating {
-                            ui.add_space(6.0);
-                            ui.label(RichText::new("Repeat password").color(theme::TEXT_DIM));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut login.pass2)
-                                    .password(true)
-                                    .desired_width(300.0),
-                            );
-                        }
+                        ui.label(RichText::new("Name").color(theme::TEXT_DIM));
+                        let edit = ui.add(egui::TextEdit::singleline(&mut login.name).desired_width(300.0));
                         ui.add_space(12.0);
 
-                        let enter = (user_edit.lost_focus() || pass_edit.lost_focus())
-                            && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        let button = if creating { "Create account" } else { "Log in" };
+                        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         let clicked = ui
                             .add(
-                                egui::Button::new(RichText::new(button).color(egui::Color32::WHITE))
+                                egui::Button::new(RichText::new("Continue").color(egui::Color32::WHITE))
                                     .fill(theme::ACCENT)
                                     .min_size(egui::vec2(300.0, 32.0)),
                             )
                             .clicked();
-
                         if clicked || enter {
-                            submit(login, account_path);
+                            match save_name(&login.name) {
+                                Ok(()) => {
+                                    login.unlocked = true;
+                                    login.error = None;
+                                }
+                                Err(err) => login.error = Some(format!("{err:#}")),
+                            }
                         }
                         if let Some(error) = &login.error {
                             ui.add_space(6.0);
@@ -107,36 +138,4 @@ pub fn show(ui: &mut egui::Ui, login: &mut LoginState, account_path: &Path) {
                     });
             });
         });
-}
-
-fn submit(login: &mut LoginState, account_path: &Path) {
-    if let Some(account) = login.account.clone() {
-        if auth::verify(&account, &login.user, &login.pass) {
-            login.unlocked = true;
-            login.pass.clear();
-            login.error = None;
-        } else {
-            login.pass.clear();
-            login.error = Some("Wrong user name or password.".to_string());
-        }
-        return;
-    }
-
-    if login.pass != login.pass2 {
-        login.error = Some("The two passwords do not match.".to_string());
-        return;
-    }
-    match auth::create(&login.user, &login.pass) {
-        Ok(account) => match auth::save(account_path, &account) {
-            Ok(()) => {
-                login.account = Some(account);
-                login.unlocked = true;
-                login.pass.clear();
-                login.pass2.clear();
-                login.error = None;
-            }
-            Err(err) => login.error = Some(format!("{err:#}")),
-        },
-        Err(err) => login.error = Some(format!("{err:#}")),
-    }
 }

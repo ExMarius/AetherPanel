@@ -29,12 +29,14 @@ pub fn load(path: &Path) -> Option<Account> {
     serde_json::from_str(&text).ok()
 }
 
+#[allow(dead_code)]
 pub fn save(path: &Path, account: &Account) -> Result<()> {
     let text = serde_json::to_string_pretty(account)?;
     std::fs::write(path, text).with_context(|| format!("cannot write {}", path.display()))
 }
 
 /// Creates the account. Checks the name and the password length first.
+#[allow(dead_code)]
 pub fn create(username: &str, password: &str) -> Result<Account> {
     let username = username.trim();
     if username.is_empty() {
@@ -58,6 +60,7 @@ pub fn create(username: &str, password: &str) -> Result<Account> {
 }
 
 /// Checks a user name and password against the stored account.
+#[allow(dead_code)]
 pub fn verify(account: &Account, username: &str, password: &str) -> bool {
     if username.trim() != account.username {
         // Still hash, so a wrong name takes about as long as a wrong password.

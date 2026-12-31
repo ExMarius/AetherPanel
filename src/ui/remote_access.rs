@@ -45,6 +45,16 @@ struct UiState {
     renaming: Option<(String, String)>,
     /// Row waiting for a second click to delete.
     delete_armed: Option<String>,
+    my_name: String,
+    my_name_loaded: bool,
+    my_name_note: String,
+    friend_name: String,
+    friend_code: String,
+    friend_error: String,
+    friend_note: String,
+    host_code_name: String,
+    host_code: String,
+    host_code_error: String,
 }
 
 impl UiState {
@@ -82,8 +92,98 @@ pub fn show(ui: &mut egui::Ui, servers: &[(String, String)]) {
     );
     ui.add_space(6.0);
 
-    // Host side: invitations and guests.
-    ui.label(RichText::new("Give someone access").color(theme::TEXT));
+    // Name of this panel's owner. Changing it does not change keys, servers or permissions.
+    if !s.my_name_loaded {
+        s.my_name = crate::ui::login::current_name();
+        s.my_name_loaded = true;
+    }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Your name").color(theme::TEXT));
+        ui.add(egui::TextEdit::singleline(&mut s.my_name).desired_width(160.0));
+        if ui.button("Save name").clicked() {
+            match crate::ui::login::save_name(&s.my_name) {
+                Ok(()) => s.my_name_note = "Name saved.".to_string(),
+                Err(err) => s.my_name_note = format!("{err:#}"),
+            }
+        }
+        if !s.my_name_note.is_empty() {
+            ui.label(RichText::new(&s.my_name_note).small().color(theme::TEXT_DIM));
+        }
+    });
+    ui.add_space(6.0);
+
+    // This panel's permanent friend code. Friends add it on their side.
+    ui.label(RichText::new("Your friend code").color(theme::TEXT));
+    ui.label(
+        RichText::new("Give this code to a friend. It is the public key of this panel. It does not open anything by itself.")
+            .small()
+            .color(theme::TEXT_DIM),
+    );
+    if let Some(code) = remote_access::my_friend_code() {
+        ui.horizontal(|ui| {
+            ui.add(egui::Label::new(RichText::new(code.as_str()).small().monospace()).wrap());
+            if ui.button("Copy code").clicked() {
+                ui.ctx().copy_text(code.clone());
+            }
+        });
+    }
+    ui.add_space(6.0);
+
+    // Host side: friends by code, then old invitations.
+    ui.label(RichText::new("Add a friend by code").color(theme::TEXT));
+    ui.label(
+        RichText::new("Paste the friend's code and add it. The friend gets View on the servers ticked below, and nothing else until you tick more with Edit. Then send them your code.")
+            .small()
+            .color(theme::TEXT_DIM),
+    );
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut s.friend_name)
+                .hint_text("Name, e.g. Ion")
+                .desired_width(120.0),
+        );
+        ui.add(
+            egui::TextEdit::singleline(&mut s.friend_code)
+                .hint_text("APK1.…")
+                .desired_width(300.0),
+        );
+        if ui.button("Add friend").clicked() {
+            let servers: Vec<String> = s
+                .new_grid
+                .iter()
+                .filter(|(_, perms)| perms[0])
+                .map(|(id, _)| id.clone())
+                .collect();
+            match remote_access::add_friend(&s.friend_name, &s.friend_code, servers) {
+                Ok(()) => {
+                    s.friend_error.clear();
+                    s.friend_note = "Friend added with View on the ticked servers.".to_string();
+                    s.friend_code.clear();
+                    s.friend_name.clear();
+                }
+                Err(err) => {
+                    s.friend_note.clear();
+                    s.friend_error = format!("{err:#}");
+                }
+            }
+        }
+    });
+    if !s.friend_note.is_empty() {
+        ui.label(RichText::new(&s.friend_note).small().color(theme::TEXT_DIM));
+    }
+    if !s.friend_error.is_empty() {
+        ui.label(RichText::new(&s.friend_error).small().color(theme::RED));
+    }
+    ui.add_space(6.0);
+
+    // Host side: old invitations (kept, marked as old).
+    ui.label(RichText::new("Old invitations").color(theme::TEXT));
+    ui.label(
+        RichText::new("Invitations made before friend codes still work. They are marked old. You can revoke them.")
+            .small()
+            .color(theme::TEXT_DIM),
+    );
+    ui.label(RichText::new("Create an invitation (old method)").color(theme::TEXT));
     ui.horizontal(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut s.host_name)
@@ -138,6 +238,8 @@ pub fn show(ui: &mut egui::Ui, servers: &[(String, String)]) {
     for guest in remote_access::guests() {
         ui.horizontal(|ui| {
             ui.label(RichText::new(guest.name.as_str()).color(theme::TEXT));
+            let tag = if guest.friend_key.is_some() { "friend" } else { "vechi" };
+            ui.label(RichText::new(tag).small().color(theme::TEXT_DIM));
             ui.label(RichText::new(summary(&guest, servers)).small().color(theme::TEXT_DIM));
             if ui.small_button("Edit").clicked() {
                 s.editing = Some((guest.id.clone(), grid_from_guest(&guest, servers)));
@@ -179,9 +281,62 @@ pub fn show(ui: &mut egui::Ui, servers: &[(String, String)]) {
         }
     }
 
+    // Activity: who asked for what. Written by the host; no content, no secrets.
+    ui.collapsing("Activity (who did what)", |ui| {
+        let lines = remote_access::journal_lines(50);
+        if lines.is_empty() {
+            ui.label(RichText::new("Nothing yet.").small().color(theme::TEXT_DIM));
+        }
+        for line in lines.iter().rev() {
+            if let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) {
+                let text = |key: &str| entry.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let ok = entry.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {} · {} {} · {}",
+                        entry.get("time").and_then(|v| v.as_u64()).unwrap_or(0),
+                        text("friend"),
+                        text("action"),
+                        text("server"),
+                        if ok { "ok" } else { "refused or failed" }
+                    ))
+                    .small()
+                    .monospace()
+                    .color(theme::TEXT_DIM),
+                );
+            }
+        }
+    });
+
     // Guest side: panels shared with us.
     ui.add_space(10.0);
     ui.label(RichText::new("Panels shared with you").color(theme::TEXT));
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut s.host_code_name)
+                .hint_text("Name, e.g. Ana's panel")
+                .desired_width(120.0),
+        );
+        ui.add(
+            egui::TextEdit::singleline(&mut s.host_code)
+                .hint_text("Host's friend code (APK1.…)")
+                .desired_width(300.0),
+        );
+        if ui.button("Add host").clicked() {
+            let name = if s.host_code_name.trim().is_empty() { "Panel" } else { s.host_code_name.as_str() };
+            match remote_access::add_host_code(name, &s.host_code) {
+                Ok(()) => {
+                    s.host_code.clear();
+                    s.host_code_name.clear();
+                    s.host_code_error.clear();
+                }
+                Err(err) => s.host_code_error = format!("{err:#}"),
+            }
+        }
+    });
+    if !s.host_code_error.is_empty() {
+        ui.label(RichText::new(&s.host_code_error).small().color(theme::RED));
+    }
     ui.horizontal(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut s.shared_text)
