@@ -132,6 +132,18 @@ impl Manager {
     async fn run(&mut self) {
         crate::remote_directory::start(nostr_publish::relays_from_env());
         if self.nostr_enabled {
+            let app_config = crate::config::AppConfig::load(&self.data_dir.join("config.toml"));
+            for dir in &app_config.servers {
+                if let Ok(config) = crate::config::load_server_config(dir) {
+                    if config.community_publish {
+                        self.community_publish
+                            .insert(id_from_path(dir), (config.name.clone(), config.port));
+                    }
+                }
+            }
+        }
+        let mut panel_announcer: Option<std::sync::Arc<nostr_publish::Announcer>> = None;
+        if self.nostr_enabled {
             // Answers WebRTC offers from the Fabric list. It only reaches servers that are listed right now.
             let key_path = self.data_dir.join("community").join("panel.key");
             match nostr_publish::load_or_create_identity(&key_path) {
@@ -153,20 +165,7 @@ impl Manager {
                         identity,
                     ) {
                         Ok(announcer) => {
-                            tokio::spawn(async move {
-                                loop {
-                                    let owner = crate::ui::login::current_name();
-                                    let name = if owner.trim().is_empty() {
-                                        "Panou AetherPanel".to_string()
-                                    } else {
-                                        format!("{} (panou)", owner.trim())
-                                    };
-                                    if let Err(err) = announcer.announce_panel(&name).await {
-                                        tracing::debug!("panel announcement failed: {err:#}");
-                                    }
-                                    tokio::time::sleep(NOSTR_ANNOUNCE_INTERVAL).await;
-                                }
-                            });
+                            panel_announcer = Some(std::sync::Arc::new(announcer));
                         }
                         Err(err) => tracing::warn!("panel announcements disabled: {err:#}"),
                     }
@@ -178,6 +177,8 @@ impl Manager {
         process_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut resource_tick = tokio::time::interval(RESOURCE_TICK);
         resource_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut panel_tick = tokio::time::interval(NOSTR_ANNOUNCE_INTERVAL);
+        panel_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
         loop {
             tokio::select! {
@@ -218,6 +219,41 @@ impl Manager {
                 }
                 _ = resource_tick.tick() => {
                     self.sample_resources();
+                }
+                _ = panel_tick.tick() => {
+                    if let Some(announcer) = &panel_announcer {
+                        let owner = crate::ui::login::current_name();
+                        let name = if owner.trim().is_empty() {
+                            "Panou AetherPanel".to_string()
+                        } else {
+                            format!("{} (panou)", owner.trim())
+                        };
+                        // Published servers by name, even while stopped, so
+                        // they appear in other panels' lists like here.
+                        let mut servers: Vec<(String, String)> = self
+                            .community_publish
+                            .iter()
+                            .map(|(id, (server_name, _port))| {
+                                let status = if self.online.contains(id) {
+                                    "Online"
+                                } else if self.running.contains_key(id) {
+                                    "Starting"
+                                } else {
+                                    "Offline"
+                                };
+                                (
+                                    server_name.chars().take(80).collect::<String>(),
+                                    status.to_string(),
+                                )
+                            })
+                            .collect();
+                        servers.sort_by(|first, second| {
+                            first.0.to_lowercase().cmp(&second.0.to_lowercase())
+                        });
+                        if let Err(err) = announcer.announce_panel(&name, &servers).await {
+                            tracing::debug!("panel announcement failed: {err:#}");
+                        }
+                    }
                 }
             }
         }

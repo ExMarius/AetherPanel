@@ -107,7 +107,18 @@ pub fn show_host_discovery(ui: &mut egui::Ui) {
         let shared = crate::remote_access::shared_panels();
         for remote in servers {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(remote.name.clone()).color(theme::TEXT));
+                let label = if remote.status.is_empty() {
+                    remote.name.clone()
+                } else {
+                    let status = match remote.status.as_str() {
+                        "Online" => "Online",
+                        "Offline" => "Oprit",
+                        "Starting" => "Pornește",
+                        other => other,
+                    };
+                    format!("{} · {status}", remote.name)
+                };
+                ui.label(RichText::new(label).color(theme::TEXT));
                 match &remote.host {
                     None => {
                         ui.label(

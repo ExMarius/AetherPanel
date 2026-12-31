@@ -34,6 +34,9 @@ pub struct RemoteServer {
     /// carries one. This is who "Adaugă gazda" talks to; without it the
     /// panel cannot be added as a host from the Community list yet.
     pub host: Option<String>,
+    /// "Online" / "Starting" / "Offline" for a server entry, empty for a
+    /// plain panel entry.
+    pub status: String,
     pub seen: Instant,
 }
 
@@ -75,7 +78,11 @@ pub fn online_servers() -> Vec<RemoteServer> {
             .to_lowercase()
             .cmp(&second.name.to_lowercase())
             .then_with(|| first.pubkey.cmp(&second.pubkey))
+            .then_with(|| first.status.is_empty().cmp(&second.status.is_empty()))
     });
+    // A published server can arrive both from its own announcement and from
+    // the panel presence list; keep one row per server.
+    list.dedup_by(|next, current| next.pubkey == current.pubkey && next.name == current.name);
     list
 }
 
@@ -163,10 +170,48 @@ fn handle_event(value: &Value) {
             let Some(server) = announced_server(&message, &event.pubkey) else {
                 return;
             };
+            let host_for_items = server.host.clone();
             if let Ok(mut map) = store().lock() {
                 // One panel key runs several servers: the session tells them apart.
                 let session = message.get("session").and_then(Value::as_str).unwrap_or_default();
                 map.insert(format!("{}/{}", event.pubkey, session), server);
+                // Panel presence also lists the panel's published servers
+                // (even stopped ones), one entry per server.
+                if let Some(items) = message.get("servers").and_then(Value::as_array) {
+                    let prefix = format!("{}/panel:", event.pubkey);
+                    let mut keep: Vec<String> = Vec::new();
+                    for item in items {
+                        let Some(name) = item
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|name| !name.is_empty() && name.chars().count() <= 80)
+                        else {
+                            continue;
+                        };
+                        let digest = Sha256::digest(name.as_bytes());
+                        let key = format!("{prefix}{}", hex(&digest[..8]));
+                        keep.push(key.clone());
+                        map.insert(
+                            key,
+                            RemoteServer {
+                                name: name.to_string(),
+                                pubkey: event.pubkey.clone(),
+                                host: host_for_items.clone(),
+                                status: item
+                                    .get("status")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .trim()
+                                    .chars()
+                                    .take(20)
+                                    .collect(),
+                                seen: Instant::now(),
+                            },
+                        );
+                    }
+                    map.retain(|key, _| !key.starts_with(&prefix) || keep.contains(key));
+                }
             }
         }
         Some("bye") => {
@@ -193,10 +238,16 @@ fn announced_server(message: &Value, pubkey: &str) -> Option<RemoteServer> {
         .and_then(|text| decode_hex(text))
         .filter(|bytes| bytes.len() == 32)
         .map(|bytes| hex(&bytes));
+    let status = match message.get("online").and_then(Value::as_bool) {
+        Some(true) => "Online".to_string(),
+        Some(false) => "Offline".to_string(),
+        None => String::new(),
+    };
     Some(RemoteServer {
         name,
         pubkey: pubkey.to_string(),
         host,
+        status,
         seen: Instant::now(),
     })
 }
@@ -253,8 +304,10 @@ mod tests {
         let message = serde_json::json!({
             "name": "Survival",
             "host": "aa".repeat(32),
+            "online": true,
         });
         let server = super::announced_server(&message, &"bb".repeat(32)).expect("server");
+        assert_eq!(server.status, "Online");
         assert_eq!(server.pubkey, "bb".repeat(32));
         assert_eq!(server.host.as_deref(), Some("aa".repeat(32).as_str()));
 

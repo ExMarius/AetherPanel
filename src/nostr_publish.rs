@@ -196,9 +196,17 @@ impl Announcer {
     }
 
     /// Publishes panel presence: the AetherPanel app itself is open, even
-    /// when no Minecraft server is running. Returns how many relays accepted it.
-    pub async fn announce_panel(&self, name: &str) -> Result<usize> {
-        let message = self.payload(name);
+    /// when no Minecraft server is running. `servers` are the panel's
+    /// published servers as (name, status), listed even while stopped, so
+    /// other panels see them by name. Returns how many relays accepted it.
+    pub async fn announce_panel(&self, name: &str, servers: &[(String, String)]) -> Result<usize> {
+        let mut message = self.payload(name);
+        let items: Vec<Value> = servers
+            .iter()
+            .take(20)
+            .map(|(server_name, status)| json!({"name": server_name, "status": status}))
+            .collect();
+        message["servers"] = json!(items);
         self.publish(&message.to_string()).await
     }
 
