@@ -148,6 +148,23 @@ public final class WebRtcRuntime {
     }
 
     /**
+     * The single default demo TURN url. Exactly one on purpose: relay
+     * candidates arriving from the Rust bridge carry no serverUrl (its
+     * candidate type has none), so libwebrtc can bind them to the only
+     * allocation unambiguously. See WebRtcPeer.addCandidateNow.
+     */
+    static final String DEFAULT_TURN_URL = "turn:openrelay.metered.ca:3478";
+
+    /** The TURN url a relay candidate without a serverUrl should bind to, or null when TURN is off. */
+    static String effectiveTurnUrl() {
+        String url = setting("aether.turn.url", "AETHER_TURN_URL");
+        if (url == null || url.isBlank()) {
+            return DEFAULT_TURN_URL;
+        }
+        return url.equalsIgnoreCase("none") ? null : url;
+    }
+
+    /**
      * TURN servers to offer. A fully configured custom server wins; the public
      * OpenRelay demo relay (meant to be embedded in demos) is the default
      * fallback so cross-network joins work out of the box; the url "none"
@@ -166,10 +183,7 @@ public final class WebRtcRuntime {
         }
         RTCIceServer turn = new RTCIceServer();
         if (trimmedUrl.isEmpty() && trimmedUser.isEmpty() && trimmedPass.isEmpty()) {
-            turn.urls.add("turn:openrelay.metered.ca:80");
-            turn.urls.add("turn:openrelay.metered.ca:3478");
-            turn.urls.add("turn:openrelay.metered.ca:80?transport=tcp");
-            turn.urls.add("turns:openrelay.metered.ca:443");
+            turn.urls.add(DEFAULT_TURN_URL);
             turn.username = "openrelayproject";
             turn.password = "openrelayproject";
         } else {

@@ -983,7 +983,7 @@ async fn drive(
                             username_fragment: None,
                         };
                         if pc.add_ice_candidate(init).await.is_err() {
-                            tracing::debug!("webrtc remote candidate rejected");
+                            tracing::warn!("webrtc remote candidate rejected");
                         }
                     }
                 }
@@ -1264,6 +1264,9 @@ mod tests {
             serde_json::to_value(&servers[0]).unwrap()["credential_type"],
             "Password"
         );
+        // The constructed server must also validate for real allocation:
+        // urls() rejects an Unspecified credential type.
+        assert!(servers.iter().all(|server| server.urls().is_ok_and(|urls| urls.len() == 1)));
     }
 
     #[test]

@@ -14,6 +14,8 @@ class WebRtcRuntimeTest {
         var servers = WebRtcRuntime.turnServers(null, null, null);
         assertEquals(1, servers.size());
         assertTrue(servers.get(0).urls.stream().anyMatch(url -> url.contains("openrelay")));
+        assertEquals(1, servers.get(0).urls.size(), "exactly one default TURN url");
+        assertEquals(WebRtcRuntime.DEFAULT_TURN_URL, WebRtcRuntime.effectiveTurnUrl());
         assertEquals("openrelayproject", servers.get(0).username);
         assertEquals("openrelayproject", servers.get(0).password);
     }

@@ -171,8 +171,16 @@ final class WebRtcPeer implements AutoCloseable {
         try {
             LOGGER.info("WebRTC remote candidate: {}", candidateType(message.candidate()));
             int index = message.sdpMLineIndex() == null ? 0 : message.sdpMLineIndex();
+            String serverUrl = message.serverUrl();
+            if ((serverUrl == null || serverUrl.isEmpty()) && message.candidate().contains("typ relay")) {
+                // The Rust bridge cannot send a serverUrl (its candidate type
+                // has none). libwebrtc needs it to bind a relay candidate to a
+                // TURN allocation; with one effective TURN url that binding is
+                // unambiguous. Without it, relay pairs may never be checked.
+                serverUrl = WebRtcRuntime.effectiveTurnUrl();
+            }
             connection.addIceCandidate(new RTCIceCandidate(message.sdpMid(), index,
-                    message.candidate(), message.serverUrl()));
+                    message.candidate(), serverUrl));
         } catch (RuntimeException e) {
             reportError(e);
         }
