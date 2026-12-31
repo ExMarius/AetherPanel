@@ -954,9 +954,18 @@ async fn drive(
     let mut disconnected_since: Option<Instant> = None;
     let started = Instant::now();
     let mut watch = tokio::time::interval(WATCH_INTERVAL);
+    let mut host_candidates = 0usize;
+    let mut srflx_candidates = 0usize;
+    let mut relay_candidates = 0usize;
     let reason = loop {
         tokio::select! {
             Some(init) = ice_rx.recv() => {
+                match candidate_type(&init.candidate) {
+                    "host" => host_candidates += 1,
+                    "srflx" => srflx_candidates += 1,
+                    "relay" => relay_candidates += 1,
+                    _ => {}
+                }
                 let _ = publish(identity, peer, &json!({
                     "v": 1, "type": "candidate", "from": identity.pubkey, "to": peer,
                     "session": session, "candidate": init.candidate,
@@ -1013,6 +1022,18 @@ async fn drive(
             }
         }
     };
+    if reason == REASON_DIRECT_FAILED
+        || reason == "setup timed out"
+        || reason == "connection disconnected"
+        || reason.starts_with("failed:")
+    {
+        console_log(
+            &server_id_for(listing),
+            &format!(
+                "[Community] ICE candidates gathered: host={host_candidates}, srflx={srflx_candidates}, relay={relay_candidates}; no working path between the networks."
+            ),
+        );
+    }
     Ok(reason)
 }
 
