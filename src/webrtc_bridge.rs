@@ -1034,6 +1034,9 @@ async fn drive(
             ),
         );
     }
+    if relay_candidates == 0 {
+        spawn_turn_probe(server_id_for(listing));
+    }
     Ok(reason)
 }
 
@@ -1045,6 +1048,76 @@ fn voice_port_from(raw: Option<String>) -> u16 {
     raw.and_then(|value| value.trim().parse::<u16>().ok())
         .filter(|port| *port >= 1)
         .unwrap_or(DEFAULT_VOICE_PORT)
+}
+
+static TURN_PROBED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// One-shot reachability probe for the demo TURN server, reported to the
+/// server console. Zero relay candidates can mean "unreachable from this
+/// network" or "rejected at allocation"; a STUN reply on the TURN port and
+/// a TCP connect to the TLS port separate the two.
+fn spawn_turn_probe(server_id: String) {
+    if TURN_PROBED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    tokio::spawn(async move {
+        match stun_binding_probe("openrelay.metered.ca:3478").await {
+            Ok(true) => console_log(
+                &server_id,
+                "[Community] TURN check: openrelay UDP 3478 reachable (STUN reply).",
+            ),
+            Ok(false) => console_log(
+                &server_id,
+                "[Community] TURN check: openrelay UDP 3478 no reply (unreachable from this network).",
+            ),
+            Err(err) => console_log(
+                &server_id,
+                &format!("[Community] TURN check: openrelay UDP 3478 failed: {err}"),
+            ),
+        }
+        match tokio::time::timeout(Duration::from_secs(5), TcpStream::connect("openrelay.metered.ca:443")).await {
+            Ok(Ok(_)) => console_log(
+                &server_id,
+                "[Community] TURN check: openrelay TCP 443 reachable.",
+            ),
+            _ => console_log(
+                &server_id,
+                "[Community] TURN check: openrelay TCP 443 unreachable.",
+            ),
+        }
+    });
+}
+
+async fn stun_binding_probe(addr: &str) -> std::io::Result<bool> {
+    let socket = UdpSocket::bind("0.0.0.0:0").await?;
+    socket.connect(addr).await?;
+    let mut txn = [0u8; 12];
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    txn[..8].copy_from_slice(&seed.to_le_bytes()[..8]);
+    txn[8..].copy_from_slice(&std::process::id().to_le_bytes()[..4]);
+    let mut request = Vec::with_capacity(20);
+    request.extend_from_slice(&0x0001u16.to_be_bytes());
+    request.extend_from_slice(&0u16.to_be_bytes());
+    request.extend_from_slice(&0x2112A442u32.to_be_bytes());
+    request.extend_from_slice(&txn);
+    socket.send(&request).await?;
+    let mut buffer = [0u8; 128];
+    match tokio::time::timeout(Duration::from_secs(5), socket.recv(&mut buffer)).await {
+        Ok(Ok(count)) => Ok(is_stun_binding_response(&buffer[..count], &txn)),
+        Ok(Err(err)) => Err(err),
+        Err(_) => Ok(false),
+    }
+}
+
+fn is_stun_binding_response(bytes: &[u8], txn: &[u8; 12]) -> bool {
+    bytes.len() >= 20
+        && bytes[0] == 0x01
+        && bytes[1] == 0x01
+        && bytes[4..8] == 0x2112A442u32.to_be_bytes()
+        && &bytes[8..20] == txn
 }
 
 /// Forwards one voice data channel to a local UDP socket (the voice server
@@ -1279,6 +1352,18 @@ mod tests {
         assert_eq!(custom[0].credential, "p");
         // A custom URL without credentials is ignored, not half-configured.
         assert!(turn_servers_from(Some("turn:example.com:3478".to_string()), None, None).is_empty());
+    }
+
+    #[test]
+    fn stun_binding_response_matching() {
+        let txn = [7u8; 12];
+        let mut good = vec![0x01, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42];
+        good.extend_from_slice(&txn);
+        assert!(is_stun_binding_response(&good, &txn));
+        let mut wrong_txn = good.clone();
+        wrong_txn[19] = 9;
+        assert!(!is_stun_binding_response(&wrong_txn, &txn));
+        assert!(!is_stun_binding_response(&good[..10], &txn));
     }
 
     #[test]
