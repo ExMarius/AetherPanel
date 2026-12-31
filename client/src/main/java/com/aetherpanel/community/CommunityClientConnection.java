@@ -9,7 +9,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /** One outgoing community connection and its loopback Minecraft endpoint. */
-final class CommunityClientConnection implements AutoCloseable {
+final class CommunityClientConnection implements JoinConnection {
     private static final Logger LOGGER = LoggerFactory.getLogger(CommunityClientConnection.class);
     private final NostrProtocol.Identity identity;
     private final NostrRelay relay;
@@ -68,7 +68,8 @@ final class CommunityClientConnection implements AutoCloseable {
                 + " readyDone=" + ready.isDone() + " relays=" + relay.diagnostics();
     }
 
-    CompletableFuture<Integer> ready() {
+    @Override
+    public CompletableFuture<Integer> ready() {
         return ready;
     }
 
@@ -80,11 +81,13 @@ final class CommunityClientConnection implements AutoCloseable {
         return server.hostKey();
     }
 
-    boolean isClosed() {
+    @Override
+    public boolean isClosed() {
         return closed.get();
     }
 
-    void handleSignal(NostrProtocol.Message message) {
+    @Override
+    public void handleSignal(NostrProtocol.Message message) {
         if (closed.get() || message == null || !server.hostKey().equals(message.from())
                 || !identity.publicKey().equals(message.to())
                 || !session.equals(message.session())) {
@@ -160,6 +163,8 @@ final class CommunityClientConnection implements AutoCloseable {
             case "direct_connection_failed" -> "no direct path between the networks (the relay could not be reached either)";
             case "setup_timeout" -> "the host did not answer in time (host overloaded or an older panel build?)";
             case "host_error" -> "the host could not start the connection (is the host panel up to date?)";
+            case "server_unreachable" -> "the host could not reach its Minecraft server";
+            case "stream_closed" -> "the host closed the connection";
             case "rate_limited" -> "too many requests, try again in a minute";
             default -> "host closed the connection";
         };

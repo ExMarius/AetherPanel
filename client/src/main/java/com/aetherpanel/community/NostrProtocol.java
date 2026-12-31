@@ -97,40 +97,54 @@ public final class NostrProtocol {
     public record Message(String type, String from, String to, String session,
                           String name, Integer port, String sdpType, String sdp,
                           String candidate, String sdpMid, Integer sdpMLineIndex,
-                          String serverUrl, String server, String reason) {
+                          String serverUrl, String server, String reason,
+                          Long seq, String b64) {
         public static Message announce(String from, String instance, String name, int port) {
             return new Message("announce", from, null, instance, name, port,
-                    null, null, null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null, null, null);
         }
 
         public static Message description(String type, String from, String to, String session,
                                           String sdpType, String sdp) {
             return new Message(type, from, to, session, null, null, sdpType, sdp,
-                    null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null);
         }
 
         public static Message ice(String type, String from, String to, String session,
                                   String candidate, String sdpMid, int sdpMLineIndex,
                                   String serverUrl) {
             return new Message(type, from, to, session, null, null, null, null,
-                    candidate, sdpMid, sdpMLineIndex, serverUrl, null, null);
+                    candidate, sdpMid, sdpMLineIndex, serverUrl, null, null, null, null);
         }
 
         public static Message control(String type, String from, String to, String session) {
             return new Message(type, from, to, session, null, null, null, null,
-                    null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null);
+        }
+
+        /** One chunk of the relay-stream fallback transport (raw bytes, base64). */
+        public static Message streamData(String from, String to, String session,
+                                         long seq, String b64) {
+            return new Message("data", from, to, session, null, null, null, null,
+                    null, null, null, null, null, null, seq, b64);
+        }
+
+        /** Acknowledgement for the relay stream: highest contiguous seq received. */
+        public static Message streamAck(String from, String to, String session, long ack) {
+            return new Message("ack", from, to, session, null, null, null, null,
+                    null, null, null, null, null, null, ack, null);
         }
 
         /** Copy of this message that names the public server the player wants to join. */
         public Message withServer(String serverSession) {
             return new Message(type, from, to, session, name, port, sdpType, sdp,
-                    candidate, sdpMid, sdpMLineIndex, serverUrl, serverSession, reason);
+                    candidate, sdpMid, sdpMLineIndex, serverUrl, serverSession, reason, seq, b64);
         }
 
         /** Copy of this message with a short machine-readable reason, used by {@code bye}. */
         public Message withReason(String value) {
             return new Message(type, from, to, session, name, port, sdpType, sdp,
-                    candidate, sdpMid, sdpMLineIndex, serverUrl, server, value);
+                    candidate, sdpMid, sdpMLineIndex, serverUrl, server, value, seq, b64);
         }
 
         public JsonObject toJson() {
@@ -150,6 +164,8 @@ public final class NostrProtocol {
             if (serverUrl != null) object.addProperty("serverUrl", serverUrl);
             if (server != null) object.addProperty("server", server);
             if (reason != null) object.addProperty("reason", reason);
+            if (seq != null) object.addProperty("seq", seq);
+            if (b64 != null) object.addProperty("b64", b64);
             return object;
         }
 
@@ -164,7 +180,7 @@ public final class NostrProtocol {
                 throw new IllegalArgumentException("Unsupported community message");
             }
             String type = requiredString(object, "type");
-            if (!type.matches("announce|offer|answer|candidate|bye|ping")) {
+            if (!type.matches("announce|offer|answer|candidate|bye|ping|stream_open|stream_ok|data|ack")) {
                 throw new IllegalArgumentException("Unknown community message type");
             }
             Message message = new Message(type, requiredString(object, "from"),
@@ -173,7 +189,8 @@ public final class NostrProtocol {
                     optionalString(object, "sdpType"), optionalString(object, "sdp"),
                     optionalString(object, "candidate"), optionalString(object, "sdpMid"),
                     optionalInteger(object, "sdpMLineIndex"), optionalString(object, "serverUrl"),
-                    optionalString(object, "server"), optionalString(object, "reason"));
+                    optionalString(object, "server"), optionalString(object, "reason"),
+                    optionalLong(object, "seq"), optionalString(object, "b64"));
             message.validate();
             return message;
         }
@@ -197,6 +214,12 @@ public final class NostrProtocol {
             }
             if (candidate != null && candidate.length() > 4096) {
                 throw new IllegalArgumentException("ICE candidate is too large");
+            }
+            if (seq != null && seq < 0) {
+                throw new IllegalArgumentException("Invalid stream sequence");
+            }
+            if (b64 != null && b64.length() > 16384) {
+                throw new IllegalArgumentException("Stream frame is too large");
             }
             if (server != null && (server.isBlank() || server.length() > 128)) {
                 throw new IllegalArgumentException("Invalid community server session");
@@ -466,6 +489,17 @@ public final class NostrProtocol {
     private static String optionalString(JsonObject object, String name) {
         JsonElement value = object.get(name);
         return value == null || value.isJsonNull() ? null : requiredString(object, name);
+    }
+
+    private static Long optionalLong(JsonObject object, String name) {
+        JsonElement value = object.get(name);
+        if (value == null || value.isJsonNull()) {
+            return null;
+        }
+        if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
+            throw new IllegalArgumentException("Invalid number field: " + name);
+        }
+        return value.getAsLong();
     }
 
     private static Integer optionalInteger(JsonObject object, String name) {

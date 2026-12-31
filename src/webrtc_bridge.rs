@@ -25,7 +25,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{
+    Engine as _,
+    engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD},
+};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -96,6 +99,13 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(45);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long a transient Disconnected state may last before the session ends.
 const DISCONNECTED_GRACE: Duration = Duration::from_secs(15);
+
+/// Relay-stream fallback framing: raw chunk size, sender window (frames),
+/// and how long a frame may stay unacknowledged before it is resent.
+const STREAM_CHUNK: usize = 8192;
+const STREAM_WINDOW: usize = 128;
+const STREAM_RETRANSMIT: Duration = Duration::from_millis(2500);
+const MAX_STREAMS: usize = 4;
 const WATCH_INTERVAL: Duration = Duration::from_secs(5);
 const LOCAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -121,6 +131,8 @@ struct State {
     targets: HashMap<String, u16>,
     /// "sender/session" -> running session.
     sessions: HashMap<String, ActiveSession>,
+    /// "sender/session" -> relay-stream sender (the no-direct-path fallback).
+    streams: HashMap<String, mpsc::UnboundedSender<Value>>,
     /// Candidates that arrived before their offer, keyed like `sessions`.
     pending: HashMap<String, Vec<Signal>>,
     /// Window start and offer count per sender.
@@ -320,7 +332,16 @@ fn handle_frame(text: &str, identity: &Arc<Identity>) {
     let kind = signal.kind.clone();
     match kind.as_str() {
         "offer" => accept_offer(identity, from, session, key, signal),
-        "candidate" | "bye" => deliver(&key, signal),
+        "candidate" => deliver(&key, signal),
+        "stream_open" => accept_stream(identity, from, session, key, signal),
+        "data" | "ack" => {
+            route_stream(&key, &message);
+        }
+        "bye" => {
+            if !route_stream(&key, &message) {
+                deliver(&key, signal);
+            }
+        }
         _ => {}
     }
 }
@@ -400,6 +421,224 @@ fn accept_offer(identity: &Arc<Identity>, from: &str, session: &str, key: String
         }
         state().sessions.remove(&key);
     });
+}
+
+/// Routes one relay-stream message to its running stream task, if any.
+fn route_stream(key: &str, message: &Value) -> bool {
+    match state().streams.get(key) {
+        Some(tx) => {
+            let _ = tx.send(message.clone());
+            true
+        }
+        None => false,
+    }
+}
+
+/// Starts a relay-stream session: the Minecraft byte stream chunked over the
+/// relays. This is the fallback transport for when no direct WebRTC path
+/// exists between the two networks; it relies only on the relays being
+/// reachable, which discovery already proves.
+fn accept_stream(identity: &Arc<Identity>, from: &str, session: &str, key: String, signal: Signal) {
+    let server = signal.value["server"].as_str().unwrap_or_default().to_string();
+    let admitted = {
+        let mut st = state();
+        if st.streams.contains_key(&key) {
+            return;
+        }
+        match admit(&mut st, from, &server) {
+            Err(reason) => Err(reason),
+            Ok(port) => {
+                if st.streams.len() >= MAX_STREAMS {
+                    Err("busy")
+                } else {
+                    let (tx, rx) = mpsc::unbounded_channel();
+                    st.streams.insert(key.clone(), tx);
+                    Ok((port, rx))
+                }
+            }
+        }
+    };
+    let (port, mut rx) = match admitted {
+        Ok(admitted) => admitted,
+        Err(reason) => {
+            tracing::info!("webrtc stream refused: {reason}");
+            send_bye(identity, from, session, reason);
+            return;
+        }
+    };
+    tracing::info!("webrtc stream accepted for a listed server");
+    let identity = identity.clone();
+    let peer = from.to_string();
+    let session = session.to_string();
+    tokio::spawn(async move {
+        let result = run_stream(&identity, &peer, &session, port, &mut rx).await;
+        state().streams.remove(&key);
+        tracing::info!("webrtc stream ended: {result}");
+    });
+}
+
+/// Frames waiting to be written to the local server, in sequence order.
+struct ReorderBuffer {
+    next: u64,
+    pending: std::collections::BTreeMap<u64, Vec<u8>>,
+}
+
+impl ReorderBuffer {
+    fn new() -> Self {
+        Self { next: 0, pending: std::collections::BTreeMap::new() }
+    }
+
+    /// Buffers one frame and returns every frame that is now contiguous.
+    /// Duplicates are dropped; far-future frames beyond the cap are dropped
+    /// too (the sender retransmits), but the next expected frame always fits.
+    fn push(&mut self, seq: u64, bytes: Vec<u8>) -> Vec<Vec<u8>> {
+        if seq < self.next || (seq > self.next && self.pending.len() >= 256) {
+            return Vec::new();
+        }
+        self.pending.entry(seq).or_insert(bytes);
+        let mut ready = Vec::new();
+        while let Some(bytes) = self.pending.remove(&self.next) {
+            self.next += 1;
+            ready.push(bytes);
+        }
+        ready
+    }
+}
+
+fn publish_data(identity: &Arc<Identity>, peer: &str, session: &str, seq: u64, bytes: &[u8]) {
+    let _ = publish(
+        identity,
+        peer,
+        &json!({
+            "v": 1, "type": "data", "from": identity.pubkey, "to": peer,
+            "session": session, "seq": seq, "b64": BASE64_STANDARD.encode(bytes),
+        }),
+    );
+}
+
+fn publish_ack(identity: &Arc<Identity>, peer: &str, session: &str, ack: u64) {
+    let _ = publish(
+        identity,
+        peer,
+        &json!({
+            "v": 1, "type": "ack", "from": identity.pubkey, "to": peer,
+            "session": session, "seq": ack,
+        }),
+    );
+}
+
+/// Runs one relay-stream session until either side leaves.
+async fn run_stream(
+    identity: &Arc<Identity>,
+    peer: &str,
+    session: &str,
+    port: u16,
+    incoming: &mut mpsc::UnboundedReceiver<Value>,
+) -> String {
+    let tcp = match tokio::time::timeout(
+        LOCAL_CONNECT_TIMEOUT,
+        TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await
+    {
+        Ok(Ok(stream)) => stream,
+        _ => {
+            send_bye(identity, peer, session, "server_unreachable");
+            return "local connect failed".to_string();
+        }
+    };
+    let _ = tcp.set_nodelay(true);
+    let _ = publish(
+        identity,
+        peer,
+        &json!({
+            "v": 1, "type": "stream_ok", "from": identity.pubkey, "to": peer,
+            "session": session,
+        }),
+    );
+    let (mut tcp_read, mut tcp_write) = tcp.into_split();
+    let (frame_tx, mut frame_rx) = mpsc::channel::<Vec<u8>>(STREAM_WINDOW);
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; STREAM_CHUNK];
+        loop {
+            match tcp_read.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if frame_tx.send(buf[..n].to_vec()).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    let mut next_seq: u64 = 0;
+    let mut unacked: std::collections::VecDeque<(u64, Vec<u8>, Instant)> =
+        std::collections::VecDeque::new();
+    let mut reorder = ReorderBuffer::new();
+    let mut last_activity = Instant::now();
+    let mut tick = tokio::time::interval(Duration::from_millis(500));
+    loop {
+        tokio::select! {
+            Some(bytes) = frame_rx.recv(), if unacked.len() < STREAM_WINDOW => {
+                let seq = next_seq;
+                next_seq += 1;
+                publish_data(identity, peer, session, seq, &bytes);
+                unacked.push_back((seq, bytes, Instant::now()));
+                last_activity = Instant::now();
+            }
+            Some(message) = incoming.recv() => {
+                last_activity = Instant::now();
+                match message["type"].as_str() {
+                    Some("data") => {
+                        let decoded = message["seq"].as_u64().and_then(|seq| {
+                            message["b64"]
+                                .as_str()
+                                .and_then(|text| BASE64_STANDARD.decode(text).ok())
+                                .filter(|bytes| bytes.len() <= STREAM_CHUNK * 2)
+                                .map(|bytes| (seq, bytes))
+                        });
+                        if let Some((seq, bytes)) = decoded {
+                            for chunk in reorder.push(seq, bytes) {
+                                if tcp_write.write_all(&chunk).await.is_err() {
+                                    return "local write failed".to_string();
+                                }
+                            }
+                            if reorder.next > 0 {
+                                publish_ack(identity, peer, session, reorder.next - 1);
+                            }
+                        }
+                    }
+                    Some("ack") => {
+                        if let Some(ack) = message["seq"].as_u64() {
+                            while unacked.front().is_some_and(|(seq, _, _)| *seq <= ack) {
+                                unacked.pop_front();
+                            }
+                        }
+                    }
+                    Some("bye") => return "player left".to_string(),
+                    _ => {}
+                }
+            }
+            _ = tick.tick() => {
+                // The server closed its side and everything was delivered.
+                if frame_rx.is_closed() && unacked.is_empty() {
+                    send_bye(identity, peer, session, "stream_closed");
+                    return "server closed".to_string();
+                }
+                let now = Instant::now();
+                for (seq, bytes, sent) in unacked.iter_mut() {
+                    if now.duration_since(*sent) >= STREAM_RETRANSMIT {
+                        publish_data(identity, peer, session, *seq, bytes);
+                        *sent = now;
+                    }
+                }
+                if now.duration_since(last_activity) > IDLE_TIMEOUT {
+                    return "idle timeout".to_string();
+                }
+            }
+        }
+    }
 }
 
 fn deliver(key: &str, signal: Signal) {
@@ -899,6 +1138,17 @@ mod tests {
         assert_eq!(custom[0].credential, "p");
         // A custom URL without credentials is ignored, not half-configured.
         assert!(turn_servers_from(Some("turn:example.com:3478".to_string()), None, None).is_empty());
+    }
+
+    #[test]
+    fn reorder_buffer_delivers_in_order_once() {
+        let mut buffer = ReorderBuffer::new();
+        assert!(buffer.push(1, vec![1]).is_empty());
+        assert_eq!(buffer.push(0, vec![0]), vec![vec![0], vec![1]]);
+        // Duplicates and already-delivered frames are dropped.
+        assert!(buffer.push(1, vec![9]).is_empty());
+        assert!(buffer.push(0, vec![9]).is_empty());
+        assert_eq!(buffer.push(2, vec![2]), vec![vec![2]]);
     }
 
     #[test]

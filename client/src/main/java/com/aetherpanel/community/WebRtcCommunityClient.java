@@ -22,7 +22,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class WebRtcCommunityClient implements ClientModInitializer {
     private static final long UI_POLL_INTERVAL_MS = 2_000L;
-    private static final Map<String, CommunityClientConnection> CONNECTIONS = new ConcurrentHashMap<>();
+    private static final Map<String, JoinConnection> CONNECTIONS = new ConcurrentHashMap<>();
 
     private static MinecraftClient client;
     private static CommunityDirectory directory;
@@ -91,7 +91,7 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
         if (currentHost != null) {
             currentHost.handleSignal(message);
         }
-        for (CommunityClientConnection connection : CONNECTIONS.values()) {
+        for (JoinConnection connection : CONNECTIONS.values()) {
             connection.handleSignal(message);
         }
     }
@@ -124,7 +124,7 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
             lastError = "AetherPanel: server discovery is not running yet. Open Multiplayer again and retry.";
             return;
         }
-        final CommunityClientConnection connection;
+        final JoinConnection connection;
         final String key = server.hostKey() + ":" + server.id();
         synchronized (WebRtcCommunityClient.class) {
             if (CONNECTIONS.containsKey(key)) {
@@ -138,7 +138,7 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
             manualStop = false;
             joinInFlight = true;
             try {
-                connection = new CommunityClientConnection(currentDirectory.identity(),
+                connection = new FallbackJoinConnection(currentDirectory.identity(),
                         currentDirectory.relay(), server, error -> {
                             lastError = rootMessage(error);
                             refreshFromNetwork();
@@ -151,7 +151,8 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
             }
         }
 
-        connection.ready().orTimeout(45, TimeUnit.SECONDS).whenComplete((port, error) -> {
+        // The WebRTC attempt plus the relay-stream fallback share this budget.
+        connection.ready().orTimeout(90, TimeUnit.SECONDS).whenComplete((port, error) -> {
             synchronized (WebRtcCommunityClient.class) {
                 joinInFlight = false;
             }
@@ -225,7 +226,7 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
     /** Stops outgoing connections when the user leaves the experimental screen. */
     public static void stop() {
         manualStop = true;
-        for (CommunityClientConnection connection : CONNECTIONS.values()) {
+        for (JoinConnection connection : CONNECTIONS.values()) {
             connection.close();
         }
         CONNECTIONS.clear();
