@@ -944,8 +944,8 @@ fn execute(guest: &Guest, request: &Value) -> Value {
                 return failure("Panoul gazdei nu cunoaște încă folderul serverului.");
             };
             let lists = crate::players::PlayerLists::load(&dir);
-            let names = |entries: &[crate::players::PlayerEntry]| -> Vec<&str> {
-                entries.iter().map(|entry| entry.name.as_str()).collect()
+            let names = |entries: &[crate::players::PlayerEntry]| -> Vec<String> {
+                entries.iter().map(|entry| entry.name.clone()).collect()
             };
             json!({
                 "ok": true,

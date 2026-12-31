@@ -492,7 +492,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
         app.remote_page = false;
         app.friend_guide = false;
     }
-    if let Some(host) = clicked_announced {
+    if let Some(_host) = clicked_announced {
         app.remote_page = true;
         app.selected_remote = None;
         app.remote_command.clear();
