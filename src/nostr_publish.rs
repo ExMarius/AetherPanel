@@ -187,6 +187,13 @@ impl Announcer {
     pub async fn announce(&self, name: &str, port: u16) -> Result<usize> {
         // The port only selects the local server to read; it is never published.
         let mut message = announcement_payload(&self.identity.pubkey, &self.session, name);
+        // Carry the remote-access key too, so other panels can send this
+        // panel an access request from the Community list (no copied code).
+        // It is inside the signed announcement, so it cannot be forged for
+        // another announcer. Omitted until remote access has started.
+        if let Some(host) = crate::remote_access::host_pubkey() {
+            message["host"] = json!(host);
+        }
         // Server-list details (players, MOTD, version, latency) are read from the local server.
         match crate::minecraft_status::query(port).await {
             Ok(status) => {

@@ -28,6 +28,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone, Debug)]
 pub struct RemoteServer {
     pub name: String,
+    /// Announcer key (community panel key), as in the signed event.
+    pub pubkey: String,
+    /// Remote-access key of the announcing panel, when its announcement
+    /// carries one. This is who "Cere acces" talks to; without it the
+    /// panel cannot receive access requests yet.
+    pub host: Option<String>,
     pub seen: Instant,
 }
 
@@ -63,7 +69,13 @@ pub fn online_servers() -> Vec<RemoteServer> {
     };
     map.retain(|_, server| now.duration_since(server.seen) < ENTRY_TTL);
     let mut list: Vec<RemoteServer> = map.values().cloned().collect();
-    list.sort_by_key(|server| server.name.to_lowercase());
+    list.sort_by(|first, second| {
+        first
+            .name
+            .to_lowercase()
+            .cmp(&second.name.to_lowercase())
+            .then_with(|| first.pubkey.cmp(&second.pubkey))
+    });
     list
 }
 
@@ -148,7 +160,7 @@ fn handle_event(value: &Value) {
     }
     match message.get("type").and_then(Value::as_str) {
         Some("announce") => {
-            let Some(server) = announced_server(&message) else {
+            let Some(server) = announced_server(&message, &event.pubkey) else {
                 return;
             };
             if let Ok(mut map) = store().lock() {
@@ -167,14 +179,24 @@ fn handle_event(value: &Value) {
     }
 }
 
-fn announced_server(message: &Value) -> Option<RemoteServer> {
+fn announced_server(message: &Value, pubkey: &str) -> Option<RemoteServer> {
     let name = message.get("name")?.as_str()?.trim().to_string();
     let valid_name = !name.is_empty() && name.chars().count() <= 80;
     if !valid_name {
         return None;
     }
+    // Announcements are signed by the announcer, so the access key inside
+    // is theirs to claim. Accept only a well-formed 32-byte hex key.
+    let host = message
+        .get("host")
+        .and_then(Value::as_str)
+        .and_then(|text| decode_hex(text))
+        .filter(|bytes| bytes.len() == 32)
+        .map(|bytes| hex(&bytes));
     Some(RemoteServer {
         name,
+        pubkey: pubkey.to_string(),
+        host,
         seen: Instant::now(),
     })
 }
@@ -225,6 +247,22 @@ fn now_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{decode_hex, hex};
+
+    #[test]
+    fn announced_server_carries_keys() {
+        let message = serde_json::json!({
+            "name": "Survival",
+            "host": "aa".repeat(32),
+        });
+        let server = super::announced_server(&message, &"bb".repeat(32)).expect("server");
+        assert_eq!(server.pubkey, "bb".repeat(32));
+        assert_eq!(server.host.as_deref(), Some("aa".repeat(32).as_str()));
+
+        // Old announcements have no host key: still listed, just no requests.
+        let old = super::announced_server(&serde_json::json!({ "name": "Survival" }), "bb")
+            .expect("server");
+        assert_eq!(old.host, None);
+    }
 
     #[test]
     fn hex_round_trip_and_rejects_bad_input() {

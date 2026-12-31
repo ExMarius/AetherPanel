@@ -45,6 +45,8 @@ pub fn show(
 }
 
 /// Lists servers announced by other AetherPanel installations that are online now.
+/// When an announcement carries the panel's remote-access key, the guest can
+/// ask for access right here; the host approves it in its Utilizatori tab.
 fn show_friend_servers(ui: &mut egui::Ui) {
     ui.label(
         RichText::new("Servere de la alți utilizatori AetherPanel")
@@ -59,11 +61,63 @@ fn show_friend_servers(ui: &mut egui::Ui) {
                 .color(theme::TEXT_DIM),
         );
     } else {
+        let shared = crate::remote_access::shared_panels();
+        let my_name = crate::ui::login::current_name();
         for remote in servers {
-            ui.label(RichText::new(remote.name.clone()).color(theme::TEXT));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(remote.name.clone()).color(theme::TEXT));
+                match &remote.host {
+                    None => {
+                        ui.label(
+                            RichText::new("nu acceptă cereri de acces")
+                                .small()
+                                .color(theme::TEXT_DIM),
+                        );
+                    }
+                    Some(host) => {
+                        match shared.iter().find(|panel| &panel.host == host) {
+                            None => {
+                                if theme::small_primary_button(ui, RichText::new("Cere acces"), true)
+                                    .clicked()
+                                {
+                                    crate::remote_access::request_access(
+                                        host,
+                                        &remote.name,
+                                        &remote.name,
+                                        &my_name,
+                                    );
+                                }
+                            }
+                            Some(panel) if panel.access_requested => {
+                                ui.label(
+                                    RichText::new("cerere trimisă · aștept aprobarea gazdei")
+                                        .small()
+                                        .color(theme::TEXT_DIM),
+                                );
+                                if theme::small_secondary_button(ui, RichText::new("Retrimite"), true)
+                                    .clicked()
+                                {
+                                    crate::remote_access::request_access(
+                                        host,
+                                        &remote.name,
+                                        &remote.name,
+                                        &my_name,
+                                    );
+                                }
+                            }
+                            Some(_) => {
+                                ui.label(
+                                    RichText::new("panou adăugat")
+                                        .small()
+                                        .color(theme::TEXT_DIM),
+                                );
+                            }
+                        }
+                    }
+                }
+            });
         }
     }
     ui.ctx().request_repaint_after(std::time::Duration::from_secs(5));
     ui.add_space(12.0);
 }
-

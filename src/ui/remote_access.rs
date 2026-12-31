@@ -2,7 +2,7 @@
 //! or open a panel that someone shared with you.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Mutex, MutexGuard, OnceLock},
     time::{Duration, Instant},
 };
@@ -58,6 +58,8 @@ struct UiState {
     users_note: String,
     /// Guest being edited on the Users tab, with the grid for this server only.
     users_editing: Option<(String, Grid)>,
+    /// Ticked permissions per pending access request, keyed "from|server_name".
+    pending_perms: HashMap<String, [bool; PERM_COUNT]>,
     /// 0 = start screen, 1 = host flow ("Las un prieten la serverul meu"), 2 = guest flow.
     mode: u8,
     /// Simple permission level for a new friend: 0 view, 1 start/stop, 2 everything.
@@ -274,7 +276,9 @@ pub fn show(ui: &mut egui::Ui, servers: &[(String, String)]) {
     for panel in shared {
         ui.horizontal(|ui| {
             let now = remote_access::view(&panel.host);
-            let state_text = if now.last_ok.is_some() {
+            let state_text = if panel.access_requested && now.last_ok.is_none() {
+                "Cerere trimisă · aștept aprobarea gazdei"
+            } else if now.last_ok.is_some() {
                 "Conectat"
             } else if now.busy {
                 "Aștept gazda"
@@ -816,6 +820,106 @@ pub fn show_server_users(ui: &mut egui::Ui, server_id: &str, server_name: &str) 
         |_| {},
     );
 
+    let pending = remote_access::pending_requests();
+    if !pending.is_empty() {
+        ui.label(RichText::new("Cereri de acces").strong().color(theme::TEXT));
+        ui.label(
+            RichText::new("Panouri care au apăsat „Cere acces” în Comunitate. Aprobarea dă acces doar la acest server, cu permisiunile bifate sub fiecare nume.")
+                .small()
+                .color(theme::TEXT_DIM),
+        );
+        for request in pending {
+            let key = format!("{}|{}", request.from, request.server_name);
+            {
+                let flags = s
+                    .pending_perms
+                    .entry(key.clone())
+                    .or_insert([true, false, false, false, false]);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(request.name.clone()).color(theme::TEXT));
+                    if !request.server_name.is_empty() {
+                        ui.label(
+                            RichText::new(format!("a cerut „{}"", request.server_name))
+                                .small()
+                                .color(theme::TEXT_DIM),
+                        );
+                    }
+                    ui.label(
+                        RichText::new(format!("acum {}s", remote_access::seconds_since(request.at)))
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                });
+                ui.horizontal_wrapped(|ui| {
+                    for (index, perm) in Perm::ALL.iter().enumerate() {
+                        ui.checkbox(&mut flags[index], perm_label_ro(*perm));
+                    }
+                });
+            }
+            let perms: Vec<Perm> = Perm::ALL
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| {
+                    s.pending_perms
+                        .get(&key)
+                        .is_some_and(|flags| flags[*index])
+                })
+                .map(|(_, perm)| *perm)
+                .collect();
+            ui.horizontal(|ui| {
+                if theme::small_primary_button(ui, RichText::new("Aprobă pentru acest server"), true)
+                    .clicked()
+                {
+                    if perms.is_empty() {
+                        s.users_note.clear();
+                        s.users_error = "Bifează cel puțin o permisiune la cererea asta.".to_string();
+                    } else {
+                        let grant = Grant { server: server_id.to_string(), perms: perms.clone() };
+                        match remote_access::approve_request(
+                            &request.from,
+                            &request.server_name,
+                            &request.name,
+                            vec![grant],
+                        ) {
+                            Ok(()) => {
+                                s.pending_perms.remove(&key);
+                                s.users_error.clear();
+                                s.users_note = "Cererea a fost aprobată. Panoul prietenului se conectează singur.".to_string();
+                            }
+                            Err(err) => {
+                                s.users_note.clear();
+                                s.users_error = format!("{err:#}");
+                            }
+                        }
+                    }
+                }
+                if theme::small_danger_button(ui, RichText::new("Respinge"), true).clicked() {
+                    match remote_access::reject_request(&request.from, &request.server_name) {
+                        Ok(()) => {
+                            s.pending_perms.remove(&key);
+                            s.users_error.clear();
+                            s.users_note = "Cererea a fost respinsă. Panoul poate cere din nou oricând.".to_string();
+                        }
+                        Err(err) => {
+                            s.users_note.clear();
+                            s.users_error = format!("{err:#}");
+                        }
+                    }
+                }
+            });
+            ui.add_space(2.0);
+        }
+        let message = std::mem::take(&mut s.users_note);
+        if !message.is_empty() {
+            ui.label(RichText::new(message).small().color(theme::TEXT_DIM));
+        }
+        let message = std::mem::take(&mut s.users_error);
+        if !message.is_empty() {
+            ui.label(RichText::new(message).small().color(theme::RED));
+        }
+        ui.add_space(8.0);
+    }
+
     ui.label(RichText::new("Codul tău de prieten").color(theme::TEXT));
     match remote_access::my_friend_code() {
         Some(code) => { ui.horizontal(|ui| {
@@ -834,7 +938,7 @@ pub fn show_server_users(ui: &mut egui::Ui, server_id: &str, server_name: &str) 
         ); }
     };
     ui.label(
-        RichText::new("Trimite acest cod unui prieten. El îl adaugă la el și îți trimite codul lui.")
+        RichText::new("Dacă prietenul nu apare în Comunitate, trimite-i codul tău; el ți-l trimite pe al lui și îl adaugi mai jos. Singur nu deschide nimic.")
             .small()
             .color(theme::TEXT_DIM),
     );
@@ -1160,7 +1264,13 @@ pub fn show_friend_guide(ui: &mut egui::Ui) -> GuideAction {
             let view = remote_access::view(&panel.host);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(panel.label.as_str()).color(theme::TEXT));
-                if view.last_ok.is_some() {
+                if panel.access_requested && view.last_ok.is_none() {
+                    ui.label(
+                        RichText::new("cerere trimisă — aștept aprobarea gazdei")
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                } else if view.last_ok.is_some() {
                     ui.label(RichText::new("răspunde").small().color(theme::TEXT_DIM));
                 } else {
                     ui.label(
