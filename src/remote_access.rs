@@ -1,11 +1,11 @@
 //! Remote control of this panel's servers, through the same public Nostr relays
 //! as the community announcements.
 //!
-//! The owner of a panel creates an invitation. It holds this panel's public key
-//! and a random 32-byte secret for one guest. Requests and replies are encrypted
-//! with a key derived from that secret (ChaCha20-Poly1305), so relays only see
-//! ciphertext and only the invited guest can read or send messages. Revoking a
-//! guest deletes its secret, after which that guest's messages are ignored.
+//! The guest panel offers its permanent public key (its friend code); the
+//! host pastes it in the server's Utilizatori tab and ticks per-server
+//! permissions. Requests are signed by the guest key and encrypted with
+//! NIP-44 to the host key, so relays only see ciphertext. Revoking a guest
+//! removes its key, after which its messages are ignored.
 //!
 //! Each guest has permissions per server, like Pterodactyl subusers: View
 //! (see the server, status and console), Console (send commands) and Power
@@ -40,7 +40,6 @@ use crate::{
 };
 
 const ACCESS_SEED: &str = "aetherpanel-remote-access-v1";
-const INVITE_PREFIX: &str = "APR1.";
 /// Friend code: the permanent public key of a panel.
 const FRIEND_PREFIX: &str = "APK1.";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -191,31 +190,6 @@ pub fn friend_code(pubkey: &str) -> String {
     format!("{FRIEND_PREFIX}{pubkey}")
 }
 
-/// Short, speakable fingerprint of a panel key: the first 8 hex chars,
-/// grouped 4-4 and upper-cased (e.g. "A7F3-29C1"). It is not a secret and
-/// grants nothing; it only lets two owners compare identities out of band
-/// before approving an access request whose display name could be copied.
-pub fn fingerprint(pubkey: &str) -> String {
-    let clean: String = pubkey
-        .chars()
-        .filter(|character| character.is_ascii_hexdigit())
-        .take(8)
-        .collect();
-    let clean = clean.to_ascii_uppercase();
-    if clean.len() == 8 {
-        format!("{}-{}", &clean[..4], &clean[4..])
-    } else {
-        clean
-    }
-}
-
-/// Fingerprint of this panel's own key, to tell a host when asked.
-pub fn my_fingerprint() -> Option<String> {
-    lock(&GUEST)
-        .as_ref()
-        .map(|guest| fingerprint(&guest.identity.pubkey))
-}
-
 /// Reads a friend code and returns the public key in lowercase hex.
 pub fn parse_friend_code(code: &str) -> Result<String> {
     let body = code
@@ -311,25 +285,6 @@ pub struct SharedPanel {
     /// Last request counter sent to this host. On disk, so counters never repeat.
     #[serde(default)]
     pub counter: u64,
-    /// True after "Cere acces" was sent from Community discovery, until a
-    /// server list reply shows the host approved us (or we were added by code).
-    #[serde(default)]
-    pub access_requested: bool,
-}
-
-/// A guest panel asked for access from Community discovery and waits for approval.
-#[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct AccessRequest {
-    /// Requesting panel's permanent public key (hex).
-    pub from: String,
-    /// Display name the requesting panel sent about its owner.
-    pub name: String,
-    /// Server name shown in Community, if the request was for one server.
-    #[serde(default)]
-    pub server_name: String,
-    /// Unix time the request was received.
-    #[serde(default)]
-    pub at: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -403,11 +358,6 @@ struct HostState {
     identity: Identity,
     store: PathBuf,
     guests: Vec<Guest>,
-    pending: Vec<AccessRequest>,
-    /// Panel keys blocked from sending new access requests. Blocking a
-    /// panel does not change rights it already has; remove those in the
-    /// guest list below as usual.
-    blocked: Vec<String>,
     servers: HashMap<ServerId, HostServer>,
     seen: VecDeque<String>,
     commands: Option<mpsc::UnboundedSender<UiCommand>>,
@@ -646,15 +596,11 @@ pub fn init(data_dir: &Path, commands: mpsc::UnboundedSender<UiCommand>) -> Resu
     let guest_pub = guest_identity.pubkey.clone();
 
     let guests: Vec<Guest> = read_json(&store.join("guests.json")).unwrap_or_default();
-    let pending: Vec<AccessRequest> = read_json(&store.join("pending.json")).unwrap_or_default();
-    let blocked: Vec<String> = read_json(&store.join("blocked.json")).unwrap_or_default();
     let shared: Vec<SharedPanel> = read_json(&store.join("shared.json")).unwrap_or_default();
     *lock(&HOST) = Some(HostState {
         identity: host_identity,
         store: store.clone(),
         guests,
-        pending,
-        blocked,
         servers: HashMap::new(),
         seen: VecDeque::new(),
         commands: Some(commands),
@@ -751,29 +697,6 @@ pub fn guests() -> Vec<Guest> {
     lock(&HOST).as_ref().map(|host| host.guests.clone()).unwrap_or_default()
 }
 
-/// Creates a guest with a fresh secret and returns the invitation text.
-pub fn create_invite(label: &str, grants: Vec<Grant>) -> Result<String> {
-    let grants = clean_grants(grants)?;
-    let mut guard = lock(&HOST);
-    let host = guard.as_mut().context("the panel is not ready yet")?;
-    let secret = random_hex(32)?;
-    let name = clean_label(label);
-    host.guests.push(Guest {
-        id: random_hex(8)?,
-        name: name.clone(),
-        secret: secret.clone(),
-        grants,
-        role: None,
-        friend_key: None,
-        last_counter: 0,
-        seen_mask: 0,
-        last_seen: 0,
-});
-    save_json(&host.store.join("guests.json"), &host.guests)?;
-    let body = json!({"h": &host.identity.pubkey, "s": &secret, "n": &name}).to_string();
-    Ok(format!("{INVITE_PREFIX}{}", URL_SAFE_NO_PAD.encode(body)))
-}
-
 /// Adds a guest by permanent public key with exactly the given permissions.
 fn add_friend_key(label: &str, key: &str, grants: Vec<Grant>) -> Result<()> {
     let grants = clean_grants(grants)?;
@@ -808,81 +731,6 @@ pub fn add_friend(label: &str, code: &str, servers: Vec<String>) -> Result<()> {
     add_friend_key(label, &key, view_only(servers))
 }
 
-/// Unions permissions per server (used when an access request is approved for
-/// a friend already on the list: the new server or permissions are added).
-fn merge_grants(existing: Vec<Grant>, extra: Vec<Grant>) -> Vec<Grant> {
-    let mut merged = existing;
-    for grant in extra {
-        if let Some(old) = merged.iter_mut().find(|item| item.server == grant.server) {
-            for perm in grant.perms {
-                if !old.perms.contains(&perm) {
-                    old.perms.push(perm);
-                }
-            }
-        } else {
-            merged.push(grant);
-        }
-    }
-    merged
-}
-
-/// Access requests received through Community discovery, oldest first.
-pub fn pending_requests() -> Vec<AccessRequest> {
-    lock(&HOST)
-        .as_ref()
-        .map(|host| host.pending.clone())
-        .unwrap_or_default()
-}
-
-/// Approves an access request: the requester becomes (or stays) a friend with
-/// at least the given grants, and the request leaves the pending list.
-pub fn approve_request(from: &str, server_name: &str, label: &str, grants: Vec<Grant>) -> Result<()> {
-    let grants = clean_grants(grants)?;
-    let mut guard = lock(&HOST);
-    let host = guard.as_mut().context("the panel is not ready yet")?;
-    if let Some(index) = friend_index(&host.guests, from) {
-        let merged = clean_grants(merge_grants(host.guests[index].grants.clone(), grants))?;
-        host.guests[index].grants = merged;
-    } else {
-        host.guests.push(Guest {
-            id: random_hex(8)?,
-            name: clean_label(label),
-            secret: String::new(),
-            grants,
-            role: None,
-            friend_key: Some(from.to_string()),
-            last_counter: 0,
-            seen_mask: 0,
-            last_seen: 0,
-        });
-    }
-    host.pending
-        .retain(|item| !(item.from == from && item.server_name == server_name));
-    save_json(&host.store.join("guests.json"), &host.guests)?;
-    save_json(&host.store.join("pending.json"), &host.pending)
-}
-
-/// Drops an access request without giving access. The panel can ask again.
-pub fn reject_request(from: &str, server_name: &str) -> Result<()> {
-    let mut guard = lock(&HOST);
-    let host = guard.as_mut().context("the panel is not ready yet")?;
-    host.pending
-        .retain(|item| !(item.from == from && item.server_name == server_name));
-    save_json(&host.store.join("pending.json"), &host.pending)
-}
-
-/// Drops every pending request from a panel and blocks it from asking again.
-pub fn block_request(from: &str) -> Result<()> {
-    let mut guard = lock(&HOST);
-    let host = guard.as_mut().context("the panel is not ready yet")?;
-    host.pending.retain(|item| item.from != from);
-    if !host.blocked.iter().any(|item| item == from) {
-        host.blocked.push(from.to_string());
-    }
-    save_json(&host.store.join("pending.json"), &host.pending)?;
-    save_json(&host.store.join("blocked.json"), &host.blocked)
-}
-
 static INIT_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
 /// Remembers why remote access did not start, so the UI can say so.
@@ -901,7 +749,7 @@ pub fn my_friend_code() -> Option<String> {
 }
 
 /// This panel's remote-access public key. Community announcements carry it,
-/// so other panels can send an access request without a copied code.
+/// so other panels can add this host from the Community list.
 pub fn host_pubkey() -> Option<String> {
     lock(&HOST).as_ref().map(|host| host.identity.pubkey.clone())
 }
@@ -949,10 +797,6 @@ fn execute(guest: &Guest, request: &Value) -> Value {
         return failure("the panel is not ready yet");
     };
     match action {
-        "access_request" => {
-            // Stored as pending by open_request; no rights come from asking.
-            json!({"ok": true, "perms": Vec::<&str>::new(), "message": "access request received"})
-        }
         "list" => {
             // Only servers this guest may view. Others are not listed at all.
             let servers: Vec<Value> = host
@@ -1163,60 +1007,6 @@ fn open_request(event: &ParsedEvent) -> Option<(Guest, Value)> {
         let _ = save_json(&host.store.join("guests.json"), &host.guests);
         return Some((host.guests[index].clone(), request));
     }
-    // Access requests from Community discovery: a panel that is not on the
-    // list yet can still ask, signed with its own key. Asking gives no
-    // rights; the request waits for the host to approve it (Utilizatori).
-    if let Ok(conversation) = nip44::conversation_key(&host.identity.secret_bytes(), &event.pubkey) {
-        if let Ok(text) = nip44::decrypt(&conversation, &event.content) {
-            if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
-                if parsed.get("action").and_then(Value::as_str) == Some("access_request") {
-                    if host.blocked.iter().any(|blocked| blocked == &event.pubkey) {
-                        journal_refused(&host.store, &event.pubkey, "panou blocat");
-                        return None;
-                    }
-                    let name = clean_label(parsed.get("name").and_then(Value::as_str).unwrap_or(""));
-                    let server_name: String = parsed
-                        .get("server_name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim()
-                        .chars()
-                        .take(80)
-                        .collect();
-                    let already = host
-                        .pending
-                        .iter()
-                        .any(|item| item.from == event.pubkey && item.server_name == server_name);
-                    if !already {
-                        while host.pending.len() >= 100 {
-                            host.pending.remove(0);
-                        }
-                        host.pending.push(AccessRequest {
-                            from: event.pubkey.clone(),
-                            name: name.clone(),
-                            server_name,
-                            at: now_secs(),
-                        });
-                        let _ = save_json(&host.store.join("pending.json"), &host.pending);
-                    }
-                    return Some((
-                        Guest {
-                            id: String::new(),
-                            name,
-                            secret: String::new(),
-                            grants: Vec::new(),
-                            role: None,
-                            friend_key: Some(event.pubkey.clone()),
-                            last_counter: 0,
-                            seen_mask: 0,
-                            last_seen: 0,
-                        },
-                        parsed,
-                    ));
-                }
-            }
-        }
-    }
     // Old invitations: the shared secret identifies the guest, as before.
     for guest in host.guests.iter().filter(|guest| guest.friend_key.is_none()) {
         let Some(cipher) = cipher_for(&guest.secret) else {
@@ -1319,42 +1109,26 @@ pub fn view(host: &str) -> View {
         .unwrap_or_default()
 }
 
-/// Adds a panel from an invitation text (`APR1.…`).
-pub fn add_shared(invite: &str) -> Result<()> {
-    let body = invite
-        .trim()
-        .strip_prefix(INVITE_PREFIX)
-        .context("the invitation must start with APR1.")?;
-    let bytes = URL_SAFE_NO_PAD.decode(body).context("the invitation is damaged")?;
-    let value: Value = serde_json::from_slice(&bytes).context("the invitation is damaged")?;
-    let host = value.get("h").and_then(Value::as_str).unwrap_or("").to_string();
-    let secret = value.get("s").and_then(Value::as_str).unwrap_or("").to_string();
-    let label = clean_label(value.get("n").and_then(Value::as_str).unwrap_or("Panel"));
-    let valid = |text: &str| decode_hex(text).is_some_and(|bytes| bytes.len() == 32);
-    if !valid(host.as_str()) || !valid(secret.as_str()) {
-        bail!("the invitation has invalid keys");
+/// Adds a host panel found in Community by its public key (from the signed
+/// announcement). We still only get in after the host adds our code in its
+/// Utilizatori tab; this only lets our panel address theirs.
+pub fn add_host_by_key(label: &str, host: &str) -> Result<()> {
+    if !decode_hex(host).is_some_and(|bytes| bytes.len() == 32) {
+        bail!("invalid host key");
     }
     let mut guard = lock(&GUEST);
     let guest = guard.as_mut().context("the panel is not ready yet")?;
-    guest.shared.retain(|panel| panel.host != host);
-    guest.shared.push(SharedPanel { label, host, secret, key_mode: false, counter: 0, access_requested: false });
-    save_json(&guest.store.join("shared.json"), &guest.shared)
-}
-
-/// Adds a host by its host code. The code is entered once; no secret is needed.
-pub fn add_host_code(label: &str, code: &str) -> Result<()> {
-    let host = parse_friend_code(code)?;
-    let mut guard = lock(&GUEST);
-    let guest = guard.as_mut().context("the panel is not ready yet")?;
-    guest.shared.retain(|panel| panel.host != host);
-    guest.shared.push(SharedPanel {
-        label: clean_label(label),
-        host,
-        secret: String::new(),
-        key_mode: true,
-        counter: 0,
-        access_requested: false,
-    });
+    if let Some(panel) = guest.shared.iter_mut().find(|panel| panel.host == host) {
+        panel.label = clean_label(label);
+    } else {
+        guest.shared.push(SharedPanel {
+            label: clean_label(label),
+            host: host.to_string(),
+            secret: String::new(),
+            key_mode: true,
+            counter: 0,
+        });
+    }
     save_json(&guest.store.join("shared.json"), &guest.shared)
 }
 
@@ -1364,56 +1138,6 @@ pub fn remove_shared(host: &str) -> Result<()> {
     guest.shared.retain(|panel| panel.host != host);
     guest.views.remove(host);
     save_json(&guest.store.join("shared.json"), &guest.shared)
-}
-
-/// Asks a host panel (found in Community) for access, without any copied
-/// code. Adds the host on our side if needed and sends one signed
-/// `access_request`; the host approves it in its Utilizatori tab. Fire and
-/// forget: approval shows up later as normal list/status replies.
-pub fn request_access(host: &str, label: &str, server_name: &str, your_name: &str) {
-    if !decode_hex(host).is_some_and(|bytes| bytes.len() == 32) {
-        return;
-    }
-    let shared = {
-        let mut guard = lock(&GUEST);
-        let Some(guest) = guard.as_mut() else {
-            return;
-        };
-        if let Some(panel) = guest.shared.iter_mut().find(|panel| panel.host == host) {
-            panel.access_requested = true;
-        } else {
-            guest.shared.push(SharedPanel {
-                label: clean_label(label),
-                host: host.to_string(),
-                secret: String::new(),
-                key_mode: true,
-                counter: 0,
-                access_requested: true,
-            });
-        }
-        let _ = save_json(&guest.store.join("shared.json"), &guest.shared);
-        guest.shared.iter().find(|panel| panel.host == host).cloned()
-    };
-    let Some(shared) = shared else {
-        return;
-    };
-    let Some(handle) = RUNTIME.get().cloned() else {
-        return;
-    };
-    let server_name: String = server_name.trim().chars().take(80).collect();
-    let your_name = your_name.to_string();
-    handle.spawn(async move {
-        let _ = ask(
-            &shared,
-            json!({
-                "action": "access_request",
-                "server": "",
-                "server_name": server_name,
-                "name": your_name,
-            }),
-        )
-        .await;
-    });
 }
 
 /// Sends one request to a shared panel in the background. The result lands in `view()`.
@@ -1548,14 +1272,6 @@ fn apply_reply(host: &str, elapsed: Duration, result: Result<(usize, Value)>) {
             view.rtt_ms = Some(elapsed.as_millis() as u64);
             view.last_ok = Some(Instant::now());
             view.last_error.clear();
-            if reply.get("servers").is_some() {
-                // A server list came back: the host approved us (or we were
-                // added by code), so the request is no longer pending.
-                if let Some(panel) = guest.shared.iter_mut().find(|panel| panel.host == host) {
-                    panel.access_requested = false;
-                }
-                let _ = save_json(&guest.store.join("shared.json"), &guest.shared);
-            }
             if let Some(perms) = reply.get("perms").and_then(Value::as_array) {
                 view.perms = perms.iter().filter_map(|perm| perm.as_str().map(str::to_string)).collect();
             }
@@ -1674,7 +1390,7 @@ async fn guest_session(relay: &str, guest_pub: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Grant, Guest, Perm, Role, accept_counter, clean_grants, cipher_for, fingerprint, friend_code, friend_index, merge_grants,
+        Grant, Guest, Perm, Role, accept_counter, clean_grants, cipher_for, friend_code, friend_index,
         open, parse_friend_code, seal, view_only,
     };
 
@@ -1834,23 +1550,6 @@ last_seen: 0,
         assert_eq!(parse_friend_code(&friend_code(&key)).expect("code"), key);
         assert!(parse_friend_code("APK1.zz").is_err());
         assert!(parse_friend_code("APR1.whatever").is_err());
-    }
-
-    #[test]
-    fn merge_unions_permissions_on_same_server() {
-        let merged = merge_grants(
-            vec![Grant { server: "s".into(), perms: vec![Perm::View] }],
-            vec![Grant { server: "s".into(), perms: vec![Perm::Power] }],
-        );
-        assert_eq!(merged.len(), 1);
-        assert!(merged[0].perms.contains(&Perm::View));
-        assert!(merged[0].perms.contains(&Perm::Power));
-    }
-
-    #[test]
-    fn fingerprint_groups_the_first_eight_hex_chars() {
-        assert_eq!(fingerprint(&"abcdef0123".repeat(6)), "ABCD-EF01");
-        assert_eq!(fingerprint("zz"), "");
     }
 
     #[test]

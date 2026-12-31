@@ -45,23 +45,50 @@ pub fn show(
 }
 
 /// Lists servers announced by other AetherPanel installations that are online now.
-/// When an announcement carries the panel's remote-access key, the guest can
-/// ask for access right here; the host approves it in its Utilizatori tab.
+/// Your own code is at the top (the one you offer); each listed panel can be
+/// added as a host with one click, from the public key in its signed
+/// announcement. The host still has to add you by your code before its
+/// servers answer.
 fn show_friend_servers(ui: &mut egui::Ui) {
     ui.label(
         RichText::new("Servere de la alți utilizatori AetherPanel")
             .strong()
             .color(theme::TEXT),
     );
-    if let Some(code) = crate::remote_access::my_fingerprint() {
-        ui.label(
-            RichText::new(format!(
-                "Codul panoului tău, de spus gazdei la verificare: {code}"
-            ))
+
+    // Your code: offered to a host, who pastes it in Utilizatori.
+    match crate::remote_access::my_friend_code() {
+        Some(code) => {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Codul tău, de trimis gazdei:")
+                        .small()
+                        .color(theme::TEXT_DIM),
+                );
+                if theme::small_secondary_button(ui, RichText::new("Copiază codul"), true).clicked() {
+                    ui.ctx().copy_text(code.clone());
+                }
+            });
+            ui.add(
+                egui::Label::new(RichText::new(code.as_str()).small().monospace())
+                    .wrap_mode(egui::TextWrapMode::Extend),
+            );
+        }
+        None => {
+            ui.label(
+                RichText::new("Accesul la distanță nu pornește acum.")
+                    .small()
+                    .color(theme::TEXT_DIM),
+            );
+        }
+    }
+    ui.label(
+        RichText::new("Gazda te adaugă cu codul ăsta în fila Utilizatori a serverului ei.")
             .small()
             .color(theme::TEXT_DIM),
-        );
-    }
+    );
+    ui.add_space(8.0);
+
     let servers = crate::remote_directory::online_servers();
     if servers.is_empty() {
         ui.label(
@@ -71,56 +98,28 @@ fn show_friend_servers(ui: &mut egui::Ui) {
         );
     } else {
         let shared = crate::remote_access::shared_panels();
-        let my_name = crate::ui::login::current_name();
         for remote in servers {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(remote.name.clone()).color(theme::TEXT));
                 match &remote.host {
                     None => {
                         ui.label(
-                            RichText::new("nu acceptă cereri de acces")
+                            RichText::new("nu poate fi adăugată direct încă")
                                 .small()
                                 .color(theme::TEXT_DIM),
                         );
                     }
                     Some(host) => {
-                        match shared.iter().find(|panel| &panel.host == host) {
-                            None => {
-                                if theme::small_primary_button(ui, RichText::new("Cere acces"), true)
-                                    .clicked()
-                                {
-                                    crate::remote_access::request_access(
-                                        host,
-                                        &remote.name,
-                                        &remote.name,
-                                        &my_name,
-                                    );
-                                }
-                            }
-                            Some(panel) if panel.access_requested => {
-                                ui.label(
-                                    RichText::new("cerere trimisă · aștept aprobarea gazdei")
-                                        .small()
-                                        .color(theme::TEXT_DIM),
-                                );
-                                if theme::small_secondary_button(ui, RichText::new("Retrimite"), true)
-                                    .clicked()
-                                {
-                                    crate::remote_access::request_access(
-                                        host,
-                                        &remote.name,
-                                        &remote.name,
-                                        &my_name,
-                                    );
-                                }
-                            }
-                            Some(_) => {
-                                ui.label(
-                                    RichText::new("panou adăugat")
-                                        .small()
-                                        .color(theme::TEXT_DIM),
-                                );
-                            }
+                        if shared.iter().any(|panel| &panel.host == host) {
+                            ui.label(
+                                RichText::new("gazda e adăugată")
+                                    .small()
+                                    .color(theme::TEXT_DIM),
+                            );
+                        } else if theme::small_primary_button(ui, RichText::new("Adaugă gazda"), true)
+                            .clicked()
+                        {
+                            let _ = crate::remote_access::add_host_by_key(&remote.name, host);
                         }
                     }
                 }

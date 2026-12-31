@@ -31,8 +31,8 @@ pub struct RemoteServer {
     /// Announcer key (community panel key), as in the signed event.
     pub pubkey: String,
     /// Remote-access key of the announcing panel, when its announcement
-    /// carries one. This is who "Cere acces" talks to; without it the
-    /// panel cannot receive access requests yet.
+    /// carries one. This is who "Adaugă gazda" talks to; without it the
+    /// panel cannot be added as a host from the Community list yet.
     pub host: Option<String>,
     pub seen: Instant,
 }
