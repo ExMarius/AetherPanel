@@ -76,7 +76,7 @@ final class DatagramChannel implements AutoCloseable {
         try {
             channel.send(new RTCDataChannelBuffer(ByteBuffer.wrap(data), true));
             return true;
-        } catch (RuntimeException e) {
+        } catch (Exception e) {
             return false;
         }
     }
