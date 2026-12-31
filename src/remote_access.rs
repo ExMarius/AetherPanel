@@ -155,6 +155,9 @@ pub struct Guest {
     /// Bit i is set when counter `last_counter - i` was accepted. Lets late requests through once.
     #[serde(default)]
     pub seen_mask: u64,
+    /// Unix time of the last accepted request from this friend (0 = never). Shown as "connected".
+    #[serde(default)]
+    pub last_seen: u64,
 }
 
 impl Guest {
@@ -391,6 +394,11 @@ fn access_kind() -> u32 {
     kind_for_topic(&URL_SAFE_NO_PAD.encode(Sha256::digest(ACCESS_SEED.as_bytes())))
 }
 
+/// Seconds since a Unix time, for "last seen" text.
+pub fn seconds_since(ts: u64) -> u64 {
+    now_secs().saturating_sub(ts)
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -454,6 +462,24 @@ fn restrict_dir(path: &Path) {
     #[cfg(not(unix))]
     {
         let _ = path;
+    }
+}
+
+/// Journal line for a request that was refused before anyone was known. Only a short key prefix.
+fn journal_refused(store: &Path, pubkey: &str, reason: &str) {
+    use std::io::Write;
+    let line = json!({
+        "time": now_secs(),
+        "friend": "",
+        "key": &pubkey[..pubkey.len().min(8)],
+        "action": "",
+        "server": "",
+        "ok": false,
+        "reason": reason,
+    })
+    .to_string();
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(store.join("journal.jsonl")) {
+        let _ = writeln!(file, "{line}");
     }
 }
 
@@ -688,10 +714,34 @@ pub fn create_invite(label: &str, grants: Vec<Grant>) -> Result<String> {
         friend_key: None,
         last_counter: 0,
         seen_mask: 0,
+        last_seen: 0,
 });
     save_json(&host.store.join("guests.json"), &host.guests)?;
     let body = json!({"h": &host.identity.pubkey, "s": &secret, "n": &name}).to_string();
     Ok(format!("{INVITE_PREFIX}{}", URL_SAFE_NO_PAD.encode(body)))
+}
+
+/// Adds a friend by code with exactly the given permissions (at least one server and permission).
+pub fn add_friend_grants(label: &str, code: &str, grants: Vec<Grant>) -> Result<()> {
+    let key = parse_friend_code(code)?;
+    let grants = clean_grants(grants)?;
+    let mut guard = lock(&HOST);
+    let host = guard.as_mut().context("the panel is not ready yet")?;
+    if friend_index(&host.guests, &key).is_some() {
+        bail!("this friend is already added");
+    }
+    host.guests.push(Guest {
+        id: random_hex(8)?,
+        name: clean_label(label),
+        secret: String::new(),
+        grants,
+        role: None,
+        friend_key: Some(key),
+        last_counter: 0,
+        seen_mask: 0,
+        last_seen: 0,
+    });
+    save_json(&host.store.join("guests.json"), &host.guests)
 }
 
 /// Adds a friend by friend code. The friend gets View on the given servers only.
@@ -711,6 +761,7 @@ pub fn add_friend(label: &str, code: &str, servers: Vec<String>) -> Result<()> {
         friend_key: Some(key),
         last_counter: 0,
         seen_mask: 0,
+        last_seen: 0,
 });
     save_json(&host.store.join("guests.json"), &host.guests)
 }
@@ -964,14 +1015,24 @@ fn open_request(event: &ParsedEvent) -> Option<(Guest, Value)> {
     }
     // Friends: the signed event must come from a key on the list. Then decrypt and check the counter.
     if let Some(index) = friend_index(&host.guests, &event.pubkey) {
-        let conversation = nip44::conversation_key(&host.identity.secret_bytes(), &event.pubkey).ok()?;
-        let plain = nip44::decrypt(&conversation, &event.content).ok()?;
-        let request: Value = serde_json::from_str(&plain).ok()?;
-        let counter = request.get("ctr").and_then(Value::as_u64)?;
+        let parsed = nip44::conversation_key(&host.identity.secret_bytes(), &event.pubkey)
+            .ok()
+            .and_then(|conversation| nip44::decrypt(&conversation, &event.content).ok())
+            .and_then(|plain| serde_json::from_str::<Value>(&plain).ok());
+        let Some(request) = parsed else {
+            journal_refused(&host.store, &event.pubkey, "cererea nu a putut fi citită");
+            return None;
+        };
+        let Some(counter) = request.get("ctr").and_then(Value::as_u64) else {
+            journal_refused(&host.store, &event.pubkey, "cererea nu are număr");
+            return None;
+        };
         // A repeated or older request is refused. The counter is saved, so this also holds after a restart.
         if !accept_counter(&mut host.guests[index], counter) {
+            journal_refused(&host.store, &event.pubkey, "cerere repetată sau prea veche");
             return None;
         }
+        host.guests[index].last_seen = now_secs();
         let _ = save_json(&host.store.join("guests.json"), &host.guests);
         return Some((host.guests[index].clone(), request));
     }
@@ -985,6 +1046,7 @@ fn open_request(event: &ParsedEvent) -> Option<(Guest, Value)> {
             return Some((guest.clone(), request));
         }
     }
+    journal_refused(&host.store, &event.pubkey, "cheie necunoscută");
     None
 }
 
@@ -1386,6 +1448,7 @@ mod tests {
             friend_key: Some(key.into()),
             last_counter: 0,
 seen_mask: 0,
+last_seen: 0,
         }
     }
 
@@ -1412,6 +1475,7 @@ seen_mask: 0,
             friend_key: None,
             last_counter: 0,
             seen_mask: 0,
+            last_seen: 0,
 };
         // A grant without View still needs View to see the server.
         assert!(guest.perms_for("a").is_empty());
@@ -1431,6 +1495,7 @@ seen_mask: 0,
             friend_key: None,
             last_counter: 0,
             seen_mask: 0,
+            last_seen: 0,
 };
         assert!(guest.can("any", Perm::Power));
         assert!(guest.can("any", Perm::Console));
@@ -1455,6 +1520,7 @@ seen_mask: 0,
             friend_key: None,
             last_counter: 0,
             seen_mask: 0,
+            last_seen: 0,
 };
         assert!(!guest.can("any", Perm::FilesEdit));
         assert!(!guest.can("any", Perm::FilesView));
