@@ -493,7 +493,6 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
         app.friend_guide = false;
     }
     if let Some(host) = clicked_announced {
-        crate::ui::remote_access::select_host(&host);
         app.remote_page = true;
         app.selected_remote = None;
         app.remote_command.clear();

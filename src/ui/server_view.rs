@@ -259,9 +259,17 @@ fn show_empty(ui: &mut egui::Ui, app: &mut AetherApp) {
             crate::ui::remote_access::GuideAction::Stay => {}
             crate::ui::remote_access::GuideAction::Back => app.friend_guide = false,
             crate::ui::remote_access::GuideAction::Open(host) => {
-                crate::ui::remote_access::select_host(&host);
                 app.friend_guide = false;
-                app.remote_page = true;
+                match crate::remote_access::view(&host).servers.first() {
+                    Some(info) => {
+                        app.selected_remote = Some((host, info.id.clone()));
+                        app.selected = None;
+                        app.remote_command.clear();
+                        app.remote_last_poll = None;
+                        app.remote_page = false;
+                    }
+                    None => app.remote_page = true,
+                }
             }
         }
         return;

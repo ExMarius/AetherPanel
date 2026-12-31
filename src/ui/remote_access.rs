@@ -24,12 +24,16 @@ const POLL_EVERY: Duration = Duration::from_secs(3);
 #[derive(Default)]
 struct UiState {
     host_error: String,
-    selected_host: Option<String>,
-    selected_server: Option<String>,
-    command: String,
-    last_poll: Option<Instant>,
-    /// Polls alternate between status and the file list while a server is open.
-    poll_files: bool,
+    /// Tab of a friend's server page opened from the sidebar:
+    /// 0 Console, 1 Files, 2 Players.
+    remote_tab: u8,
+    /// Server the remote page was last opened for; resets helpers on change.
+    remote_server: String,
+    /// Polls alternate between status and the active tab's data.
+    poll_alt: bool,
+    /// Console filter on a friend's server page.
+    remote_filter: String,
+    remote_warnings_only: bool,
     /// File the guest asked to open, and the text in the editor.
     file_wanted: Option<String>,
     file_buffer: String,
@@ -128,7 +132,7 @@ pub fn show(ui: &mut egui::Ui, servers: &[(String, String)]) {
     // Panels shared with us: added from discovery above or from Community.
     ui.label(RichText::new("Panouri la care ai acces").strong().color(theme::TEXT));
     ui.label(
-        RichText::new("După ce gazda te adaugă cu codul tău, serverele ei apar aici și în bara din stânga, la „De la prieteni”, de unde le poți porni, opri și controla.")
+        RichText::new("Serverele gazdei apar în bara din stânga, la „De la prieteni” — de acolo le pornești, oprești și controlezi, ca pe serverele tale.")
             .small()
             .color(theme::TEXT_DIM),
     );
@@ -151,24 +155,14 @@ pub fn show(ui: &mut egui::Ui, servers: &[(String, String)]) {
                 "Nu răspunde încă"
             };
             ui.label(RichText::new(state_text).small().color(theme::TEXT_DIM));
-            let selected = s.selected_host.as_deref() == Some(panel.host.as_str());
-            if ui.selectable_label(selected, panel.label.as_str()).clicked() {
-                s.selected_host = Some(panel.host.clone());
-                s.selected_server = None;
-            }
+            ui.label(RichText::new(panel.label.as_str()).color(theme::TEXT));
             if ui.small_button("Șterge").clicked() {
                 match remote_access::remove_shared(&panel.host) {
                     Ok(()) => s.host_error.clear(),
                     Err(err) => s.host_error = format!("{err:#}"),
                 }
-                if s.selected_host.as_deref() == Some(panel.host.as_str()) {
-                    s.selected_host = None;
-                }
             }
         });
-    }
-    if let Some(host) = s.selected_host.clone() {
-        show_remote_panel(ui, s, &host);
     }
     ui.add_space(10.0);
 
@@ -292,167 +286,66 @@ pub fn show(ui: &mut egui::Ui, servers: &[(String, String)]) {
 }
 
 
-fn show_remote_panel(ui: &mut egui::Ui, s: &mut UiState, host: &str) {
-    let view = remote_access::view(host);
+/// Power button like on a local server page.
+fn power_button(ui: &mut egui::Ui, label: &str, color: egui::Color32, enabled: bool) -> bool {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(RichText::new(label).strong().color(egui::Color32::WHITE))
+            .fill(color.gamma_multiply(if enabled { 0.85 } else { 1.0 }))
+            .min_size(egui::vec2(76.0, 32.0)),
+    )
+    .clicked()
+}
 
-    // Poll the open server (or the server list) a few times per second.
-    let due = s.last_poll.is_none_or(|at| at.elapsed() >= POLL_EVERY);
-    if due && !view.busy {
-        s.last_poll = Some(Instant::now());
-        match s.selected_server.clone() {
-            Some(server) => {
-                let can_files = view.perms.iter().any(|perm| perm == "files_view");
-                if can_files && s.poll_files {
-                    remote_access::request_with(host, "files_list", &server, json!({"path": view.files_path}));
-                } else {
-                    remote_access::request(host, "status", &server, "");
-                }
-                s.poll_files = !s.poll_files;
+/// Tab row of a friend's server page, styled like the local server tabs.
+fn remote_tabs(ui: &mut egui::Ui, current: &mut u8) {
+    const TABS: [(u8, &str); 3] = [(0, "Consolă"), (1, "Fișiere"), (2, "Jucători")];
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        for (tab, label) in TABS {
+            let selected = *current == tab;
+            let response = ui.selectable_value(
+                current,
+                tab,
+                RichText::new(label)
+                    .strong()
+                    .color(if selected { theme::TEXT } else { theme::TEXT_DIM }),
+            );
+            if selected {
+                let rect = response.rect;
+                ui.painter().hline(
+                    rect.x_range(),
+                    rect.bottom() + 2.0,
+                    egui::Stroke::new(2.0, theme::ACCENT),
+                );
             }
-            None => remote_access::request(host, "list", "", ""),
-        }
-    }
-    ui.ctx().request_repaint_after(POLL_EVERY);
-
-    ui.add_space(6.0);
-    let access = if view.perms.is_empty() {
-        "no access to the open server".to_string()
-    } else {
-        view.perms.join(", ")
-    };
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("Your access here: {access}")).color(theme::TEXT));
-        if view.busy {
-            ui.spinner();
         }
     });
-    if !view.message.is_empty() {
-        ui.label(RichText::new(&view.message).small().color(theme::TEXT_DIM));
-    }
+    ui.add(egui::Separator::default().spacing(4.0));
+}
 
-    let rtt = view.rtt_ms.map_or("—".to_string(), |ms| format!("{ms} ms"));
-    let answered = view
-        .last_ok
-        .map_or("never".to_string(), |at| format!("{}s ago", at.elapsed().as_secs()));
-    ui.label(
-        RichText::new(format!(
-            "Diagnostic · round-trip {rtt} · relays that accepted: {} · last answer: {answered}",
-            view.relays
-        ))
-        .small()
-        .color(theme::TEXT_DIM),
-    );
-    if !view.last_error.is_empty() {
-        ui.label(RichText::new(&view.last_error).small().color(theme::RED));
-    }
-    if view.last_ok.is_some_and(|at| at.elapsed() > Duration::from_secs(30)) {
-        ui.label(
-            RichText::new("Panel not reachable: no answer for over 30 seconds. Is it open and online?")
-                .strong()
-                .color(theme::RED),
-        );
-    }
-    if !view.alert.is_empty() {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("Alert: {}", view.alert)).strong().color(theme::RED));
-            if ui.small_button("Dismiss").clicked() {
-                remote_access::dismiss_alert(host);
-            }
-        });
-    }
-
-    let can_power = view.perms.iter().any(|perm| perm == "power");
-    let can_console = view.perms.iter().any(|perm| perm == "console");
-    match s.selected_server.clone() {
-        None => {
-            let mut servers = view.servers.clone();
-            servers.sort_by_key(|server| server.name.to_lowercase());
-            if servers.is_empty() {
-                ui.label(
-                    RichText::new("No server list yet. It refreshes automatically.")
-                        .small()
-                        .color(theme::TEXT_DIM),
-                );
-            }
-            for server in servers {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} · {}", server.name, server.status)).color(theme::TEXT));
-                    if ui.small_button("Open").clicked() {
-                        s.selected_server = Some(server.id.clone());
-                        s.command.clear();
-                        s.last_poll = None;
-                        s.poll_files = false;
-                        s.reset_files();
-                        remote_access::request_with(host, "files_list", &server.id, json!({"path": ""}));
-                    }
-                });
-            }
+/// Stat card like the ones on the local console page.
+fn remote_info_card(
+    ui: &mut egui::Ui,
+    title: &str,
+    value: &str,
+    fraction: Option<f32>,
+    color: egui::Color32,
+) {
+    theme::card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(title).small().strong().color(theme::TEXT_FAINT));
+        ui.add(egui::Label::new(RichText::new(value).monospace().color(theme::TEXT)).truncate());
+        if let Some(fraction) = fraction {
+            ui.add(egui::ProgressBar::new(fraction).desired_height(6.0).fill(color));
         }
-        Some(server_id) => {
-            let name = view
-                .servers
-                .iter()
-                .find(|server| server.id == server_id)
-                .map_or_else(|| server_id.clone(), |server| server.name.clone());
-            ui.horizontal(|ui| {
-                if ui.small_button("Back").clicked() {
-                    s.selected_server = None;
-                    s.last_poll = None;
-                }
-                let status = if view.status.is_empty() { "…" } else { view.status.as_str() };
-                ui.label(RichText::new(format!("{name} · {status}")).strong().color(theme::TEXT));
-            });
-            if can_power {
-                ui.horizontal(|ui| {
-                    if ui.button("Start").clicked() {
-                        remote_access::request(host, "start", &server_id, "");
-                    }
-                    if ui.button("Restart").clicked() {
-                        remote_access::request(host, "restart", &server_id, "");
-                    }
-                    if ui.button("Stop").clicked() {
-                        remote_access::request(host, "stop", &server_id, "");
-                    }
-                    if ui.button("Force stop").clicked() {
-                        remote_access::request(host, "kill", &server_id, "");
-                    }
-                });
-            }
-            if can_console {
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut s.command)
-                            .hint_text("Console command")
-                            .desired_width(320.0),
-                    );
-                    if ui.button("Send").clicked() && !s.command.trim().is_empty() {
-                        remote_access::request(host, "say", &server_id, s.command.trim());
-                        s.command.clear();
-                    }
-                });
-            }
-            if !can_power && !can_console && !view.perms.is_empty() {
-                ui.label(
-                    RichText::new("You can view this server only.")
-                        .small()
-                        .color(theme::TEXT_DIM),
-                );
-            }
-            show_files(ui, s, host, &server_id, &view);
-            egui::ScrollArea::vertical()
-                .max_height(260.0)
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    for line in &view.log {
-                        ui.add(egui::Label::new(RichText::new(line).monospace().small().color(theme::LOG_INFO)).wrap());
-                    }
-                });
-        }
-    }
+    });
 }
 
 /// Full-page control of one server on a friend's panel, opened from the
-/// sidebar like a local server: status, power buttons and console.
+/// sidebar. Mirrors the local server page: header with power buttons,
+/// the redstone line, tabs (Console / Files / Players) and stat cards.
+/// Only what a remote guest can actually do lives here.
 pub fn show_remote_server(
     ui: &mut egui::Ui,
     host: &str,
@@ -460,13 +353,39 @@ pub fn show_remote_server(
     command: &mut String,
     last_poll: &mut Option<Instant>,
 ) {
+    let mut guard = state();
+    let s = &mut *guard;
     let view = remote_access::view(host);
 
-    // Poll this server's status a few times per minute.
+    // Another server than the one last shown: reset the page helpers.
+    if s.remote_server != server_id {
+        s.remote_server = server_id.to_string();
+        s.remote_tab = 0;
+        s.remote_filter.clear();
+        s.remote_warnings_only = false;
+        s.poll_alt = false;
+        s.reset_files();
+        *last_poll = None;
+    }
+
+    let can_view = view.perms.iter().any(|perm| perm == "view");
+    let can_power = view.perms.iter().any(|perm| perm == "power");
+    let can_console = view.perms.iter().any(|perm| perm == "console");
+    let can_files = view.perms.iter().any(|perm| perm == "files_view");
+
+    // Poll the status, alternating with the active tab's data.
     let due = last_poll.is_none_or(|at| at.elapsed() >= POLL_EVERY);
     if due && !view.busy {
         *last_poll = Some(Instant::now());
-        remote_access::request(host, "status", server_id, "");
+        let alt = s.poll_alt;
+        s.poll_alt = !s.poll_alt;
+        if alt && s.remote_tab == 1 && can_files {
+            remote_access::request_with(host, "files_list", server_id, json!({"path": view.files_path}));
+        } else if alt && s.remote_tab == 2 && can_view {
+            remote_access::request(host, "players", server_id, "");
+        } else {
+            remote_access::request(host, "status", server_id, "");
+        }
     }
     ui.ctx().request_repaint_after(POLL_EVERY);
 
@@ -475,10 +394,8 @@ pub fn show_remote_server(
         .find(|panel| panel.host == host);
     let host_known = host_panel.is_some();
     let host_label = host_panel.map(|panel| panel.label).unwrap_or_default();
-    let name = view
-        .servers
-        .iter()
-        .find(|server| server.id == server_id)
+    let info = view.servers.iter().find(|server| server.id == server_id);
+    let name = info
         .map(|server| server.name.clone())
         .unwrap_or_else(|| "Serverul prietenului".to_string());
     let status_text = match view.status.as_str() {
@@ -494,21 +411,61 @@ pub fn show_remote_server(
         "Stopping" => ServerStatus::Stopping,
         _ => ServerStatus::Offline,
     };
-    let running = matches!(status_enum, ServerStatus::Online | ServerStatus::Starting);
+    let running = status_enum.is_running();
+    // Config facts: the open server's status reply wins, the list fills gaps.
+    let port = if view.port > 0 { view.port } else { info.map_or(0, |server| server.port) };
+    let ram_mb = if view.ram_mb > 0 { view.ram_mb } else { info.map_or(0, |server| server.ram_mb) };
+    let kind = if !view.kind.is_empty() {
+        view.kind.clone()
+    } else {
+        info.map_or_default(|server| server.kind.clone())
+    };
+    let published = view.published || info.is_some_and(|server| server.published);
 
-    // Header, like a local server: name + status badge; the host underneath.
+    // Header like a local server: name + badge + subtitle left, power right.
     ui.horizontal(|ui| {
-        ui.label(RichText::new(name.as_str()).size(22.0).strong().color(theme::TEXT));
-        theme::status_badge(ui, status_enum);
-        if view.busy {
-            ui.spinner();
-        }
+        ui.vertical(|ui| {
+            ui.set_max_width((ui.available_width() - 470.0).max(220.0));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(name.as_str()).size(22.0).strong().color(theme::TEXT));
+                theme::status_badge(ui, status_enum);
+                if view.busy {
+                    ui.spinner();
+                }
+            });
+            let subtitle = if kind.is_empty() {
+                format!("Pe panoul lui {host_label}")
+            } else {
+                format!("{kind} · {ram_mb} MB RAM · port {port} · {server_id}")
+            };
+            ui.add(
+                egui::Label::new(RichText::new(subtitle.clone()).small().color(theme::TEXT_FAINT))
+                    .truncate(),
+            )
+            .on_hover_text(subtitle);
+        });
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if power_button(ui, "Forțează oprirea", theme::RED, can_power && running) {
+                remote_access::request(host, "kill", server_id, "");
+            }
+            if power_button(
+                ui,
+                "Oprește",
+                theme::ACCENT,
+                can_power && matches!(status_enum, ServerStatus::Starting | ServerStatus::Online),
+            ) {
+                remote_access::request(host, "stop", server_id, "");
+            }
+            if power_button(ui, "Repornește", theme::AMBER, can_power && running) {
+                remote_access::request(host, "restart", server_id, "");
+            }
+            if power_button(ui, "Pornește", theme::GREEN, can_power && status_enum == ServerStatus::Offline) {
+                remote_access::request(host, "start", server_id, "");
+            }
+        });
     });
-    ui.label(
-        RichText::new(format!("Pe panoul lui {host_label} · {status_text}"))
-            .small()
-            .color(theme::TEXT_FAINT),
-    );
+
     if !host_known {
         ui.label(
             RichText::new("Această gazdă nu mai este în lista ta, a fost ștearsă. Întoarce-te la „Acces prieteni” și adaug-o din nou din Comunitate.")
@@ -516,11 +473,27 @@ pub fn show_remote_server(
                 .color(theme::RED),
         );
     }
-    ui.add_space(8.0);
+    if !can_power && can_view {
+        ui.label(
+            RichText::new("Nu ai permisiunea „Pornește și oprește” de la gazdă. Cere-i să o bifeze pentru tine în fila Utilizatori a acestui server, pe panoul ei.")
+                .small()
+                .color(theme::TEXT_DIM),
+        );
+    }
+    if !can_view && view.last_ok.is_some() {
+        ui.label(
+            RichText::new("Gazda nu ți-a dat acces la acest server încă. Trebuie să te adauge cu codul tău în fila Utilizatori a serverului ei.")
+                .small()
+                .color(theme::TEXT_DIM),
+        );
+    }
 
-    let can_power = view.perms.iter().any(|perm| perm == "power");
-    let can_console = view.perms.iter().any(|perm| perm == "console");
-    let can_view = view.perms.iter().any(|perm| perm == "view");
+    // The redstone thread, like on a local server.
+    ui.add_space(8.0);
+    let short_name: String = name.chars().take(28).collect();
+    let list_label = if published { "Publică" } else { "Privată" };
+    theme::fir(ui, &short_name, list_label, "—", status_enum == ServerStatus::Online);
+    ui.add_space(8.0);
 
     if !view.last_error.is_empty() {
         ui.label(RichText::new(&view.last_error).small().color(theme::RED));
@@ -559,95 +532,233 @@ pub fn show_remote_server(
         ui.add_space(4.0);
     }
 
-    // Power buttons, like a local server.
-    ui.horizontal(|ui| {
-        if ui
-            .add_enabled(can_power && status_enum == ServerStatus::Offline, egui::Button::new("Pornește"))
-            .clicked()
-        {
-            remote_access::request(host, "start", server_id, "");
+    // Tabs, like a local server page.
+    let before = s.remote_tab;
+    remote_tabs(ui, &mut s.remote_tab);
+    if s.remote_tab != before {
+        *last_poll = None;
+        s.poll_alt = false;
+        if s.remote_tab == 1 {
+            s.reset_files();
+            if !view.busy && can_files {
+                remote_access::request_with(host, "files_list", server_id, json!({"path": ""}));
+                *last_poll = Some(Instant::now());
+            }
         }
-        if ui
-            .add_enabled(can_power && running, egui::Button::new("Repornește"))
-            .clicked()
-        {
-            remote_access::request(host, "restart", server_id, "");
-        }
-        if ui
-            .add_enabled(can_power && matches!(status_enum, ServerStatus::Starting | ServerStatus::Online), egui::Button::new("Oprește"))
-            .clicked()
-        {
-            remote_access::request(host, "stop", server_id, "");
-        }
-        if ui
-            .add_enabled(can_power && running, egui::Button::new("Forțează oprirea"))
-            .clicked()
-        {
-            remote_access::request(host, "kill", server_id, "");
-        }
-    });
-    if !can_power && can_view {
-        ui.label(
-            RichText::new("Nu ai permisiunea „Pornește și oprește” de la gazdă. Cere-i să o bifeze pentru tine în fila Utilizatori a acestui server, pe panoul ei.")
-                .small()
-                .color(theme::TEXT_DIM),
-        );
     }
-    if !can_view && view.last_ok.is_some() {
-        ui.label(
-            RichText::new("Gazda nu ți-a dat acces la acest server încă. Trebuie să te adauge cu codul tău în fila Utilizatori a serverului ei.")
-                .small()
-                .color(theme::TEXT_DIM),
-        );
-    }
-    ui.add_space(6.0);
+    ui.add_space(10.0);
 
-    // Console output and command input.
-    if can_view {
-        if view.log.is_empty() {
-            ui.label(RichText::new("Consola e goală încă.").small().color(theme::TEXT_DIM));
-        } else {
-            egui::ScrollArea::vertical()
-                .max_height(340.0)
-                .stick_to_bottom(true)
-                .id_salt("remote_server_console")
-                .show(ui, |ui| {
-                    for line in &view.log {
-                        ui.add(egui::Label::new(RichText::new(line).monospace().small().color(theme::LOG_INFO)).wrap());
+    match s.remote_tab {
+        1 => {
+            if can_files {
+                show_files(ui, s, host, server_id, &view);
+            } else if can_view {
+                ui.label(
+                    RichText::new("Nu ai permisiunea „Vede fișierele” de la gazdă. Cere-i să o bifeze pentru tine în fila Utilizatori a acestui server, pe panoul ei.")
+                        .small()
+                        .color(theme::TEXT_DIM),
+                );
+            } else {
+                ui.label(
+                    RichText::new("Gazda nu ți-a dat acces la acest server încă.")
+                        .small()
+                        .color(theme::TEXT_DIM),
+                );
+            }
+        }
+        2 => {
+            if !can_view {
+                ui.label(
+                    RichText::new("Gazda nu ți-a dat acces la acest server încă.")
+                        .small()
+                        .color(theme::TEXT_DIM),
+                );
+            } else if !view.players_loaded {
+                ui.label(
+                    RichText::new("Se încarcă listele de pe panoul gazdei…")
+                        .small()
+                        .color(theme::TEXT_DIM),
+                );
+            } else {
+                for (title, names) in [
+                    ("Operatori", &view.players_ops),
+                    ("Whitelist", &view.players_whitelist),
+                    ("Banați", &view.players_banned),
+                ] {
+                    ui.label(
+                        RichText::new(format!("{title} · {}", names.len()))
+                            .strong()
+                            .color(theme::TEXT),
+                    );
+                    if names.is_empty() {
+                        ui.label(RichText::new("Nimeni aici încă.").small().color(theme::TEXT_DIM));
+                    } else {
+                        for player in names {
+                            ui.label(RichText::new(player.as_str()).color(theme::TEXT));
+                        }
+                    }
+                    ui.add_space(8.0);
+                }
+                ui.label(
+                    RichText::new("Listele sunt citite de pe panoul gazdei; le administrează gazda.")
+                        .small()
+                        .color(theme::TEXT_FAINT),
+                );
+            }
+        }
+        _ => {
+            if can_view {
+                // Stat cards, like the local console page.
+                let uptime = view
+                    .uptime_secs
+                    .map(crate::ui::console::format_uptime)
+                    .unwrap_or_else(|| "—".to_string());
+                let cpu_text = if running {
+                    format!("{:.1}%", view.cpu_percent)
+                } else {
+                    "—".to_string()
+                };
+                let used_mb = view.ram_bytes as f32 / 1_048_576.0;
+                let ram_text = if running {
+                    format!("{used_mb:.0} / {ram_mb} MB")
+                } else {
+                    format!("— / {ram_mb} MB")
+                };
+                let java_text = if view.java_path.is_empty() {
+                    "—".to_string()
+                } else {
+                    view.java_path.clone()
+                };
+                let cards: [(&str, String, Option<f32>, egui::Color32); 7] = [
+                    ("STARE", status_text.to_string(), None, theme::status_color(status_enum)),
+                    ("FUNCȚIONARE", uptime, None, theme::TEXT_FAINT),
+                    (
+                        "PORT",
+                        if port > 0 { port.to_string() } else { "—".to_string() },
+                        None,
+                        theme::TEXT_FAINT,
+                    ),
+                    (
+                        "PROCESOR",
+                        cpu_text,
+                        running.then(|| (view.cpu_percent / 100.0).clamp(0.0, 1.0)),
+                        theme::GREEN,
+                    ),
+                    (
+                        "MEMORIE",
+                        ram_text,
+                        running.then(|| (used_mb / (ram_mb.max(1) as f32)).clamp(0.0, 1.0)),
+                        theme::ACCENT,
+                    ),
+                    ("DISC", "—".to_string(), None, theme::TEXT_FAINT),
+                    ("JAVA", java_text, None, theme::TEXT_FAINT),
+                ];
+                ui.columns(cards.len(), |columns| {
+                    for (column, (title, value, fraction, color)) in columns.iter_mut().zip(cards) {
+                        remote_info_card(column, title, &value, fraction, color);
                     }
                 });
-        }
-        ui.add_space(6.0);
-        if can_console {
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(command)
-                        .hint_text("Comandă pentru consolă")
-                        .desired_width(360.0),
-                );
-                if ui.button("Trimite").clicked() && !command.trim().is_empty() {
-                    remote_access::request(host, "say", server_id, command.trim());
-                    command.clear();
+                ui.add_space(6.0);
+
+                // Console filter row, like the local console.
+                let needle = s.remote_filter.trim().to_ascii_lowercase();
+                let warnings_only = s.remote_warnings_only;
+                let level_of = |line: &str| crate::ui::console::classify(line);
+                let visible = |line: &str| {
+                    let level = level_of(line);
+                    (!warnings_only
+                        || matches!(
+                            level,
+                            crate::ui::console::LogLevel::Warn | crate::ui::console::LogLevel::Error
+                        ))
+                        && (needle.is_empty() || line.to_ascii_lowercase().contains(&needle))
+                };
+                let visible_count = view.log.iter().filter(|line| visible(line)).count();
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut s.remote_filter)
+                            .hint_text("Caută în consolă…")
+                            .desired_width(240.0),
+                    );
+                    ui.checkbox(&mut s.remote_warnings_only, "Doar avertismente și erori");
+                    ui.label(
+                        RichText::new(format!("{visible_count} linii"))
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                });
+                ui.add_space(4.0);
+
+                egui::Frame::new()
+                    .fill(theme::BG_CONSOLE)
+                    .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(320.0)
+                            .stick_to_bottom(true)
+                            .id_salt("remote_server_console")
+                            .show(ui, |ui| {
+                                if view.log.is_empty() {
+                                    ui.label(
+                                        RichText::new("Ieșirea consolei va apărea aici.")
+                                            .small()
+                                            .color(theme::TEXT_FAINT),
+                                    );
+                                } else {
+                                    for line in &view.log {
+                                        if !visible(line) {
+                                            continue;
+                                        }
+                                        let level = level_of(line);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(line.as_str())
+                                                    .monospace()
+                                                    .small()
+                                                    .color(level.color()),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
+                                }
+                            });
+                    });
+
+                ui.add_space(6.0);
+                if can_console {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(command)
+                                .hint_text("Scrie o comandă, de exemplu: say salut")
+                                .desired_width(360.0),
+                        );
+                        if ui.button("Trimite").clicked() && !command.trim().is_empty() {
+                            remote_access::request(host, "say", server_id, command.trim());
+                            command.clear();
+                        }
+                    });
+                } else {
+                    ui.label(
+                        RichText::new("Poți vedea consola, dar gazda nu ți-a dat permisiunea „Trimite comenzi”.")
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
                 }
-            });
-        } else {
+            }
+
+            let answered = view
+                .last_ok
+                .map_or("niciodată".to_string(), |at| format!("acum {}s", at.elapsed().as_secs()));
+            ui.add_space(8.0);
             ui.label(
-                RichText::new("Poți vedea consola, dar gazda nu ți-a dat permisiunea „Trimite comenzi”.")
+                RichText::new(format!("Diagnostic · ultimul răspuns de la gazdă: {answered}"))
                     .small()
                     .color(theme::TEXT_DIM),
             );
         }
     }
-
-    let answered = view
-        .last_ok
-        .map_or("niciodată".to_string(), |at| format!("acum {}s", at.elapsed().as_secs()));
-    ui.add_space(8.0);
-    ui.label(
-        RichText::new(format!("Diagnostic · ultimul răspuns de la gazdă: {answered}"))
-            .small()
-            .color(theme::TEXT_DIM),
-    );
 }
 
 fn parent_of(path: &str) -> &str {
@@ -1078,7 +1189,7 @@ pub fn show_friend_guide(ui: &mut egui::Ui) -> GuideAction {
         ui.add_space(12.0);
 
         // Step 3: the hosts you added.
-        ui.label(RichText::new("3. Deschide serverele gazdei de aici.").strong().color(theme::TEXT));
+        ui.label(RichText::new("3. Deschide serverul gazdei.").strong().color(theme::TEXT));
         let hosts = remote_access::shared_panels();
         if hosts.is_empty() {
             ui.label(
@@ -1100,7 +1211,7 @@ pub fn show_friend_guide(ui: &mut egui::Ui) -> GuideAction {
                             .color(theme::RED),
                     );
                 }
-                if ui.button("Deschide serverele").clicked() {
+                if ui.button("Deschide serverul").clicked() {
                     action = GuideAction::Open(panel.host.clone());
                 }
             });
@@ -1111,11 +1222,4 @@ pub fn show_friend_guide(ui: &mut egui::Ui) -> GuideAction {
     });
 
     action
-}
-
-/// Selects a host on the remote page, so its servers are listed.
-pub fn select_host(host: &str) {
-    let mut s = state();
-    s.selected_host = Some(host.to_string());
-    s.selected_server = None;
 }

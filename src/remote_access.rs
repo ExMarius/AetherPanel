@@ -292,6 +292,26 @@ pub struct ServerInfo {
     pub id: String,
     pub name: String,
     pub status: String,
+    pub port: u16,
+    pub ram_mb: u64,
+    pub kind: String,
+    pub version: String,
+    pub published: bool,
+}
+
+/// Config facts about one server, as the host reports them (0/empty when unknown).
+fn config_facts(state: &HostServer) -> (u16, u64, String, String, bool, String) {
+    match &state.launch {
+        Some((_, cfg)) => (
+            cfg.port,
+            cfg.ram_mb,
+            cfg.server_type.label().to_string(),
+            cfg.mc_version.clone().unwrap_or_default(),
+            cfg.community_publish,
+            cfg.java_path.clone(),
+        ),
+        None => (0, 0, String::new(), String::new(), false, String::new()),
+    }
 }
 
 /// One row of the remote file browser.
@@ -323,6 +343,22 @@ pub struct View {
     pub open_file: Option<OpenFile>,
     pub servers: Vec<ServerInfo>,
     pub status: String,
+    /// Config facts of the open server (from status replies).
+    pub port: u16,
+    pub ram_mb: u64,
+    pub kind: String,
+    pub version: String,
+    pub published: bool,
+    pub java_path: String,
+    /// Last resource sample of the open server.
+    pub cpu_percent: f32,
+    pub ram_bytes: u64,
+    pub uptime_secs: Option<u64>,
+    /// Player lists read on the host (operator / whitelist / banned names).
+    pub players_ops: Vec<String>,
+    pub players_whitelist: Vec<String>,
+    pub players_banned: Vec<String>,
+    pub players_loaded: bool,
     pub log: Vec<String>,
     pub message: String,
     pub busy: bool,
@@ -347,6 +383,11 @@ struct HostServer {
     launch: Option<(PathBuf, ServerConfig)>,
     /// Modification time of the config file the launch config came from.
     config_stamp: Option<std::time::SystemTime>,
+    /// Last resource sample from the panel, for the friend's stat cards.
+    cpu_percent: f32,
+    ram_bytes: u64,
+    /// When the server last came online (uptime shown to friends).
+    started_at: Option<Instant>,
     log: VecDeque<String>,
 }
 
@@ -652,7 +693,28 @@ pub fn observe(event: &DaemonEvent) {
     match event {
         DaemonEvent::Status { id, status } => {
             if let Some(host) = lock(&HOST).as_mut() {
-                host.server(id).status = Some(*status);
+                let server = host.server(id);
+                server.status = Some(*status);
+                match status {
+                    ServerStatus::Online => {
+                        if server.started_at.is_none() {
+                            server.started_at = Some(Instant::now());
+                        }
+                    }
+                    ServerStatus::Offline => server.started_at = None,
+                    _ => {}
+                }
+            }
+        }
+        DaemonEvent::Resources {
+            id,
+            cpu_percent,
+            ram_bytes,
+        } => {
+            if let Some(host) = lock(&HOST).as_mut() {
+                let server = host.server(id);
+                server.cpu_percent = *cpu_percent;
+                server.ram_bytes = *ram_bytes;
             }
         }
         DaemonEvent::Log { id, line } => {
@@ -820,7 +882,17 @@ fn execute(guest: &Guest, request: &Value) -> Value {
                 .filter(|(id, _)| guest.can(id, Perm::View))
                 .map(|(id, state)| {
                     let name = if state.name.is_empty() { id } else { &state.name };
-                    json!({"id": id, "name": name, "status": state.status_label()})
+                    let (port, ram_mb, kind, version, published, _java) = config_facts(state);
+                    json!({
+                        "id": id,
+                        "name": name,
+                        "status": state.status_label(),
+                        "port": port,
+                        "ram_mb": ram_mb,
+                        "kind": kind,
+                        "version": version,
+                        "published": published,
+                    })
                 })
                 .collect();
             // No "perms" here: the list says nothing about the open server,
@@ -838,12 +910,52 @@ fn execute(guest: &Guest, request: &Value) -> Value {
             };
             let skip = state.log.len().saturating_sub(LOG_SENT);
             let log: Vec<&String> = state.log.iter().skip(skip).collect();
+            let (port, ram_mb, kind, version, published, java_path) = config_facts(state);
             json!({
                 "ok": true,
                 "perms": keys(&perms),
                 "message": "",
                 "status": state.status_label(),
                 "log": log,
+                "port": port,
+                "ram_mb": ram_mb,
+                "kind": kind,
+                "version": version,
+                "published": published,
+                "java_path": java_path,
+                "cpu_percent": state.cpu_percent,
+                "ram_bytes": state.ram_bytes,
+                "uptime_secs": state.started_at.map(|at| at.elapsed().as_secs()),
+            })
+        }
+        "players" => {
+            let perms = guest.perms_for(&server);
+            if !perms.contains(&Perm::View) {
+                return failure("Server necunoscut sau fără acces pe panoul gazdei.");
+            }
+            let Some(state) = host.servers.get(&server) else {
+                return failure("Server necunoscut sau fără acces pe panoul gazdei.");
+            };
+            let Some(dir) = state
+                .dir
+                .clone()
+                .or_else(|| state.launch.as_ref().map(|(dir, _)| dir.clone()))
+            else {
+                return failure("Panoul gazdei nu cunoaște încă folderul serverului.");
+            };
+            let lists = crate::players::PlayerLists::load(&dir);
+            let names = |entries: &[crate::players::PlayerEntry]| -> Vec<&str> {
+                entries.iter().map(|entry| entry.name.as_str()).collect()
+            };
+            json!({
+                "ok": true,
+                "perms": keys(&perms),
+                "message": "",
+                "players": {
+                    "ops": names(&lists.ops),
+                    "whitelist": names(&lists.whitelist),
+                    "banned": names(&lists.banned),
+                },
             })
         }
         "start" | "restart" | "stop" | "kill" | "say" => {
@@ -1177,7 +1289,7 @@ pub fn request_with(host: &str, action: &str, server: &str, extra: Value) {
             return;
         };
         let view = guest.views.entry(host.to_string()).or_default();
-        let is_poll = matches!(action, "list" | "status" | "files_list");
+        let is_poll = matches!(action, "list" | "status" | "files_list" | "players");
         if is_poll && view.busy {
             return;
         }
@@ -1269,7 +1381,28 @@ fn parse_server(value: &Value) -> Option<ServerInfo> {
     let id = value.get("id")?.as_str()?.to_string();
     let name = value.get("name").and_then(Value::as_str).unwrap_or(id.as_str()).to_string();
     let status = value.get("status").and_then(Value::as_str).unwrap_or("Offline").to_string();
-    Some(ServerInfo { id, name, status })
+    Some(ServerInfo {
+        id,
+        name,
+        status,
+        port: value.get("port").and_then(Value::as_u64).unwrap_or(0) as u16,
+        ram_mb: value.get("ram_mb").and_then(Value::as_u64).unwrap_or(0),
+        kind: value.get("kind").and_then(Value::as_str).unwrap_or("").to_string(),
+        version: value.get("version").and_then(Value::as_str).unwrap_or("").to_string(),
+        published: value.get("published").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+fn player_names(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn apply_reply(host: &str, elapsed: Duration, result: Result<(usize, Value)>) {
@@ -1323,6 +1456,37 @@ fn apply_reply(host: &str, elapsed: Duration, result: Result<(usize, Value)>) {
                 if let Some(log) = reply.get("log").and_then(Value::as_array) {
                     view.log = log.iter().filter_map(|line| line.as_str().map(str::to_string)).collect();
                 }
+                if let Some(players) = reply.get("players") {
+                    view.players_ops = player_names(players.get("ops"));
+                    view.players_whitelist = player_names(players.get("whitelist"));
+                    view.players_banned = player_names(players.get("banned"));
+                    view.players_loaded = true;
+                }
+                if let Some(port) = reply.get("port").and_then(Value::as_u64) {
+                    view.port = port as u16;
+                }
+                if let Some(ram_mb) = reply.get("ram_mb").and_then(Value::as_u64) {
+                    view.ram_mb = ram_mb;
+                }
+                if let Some(kind) = reply.get("kind").and_then(Value::as_str) {
+                    view.kind = kind.to_string();
+                }
+                if let Some(version) = reply.get("version").and_then(Value::as_str) {
+                    view.version = version.to_string();
+                }
+                if let Some(published) = reply.get("published").and_then(Value::as_bool) {
+                    view.published = published;
+                }
+                if let Some(java_path) = reply.get("java_path").and_then(Value::as_str) {
+                    view.java_path = java_path.to_string();
+                }
+                if let Some(cpu) = reply.get("cpu_percent").and_then(Value::as_f64) {
+                    view.cpu_percent = cpu as f32;
+                }
+                if let Some(ram_bytes) = reply.get("ram_bytes").and_then(Value::as_u64) {
+                    view.ram_bytes = ram_bytes;
+                }
+                view.uptime_secs = reply.get("uptime_secs").and_then(Value::as_u64);
             } else {
                 view.message = reply.get("error").and_then(Value::as_str).unwrap_or("error").to_string();
             }
@@ -1681,5 +1845,44 @@ last_seen: 0,
         }
         *super::lock(&super::HOST) = None;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn status_reply_fills_details_and_players() {
+        let host = "bb".repeat(32);
+        let state = super::GuestState {
+            identity: crate::nostr_publish::Identity::generate().unwrap(),
+            store: std::path::PathBuf::from("."),
+            shared: vec![super::SharedPanel {
+                label: "host".to_string(),
+                host: host.clone(),
+                secret: String::new(),
+                key_mode: true,
+                counter: 0,
+            }],
+            views: std::collections::HashMap::new(),
+            pending: std::collections::HashMap::new(),
+            relays: Vec::new(),
+        };
+        *super::lock(&super::GUEST) = Some(state);
+        let reply = serde_json::json!({
+            "ok": true, "perms": ["view", "power"], "status": "Online", "log": ["line"],
+            "port": 25565, "ram_mb": 2048, "kind": "Paper", "version": "1.21",
+            "published": true, "java_path": "java", "cpu_percent": 12.5,
+            "ram_bytes": 1048576, "uptime_secs": 65,
+            "players": {"ops": ["Ion"], "whitelist": [], "banned": ["Gica"]},
+        });
+        super::apply_reply(&host, std::time::Duration::from_millis(3), Ok((1, reply)));
+        let view = super::view(&host);
+        assert_eq!(view.perms, vec!["view".to_string(), "power".to_string()]);
+        assert_eq!(view.port, 25565);
+        assert_eq!(view.ram_mb, 2048);
+        assert_eq!(view.kind, "Paper");
+        assert!(view.published);
+        assert_eq!(view.uptime_secs, Some(65));
+        assert_eq!(view.players_ops, vec!["Ion".to_string()]);
+        assert_eq!(view.players_banned, vec!["Gica".to_string()]);
+        assert!(view.players_loaded);
+        *super::lock(&super::GUEST) = None;
     }
 }
