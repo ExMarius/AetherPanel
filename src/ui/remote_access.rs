@@ -807,13 +807,14 @@ pub fn show_server_users(ui: &mut egui::Ui, server_id: &str, server_name: &str) 
     let s = &mut *guard;
     let servers = vec![(server_id.to_string(), server_name.to_string())];
 
-    ui.label(RichText::new(format!("Users of {server_name}")).strong().color(theme::TEXT));
-    ui.label(
-        RichText::new("Friends get only what you tick here. A name or nickname gives no rights. Every request is checked and written to the journal.")
-            .small()
-            .color(theme::TEXT_DIM),
+    theme::tab_toolbar(
+        ui,
+        "Utilizatori",
+        &format!(
+            "Prietenii primesc doar ce bifezi aici, pentru „{server_name}”. Numele nu dă niciun drept; fiecare cerere este verificată și notată în jurnal."
+        ),
+        |_| {},
     );
-    ui.add_space(6.0);
 
     ui.label(RichText::new("Codul tău de prieten").color(theme::TEXT));
     match remote_access::my_friend_code() {
@@ -833,7 +834,7 @@ pub fn show_server_users(ui: &mut egui::Ui, server_id: &str, server_name: &str) 
         ); }
     };
     ui.label(
-        RichText::new("Send this code to a friend. They add it on their side and send you theirs.")
+        RichText::new("Trimite acest cod unui prieten. El îl adaugă la el și îți trimite codul lui.")
             .small()
             .color(theme::TEXT_DIM),
     );
@@ -900,13 +901,13 @@ pub fn show_server_users(ui: &mut egui::Ui, server_id: &str, server_name: &str) 
     }
 
     ui.add_space(8.0);
-    ui.label(RichText::new("Who has access here").color(theme::TEXT));
+    ui.label(RichText::new("Cine are acces aici").color(theme::TEXT));
     let people: Vec<Guest> = remote_access::guests()
         .into_iter()
         .filter(|guest| guest.role.is_some() || guest.grants.iter().any(|grant| grant.server == server_id))
         .collect();
     if people.is_empty() {
-        ui.label(RichText::new("Nobody has access to this server yet.").small().color(theme::TEXT_DIM));
+        ui.label(RichText::new("Nimeni nu are acces la acest server încă.").small().color(theme::TEXT_DIM));
     }
     for guest in people {
         let tag = if guest.friend_key.is_some() { "prieten" } else { "invitație veche" };
@@ -920,7 +921,7 @@ pub fn show_server_users(ui: &mut egui::Ui, server_id: &str, server_name: &str) 
                 if ui.small_button("Modifică").clicked() {
                     s.users_editing = Some((guest.id.clone(), grid_from_guest(&guest, &servers)));
                 }
-                if ui.small_button("Remove from this server").clicked() {
+                if ui.small_button("Scoate de pe server").clicked() {
                     let kept: Vec<Grant> = guest.grants.iter().filter(|grant| grant.server != server_id).cloned().collect();
                     match remote_access::set_grants(&guest.id, kept) {
                         Ok(()) => s.users_error.clear(),

@@ -30,25 +30,25 @@ pub fn show(
     let online = server.status == ServerStatus::Online;
     let mut commands: Vec<String> = Vec::new();
 
-    ui.label(RichText::new("Players").size(18.0).strong().color(theme::TEXT));
-    ui.label(
-        RichText::new(if online {
-            "Changes are sent to the running server, which saves them to the lists below."
+    theme::tab_toolbar(
+        ui,
+        "Jucători",
+        if online {
+            "Modificările sunt trimise serverului pornit, care le salvează în listele de mai jos."
         } else {
-            "Start the server to change players. The lists below are read from the server folder."
-        })
-        .small()
-        .color(theme::TEXT_DIM),
+            "Pornește serverul ca să modifici jucători. Listele de mai jos sunt citite din folderul serverului."
+        },
+        |_| {},
     );
     if let Some(err) = &server.players.error {
         ui.label(RichText::new(err).small().color(theme::LOG_WARN));
+        ui.add_space(6.0);
     }
-    ui.add_space(8.0);
 
     let name_id = ui.id().with("player_name");
     let mut name: String = ui.data_mut(|d| d.get_temp::<String>(name_id).unwrap_or_default());
-    ui.horizontal(|ui| {
-        ui.label("Player name");
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Numele jucătorului").color(theme::TEXT_DIM));
         ui.add(
             egui::TextEdit::singleline(&mut name)
                 .desired_width(220.0)
@@ -59,17 +59,16 @@ pub fn show(
     let name_ok = players::valid_name(name.trim());
     if !name.trim().is_empty() && !name_ok {
         ui.label(
-            RichText::new("3 to 16 letters, digits or underscore.")
+            RichText::new("3 până la 16 litere, cifre sau liniuță joasă (_).")
                 .small()
                 .color(theme::LOG_WARN),
         );
     }
 
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for kind in ListKind::ALL {
             let enabled = online && name_ok;
-            if ui
-                .add_enabled(enabled, egui::Button::new(kind.add_label()))
+            if theme::small_secondary_button(ui, RichText::new(add_label_ro(kind)), enabled)
                 .clicked()
             {
                 commands.push(format!("{} {}", kind.add_command(), name.trim()));
@@ -80,26 +79,29 @@ pub fn show(
 
     for kind in ListKind::ALL {
         let entries = server.players.get(kind);
-        ui.label(
-            RichText::new(format!("{} ({})", kind.title(), entries.len()))
-                .strong()
-                .color(theme::TEXT),
-        );
+        theme::section_label(ui, title_ro(kind), Some(entries.len()));
+        ui.add_space(4.0);
         if entries.is_empty() {
-            ui.label(RichText::new("None.").small().color(theme::TEXT_FAINT));
+            ui.label(
+                RichText::new("Niciun jucător în listă.").small().color(theme::TEXT_FAINT),
+            );
         }
         for entry in entries {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&entry.name).color(theme::TEXT));
-                if ui
-                    .add_enabled(online, egui::Button::new(kind.remove_label()).small())
-                    .clicked()
-                {
-                    commands.push(format!("{} {}", kind.remove_command(), entry.name));
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if theme::small_danger_button(ui, RichText::new("Elimină"), online).clicked()
+                    {
+                        commands.push(format!(
+                            "{} {}",
+                            kind.remove_command(),
+                            entry.name
+                        ));
+                    }
+                });
             });
         }
-        ui.add_space(8.0);
+        ui.add_space(10.0);
     }
 
     for line in commands {
@@ -107,5 +109,23 @@ pub fn show(
             id: server.id.clone(),
             line,
         });
+    }
+}
+
+/// Romanian titles of the three lists (display only; commands stay as they are).
+fn title_ro(kind: ListKind) -> &'static str {
+    match kind {
+        ListKind::Ops => "Operatori",
+        ListKind::Whitelist => "Listă albă",
+        ListKind::Banned => "Jucători interziși",
+    }
+}
+
+/// Romanian short labels for the add buttons.
+fn add_label_ro(kind: ListKind) -> &'static str {
+    match kind {
+        ListKind::Ops => "+ Operator",
+        ListKind::Whitelist => "+ Pe lista albă",
+        ListKind::Banned => "+ Interzis",
     }
 }

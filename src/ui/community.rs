@@ -13,24 +13,17 @@ pub fn show(
     server: &mut ServerUi,
     cmd_tx: &tokio::sync::mpsc::UnboundedSender<UiCommand>,
 ) {
-    ui.label(
-        RichText::new("Community")
-            .size(18.0)
-            .strong()
-            .color(theme::TEXT),
+    theme::tab_toolbar(
+        ui,
+        "Comunitate",
+        "Listarea publică este oprită implicit. Pornește-o ca să arăți acest server altor utilizatori AetherPanel.",
+        |_| {},
     );
-    ui.add_space(4.0);
-    ui.label(
-        RichText::new("Public listing is off by default. Turn it on to show this server to other AetherPanel users.")
-            .small()
-            .color(theme::TEXT_DIM),
-    );
-    ui.add_space(8.0);
     show_friend_servers(ui);
 
     let mut publish = server.config.community_publish;
     if ui
-        .checkbox(&mut publish, "List this server publicly for AetherPanel users")
+        .checkbox(&mut publish, "Listează acest server public pentru utilizatorii AetherPanel")
         .changed()
     {
         server.config.community_publish = publish;
@@ -44,7 +37,7 @@ pub fn show(
 
     if server.status != ServerStatus::Online {
         ui.label(
-            RichText::new("Start the server to list it publicly.")
+            RichText::new("Pornește serverul ca să-l listezi public.")
                 .small()
                 .color(theme::TEXT_DIM),
         );
@@ -54,14 +47,14 @@ pub fn show(
 /// Lists servers announced by other AetherPanel installations that are online now.
 fn show_friend_servers(ui: &mut egui::Ui) {
     ui.label(
-        RichText::new("Servers from other AetherPanel users")
+        RichText::new("Servere de la alți utilizatori AetherPanel")
             .strong()
             .color(theme::TEXT),
     );
     let servers = crate::remote_directory::online_servers();
     if servers.is_empty() {
         ui.label(
-            RichText::new("No shared server is online right now. A closed panel disappears from this list.")
+            RichText::new("Niciun server partajat nu este online acum. Un panou închis dispare din listă.")
                 .small()
                 .color(theme::TEXT_DIM),
         );

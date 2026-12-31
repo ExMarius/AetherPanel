@@ -14,8 +14,12 @@ pub fn settings(
     server: &mut ServerUi,
     cmd_tx: &tokio::sync::mpsc::UnboundedSender<UiCommand>,
 ) {
-    ui.label(RichText::new("Settings").size(18.0).strong().color(theme::TEXT));
-    ui.add_space(6.0);
+    theme::tab_toolbar(
+        ui,
+        "Setări",
+        "Numele serverului și ștergerea lui.",
+        |_| {},
+    );
     if server.settings_name.is_empty() {
         server.settings_name = server.config.name.clone();
     }
@@ -25,10 +29,10 @@ pub fn settings(
         ui.set_max_width(680.0);
         theme::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("Server name").strong().color(theme::TEXT));
+            ui.label(RichText::new("Numele serverului").strong().color(theme::TEXT));
             ui.label(
                 RichText::new(
-                    "Changes the name only. Backups, permissions and the server folder stay the same.",
+                    "Schimbă doar numele. Copiile de rezervă, permisiunile și folderul serverului rămân la fel.",
                 )
                 .small()
                 .color(theme::TEXT_DIM),
@@ -37,12 +41,12 @@ pub fn settings(
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut server.settings_name)
-                        .hint_text("Server name")
+                        .hint_text("Numele serverului")
                         .desired_width(320.0),
                 );
                 let name = server.settings_name.trim().to_string();
                 let can_rename = !name.is_empty() && name != server.config.name;
-                if ui.add_enabled(can_rename, egui::Button::new("Rename")).clicked() {
+                if ui.add_enabled(can_rename, egui::Button::new("Redenumește")).clicked() {
                     server.config.name = name.clone();
                     let _ = cmd_tx.send(UiCommand::RenameServer {
                         id: server.id.clone(),
@@ -57,20 +61,20 @@ pub fn settings(
 
         theme::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("Delete server").strong().color(theme::RED));
+            ui.label(RichText::new("Șterge serverul").strong().color(theme::RED));
             ui.label(
                 RichText::new(
-                    "Deleting removes the server folder. It is possible only when the server is stopped. Only the host can delete it; guests cannot.",
+                    "Ștergerea îndepărtează folderul serverului. Este posibilă doar când serverul este oprit. Doar gazda poate șterge; invitații nu pot.",
                 )
                 .small()
                 .color(theme::TEXT_DIM),
             );
             ui.add_space(6.0);
-            ui.checkbox(&mut server.keep_backups, "Keep the backups of this server");
+            ui.checkbox(&mut server.keep_backups, "Păstrează copiile de rezervă ale acestui server");
             ui.add_space(6.0);
             if running {
                 ui.label(
-                    RichText::new("Stop the server first.")
+                    RichText::new("Oprește mai întâi serverul.")
                         .small()
                         .color(theme::AMBER),
                 );
@@ -79,7 +83,7 @@ pub fn settings(
                 ui.add_enabled(
                     !running,
                     egui::TextEdit::singleline(&mut server.delete_confirm)
-                        .hint_text(format!("Type \"{}\" to confirm", server.config.name))
+                        .hint_text(format!("Scrie „{}” ca să confirmi", server.config.name))
                         .desired_width(320.0),
                 );
                 let confirmed = server.delete_confirm.trim() == server.config.name.trim()
@@ -88,7 +92,7 @@ pub fn settings(
                 if ui
                     .add_enabled(
                         can_delete,
-                        egui::Button::new(RichText::new("Delete server").color(egui::Color32::WHITE))
+                        egui::Button::new(RichText::new("Șterge serverul").color(egui::Color32::WHITE))
                             .fill(theme::RED),
                     )
                     .clicked()
@@ -120,46 +124,52 @@ pub fn backups(
     }
     let running = server.status != ServerStatus::Offline;
 
-    ui.label(RichText::new("Backups").size(18.0).strong().color(theme::TEXT));
-    ui.label(
-        RichText::new(format!(
-            "Zip copies of the server folder. The last {} are kept.",
+    let mut create_backup = false;
+    let mut refresh_backups = false;
+    theme::tab_toolbar(
+        ui,
+        "Backup-uri",
+        &format!(
+            "Copii zip ale folderului serverului. Se păstrează ultimele {}."
+            ,
             crate::backups::MAX_BACKUPS
-        ))
-        .small()
-        .color(theme::TEXT_DIM),
-    );
-    ui.add_space(8.0);
-
-    ui.horizontal(|ui| {
-        if ui
-            .add_enabled(
+        ),
+        |ui| {
+            if theme::small_secondary_button(ui, RichText::new("Actualizează"), true).clicked() {
+                refresh_backups = true;
+            }
+            if theme::small_primary_button(
+                ui,
+                RichText::new("+ Copie nouă"),
                 !running && !server.backup_busy,
-                egui::Button::new(RichText::new("Create backup").color(eframe::egui::Color32::WHITE)).fill(theme::ACCENT),
             )
-            .on_disabled_hover_text("Stop the server first.")
+            .on_disabled_hover_text("Oprește mai întâi serverul.")
             .clicked()
-        {
-            server.backup_busy = true;
-            server.backup_error = None;
-            let _ = cmd_tx.send(UiCommand::CreateBackup {
-                id: server.id.clone(),
-                dir: server.dir.clone(),
-            });
-        }
-        if ui.button("Refresh").clicked() {
-            let _ = cmd_tx.send(UiCommand::ListBackups {
-                id: server.id.clone(),
-                dir: server.dir.clone(),
-            });
-        }
-        if server.backup_busy {
-            ui.spinner();
-        }
-    });
+            {
+                create_backup = true;
+            }
+            if server.backup_busy {
+                ui.spinner();
+            }
+        },
+    );
+    if create_backup {
+        server.backup_busy = true;
+        server.backup_error = None;
+        let _ = cmd_tx.send(UiCommand::CreateBackup {
+            id: server.id.clone(),
+            dir: server.dir.clone(),
+        });
+    }
+    if refresh_backups {
+        let _ = cmd_tx.send(UiCommand::ListBackups {
+            id: server.id.clone(),
+            dir: server.dir.clone(),
+        });
+    }
     if running {
         ui.label(
-            RichText::new("The server is running. Stop it to create or restore a backup.")
+            RichText::new("Serverul este pornit. Oprește-l ca să creezi sau să restabilești o copie.")
                 .small()
                 .color(theme::TEXT_FAINT),
         );
@@ -170,18 +180,14 @@ pub fn backups(
     ui.add_space(8.0);
 
     if server.backups.is_empty() {
-        ui.label(RichText::new("No backups yet.").small().color(theme::TEXT_FAINT));
+        ui.label(RichText::new("Nicio copie de rezervă încă.").small().color(theme::TEXT_FAINT));
         return;
     }
 
     let backups = server.backups.clone();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         for backup in backups {
-            egui::Frame::new()
-                .fill(theme::BG_CARD)
-                .corner_radius(eframe::egui::CornerRadius::same(6))
-                .inner_margin(eframe::egui::Margin::symmetric(10, 6))
-                .show(ui, |ui| {
+            theme::card_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&backup.name).color(theme::TEXT));
@@ -191,9 +197,12 @@ pub fn backups(
                                 .color(theme::TEXT_DIM),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add_enabled(!server.backup_busy, egui::Button::new("Delete").small())
-                                .clicked()
+                            if theme::small_danger_button(
+                                ui,
+                                RichText::new("Șterge"),
+                                !server.backup_busy,
+                            )
+                            .clicked()
                             {
                                 server.backup_busy = true;
                                 let _ = cmd_tx.send(UiCommand::DeleteBackup {
@@ -203,15 +212,12 @@ pub fn backups(
                                 });
                             }
                             if server.pending_restore.as_deref() == Some(backup.name.as_str()) {
-                                if ui
-                                    .add_enabled(
-                                        !running && !server.backup_busy,
-                                        egui::Button::new(
-                                            RichText::new("Confirm restore").color(theme::LOG_ERROR),
-                                        )
-                                        .small(),
-                                    )
-                                    .clicked()
+                                if theme::small_danger_button(
+                                    ui,
+                                    RichText::new("Confirmă restabilirea"),
+                                    !running && !server.backup_busy,
+                                )
+                                .clicked()
                                 {
                                     server.backup_busy = true;
                                     server.pending_restore = None;
@@ -221,13 +227,16 @@ pub fn backups(
                                         name: backup.name.clone(),
                                     });
                                 }
-                                if ui.small_button("Cancel").clicked() {
+                                if ui.small_button("Anulează").clicked() {
                                     server.pending_restore = None;
                                 }
-                            } else if ui
-                                .add_enabled(!running && !server.backup_busy, egui::Button::new("Restore").small())
-                                .on_disabled_hover_text("Stop the server first.")
-                                .clicked()
+                            } else if theme::small_secondary_button(
+                                ui,
+                                RichText::new("Restabilește"),
+                                !running && !server.backup_busy,
+                            )
+                            .on_disabled_hover_text("Oprește mai întâi serverul.")
+                            .clicked()
                             {
                                 server.pending_restore = Some(backup.name.clone());
                             }
@@ -311,8 +320,21 @@ pub fn startup(
     server: &mut ServerUi,
     cmd_tx: &tokio::sync::mpsc::UnboundedSender<UiCommand>,
 ) {
-    ui.label(RichText::new("Startup").size(18.0).strong().color(theme::TEXT));
-    ui.add_space(6.0);
+    let mut save = false;
+    let mut reset = false;
+    theme::tab_toolbar(
+        ui,
+        "Pornire",
+        "Setările se salvează în server.toml și se aplică la următoarea pornire.",
+        |ui| {
+            if theme::small_secondary_button(ui, RichText::new("Resetează"), true).clicked() {
+                reset = true;
+            }
+            if theme::small_primary_button(ui, RichText::new("Salvează"), true).clicked() {
+                save = true;
+            }
+        },
+    );
 
     let mut form = server
         .startup_form
@@ -320,52 +342,33 @@ pub fn startup(
         .unwrap_or_else(|| StartupForm::from_config(&server.config));
 
     egui::Grid::new("startup_grid").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-        ui.label(RichText::new("Java").color(theme::TEXT_DIM));
+        ui.label(RichText::new("Cale Java").color(theme::TEXT_DIM));
         ui.add(egui::TextEdit::singleline(&mut form.java_path).desired_width(380.0));
         ui.end_row();
-        ui.label(RichText::new("Memory (MB)").color(theme::TEXT_DIM));
+        ui.label(RichText::new("Memorie (MB)").color(theme::TEXT_DIM));
         ui.add(egui::TextEdit::singleline(&mut form.ram_mb).desired_width(120.0));
         ui.end_row();
-        ui.label(RichText::new("Server JAR").color(theme::TEXT_DIM));
+        ui.label(RichText::new("Fișier JAR al serverului").color(theme::TEXT_DIM));
         ui.add(egui::TextEdit::singleline(&mut form.jar_file).desired_width(260.0));
         ui.end_row();
         ui.label(RichText::new("Port").color(theme::TEXT_DIM));
         ui.add(egui::TextEdit::singleline(&mut form.port).desired_width(120.0));
         ui.end_row();
-        ui.label(RichText::new("Aikar flags").color(theme::TEXT_DIM));
-        ui.checkbox(&mut form.aikar_flags, "Use Aikar's JVM flags");
+        ui.label(RichText::new("Indicatori Aikar").color(theme::TEXT_DIM));
+        ui.checkbox(&mut form.aikar_flags, "Folosește indicatorii JVM Aikar");
         ui.end_row();
-        ui.label(RichText::new("Extra arguments").color(theme::TEXT_DIM));
+        ui.label(RichText::new("Argumente suplimentare").color(theme::TEXT_DIM));
         ui.add(
             egui::TextEdit::singleline(&mut form.extra_args)
-                .hint_text("separated by spaces")
+                .hint_text("separate prin spațiu")
                 .desired_width(380.0),
         );
         ui.end_row();
     });
 
-    ui.add_space(8.0);
-    let mut save = false;
-    let mut reset = false;
-    ui.horizontal(|ui| {
-        if ui
-            .add(egui::Button::new(RichText::new("Save").color(eframe::egui::Color32::WHITE)).fill(theme::ACCENT))
-            .clicked()
-        {
-            save = true;
-        }
-        if ui.button("Reset").clicked() {
-            reset = true;
-        }
-    });
     if let Some(error) = &form.error {
         ui.label(RichText::new(error).small().color(theme::LOG_ERROR));
     }
-    ui.label(
-        RichText::new("Saved to server.toml in the server folder. Restart the server to apply.")
-            .small()
-            .color(theme::TEXT_FAINT),
-    );
 
     if reset {
         form = StartupForm::from_config(&server.config);
@@ -375,7 +378,7 @@ pub fn startup(
             Ok(config) => {
                 form.error = None;
                 server.config = config.clone();
-                server.record("Startup settings saved");
+                server.record("Setări de pornire salvate");
                 let _ = cmd_tx.send(UiCommand::SaveStartup {
                     id: server.id.clone(),
                     dir: server.dir.clone(),
@@ -391,10 +394,14 @@ pub fn startup(
 
 /// Recent events of the server, newest first.
 pub fn activity(ui: &mut egui::Ui, server: &ServerUi) {
-    ui.label(RichText::new("Activity").size(18.0).strong().color(theme::TEXT));
-    ui.add_space(6.0);
+    theme::tab_toolbar(
+        ui,
+        "Activitate",
+        "Evenimentele recente ale serverului, cele mai noi primele.",
+        |_| {},
+    );
     if server.activity.is_empty() {
-        ui.label(RichText::new("No activity yet.").small().color(theme::TEXT_FAINT));
+        ui.label(RichText::new("Nicio activitate încă.").small().color(theme::TEXT_FAINT));
         return;
     }
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {

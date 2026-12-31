@@ -220,6 +220,71 @@ pub fn ghost_button(ui: &mut egui::Ui, label: RichText) -> bool {
         .clicked()
 }
 
+/// Compact toolbar button (28 px high) so every page's top row lines up.
+/// Returns the response, so callers can add hover texts.
+pub fn small_primary_button(ui: &mut egui::Ui, label: RichText, enabled: bool) -> egui::Response {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(label.small().strong().color(Color32::WHITE))
+            .fill(ACCENT)
+            .min_size(egui::vec2(0.0, 28.0)),
+    )
+}
+
+/// Compact secondary toolbar button.
+pub fn small_secondary_button(ui: &mut egui::Ui, label: RichText, enabled: bool) -> egui::Response {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(label.small().color(TEXT))
+            .fill(BG_CARD)
+            .min_size(egui::vec2(0.0, 28.0)),
+    )
+}
+
+/// Compact destructive toolbar button.
+pub fn small_danger_button(ui: &mut egui::Ui, label: RichText, enabled: bool) -> egui::Response {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(label.small().color(LOG_ERROR))
+            .fill(Color32::from_rgba_unmultiplied(239, 68, 68, 30))
+            .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(239, 68, 68, 110)))
+            .min_size(egui::vec2(0.0, 28.0)),
+    )
+}
+
+/// Compact borderless button for row actions.
+pub fn small_ghost_button(ui: &mut egui::Ui, label: RichText, enabled: bool) -> egui::Response {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(label.small().color(TEXT_DIM))
+            .frame(false)
+            .min_size(egui::vec2(0.0, 28.0)),
+    )
+}
+
+/// The first row of every server tab, Pterodactyl-style: the page title and
+/// one short explanation on the left, the page actions pinned on the right,
+/// all at the same height on every tab. `actions` runs right-to-left, so
+/// add the most important action last (it ends up leftmost of the group).
+pub fn tab_toolbar(
+    ui: &mut egui::Ui,
+    title: &str,
+    subtitle: &str,
+    actions: impl FnOnce(&mut egui::Ui),
+) {
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.set_max_width((ui.available_width() - 340.0).max(220.0));
+            ui.label(RichText::new(title).size(16.0).strong().color(TEXT));
+            if !subtitle.is_empty() {
+                ui.add(egui::Label::new(RichText::new(subtitle).small().color(TEXT_DIM)).wrap());
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
+    });
+    ui.add_space(10.0);
+}
+
 /// Compact pill used for counts, names and short states.
 pub fn chip(ui: &mut egui::Ui, text: &str, accent: bool) {
     let fill = if accent { ACCENT_SOFT } else { BG_CARD_HOVER };

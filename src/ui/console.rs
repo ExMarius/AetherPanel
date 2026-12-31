@@ -116,8 +116,8 @@ pub fn page(ui: &mut egui::Ui, server: &mut ServerUi, cmd_tx: &UnboundedSender<U
     let ram_max = (server.config.ram_mb as f32)
         .max(server.ram_history.iter().copied().fold(1.0, f32::max));
     ui.horizontal(|ui| {
-        chart(ui, "CPU", &server.cpu_history, 100.0, "%", theme::GREEN, chart_width);
-        chart(ui, "RAM", &server.ram_history, ram_max, "MB", theme::ACCENT, chart_width);
+        chart(ui, "Procesor", &server.cpu_history, 100.0, "%", theme::GREEN, chart_width);
+        chart(ui, "Memorie", &server.ram_history, ram_max, "MB", theme::ACCENT, chart_width);
     });
 }
 
@@ -140,27 +140,27 @@ fn stat_row(ui: &mut egui::Ui, server: &ServerUi) {
     // Measured in the background; shows "calculating…" until the first result.
     let disk = match server.disk_bytes {
         Some(bytes) => crate::files::format_size(bytes),
-        None => "calculating…".to_string(),
+        None => "se calculează…".to_string(),
     };
     let port = server.config.port.to_string();
 
     let cards: [(&str, String, Option<f32>, Color32); 7] = [
-        ("STATUS", server.status.label().to_string(), None, theme::status_color(server.status)),
-        ("UPTIME", uptime, None, theme::TEXT_FAINT),
+        ("STARE", theme::status_label_ro(server.status).to_string(), None, theme::status_color(server.status)),
+        ("FUNCȚIONARE", uptime, None, theme::TEXT_FAINT),
         ("PORT", port, None, theme::TEXT_FAINT),
         (
-            "CPU",
+            "PROCESOR",
             cpu,
             running.then(|| (server.cpu_percent / 100.0).clamp(0.0, 1.0)),
             theme::GREEN,
         ),
         (
-            "RAM",
+            "MEMORIE",
             ram,
             running.then(|| (ram_mb / allocated).clamp(0.0, 1.0)),
             theme::ACCENT,
         ),
-        ("DISK", disk, None, theme::TEXT_FAINT),
+        ("DISC", disk, None, theme::TEXT_FAINT),
         ("JAVA", server.config.java_path.clone(), None, theme::TEXT_FAINT),
     ];
     ui.columns(cards.len(), |columns| {
@@ -252,12 +252,12 @@ pub fn show(
     ui.horizontal(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut server.console_filter)
-                .hint_text("Filter lines")
+                .hint_text("Caută în consolă…")
                 .desired_width(240.0),
         );
-        ui.checkbox(&mut server.console_warnings_only, "Only warnings and errors");
+        ui.checkbox(&mut server.console_warnings_only, "Doar avertismente și erori");
         ui.label(
-            RichText::new(format!("{} lines", server.logs.len()))
+            RichText::new(format!("{} linii", server.logs.len()))
                 .small()
                 .color(theme::TEXT_DIM),
         );
@@ -280,7 +280,7 @@ pub fn show(
         if server.logs.is_empty() {
             ui.centered_and_justified(|ui| {
                 ui.label(
-                    RichText::new("Console output will appear here.")
+                    RichText::new("Ieșirea consolei va apărea aici.")
                         .small()
                         .color(theme::TEXT_FAINT),
                 );
@@ -296,7 +296,7 @@ pub fn show(
             if visible.is_empty() {
                 ui.centered_and_justified(|ui| {
                     ui.label(
-                        RichText::new("No lines match the filter.")
+                        RichText::new("Nicio linie nu se potrivește filtrului.")
                             .small()
                             .color(theme::TEXT_FAINT),
                     );
@@ -379,11 +379,11 @@ pub fn show(
             }
         }
 
-        let buttons_width = 138.0;
+        let buttons_width = 182.0;
         let edit_width = (ui.available_width() - buttons_width).max(120.0);
 
         let edit = egui::TextEdit::singleline(&mut server.input)
-            .hint_text("Send a command, e.g. say hello or stop")
+            .hint_text("Scrie o comandă, de exemplu: say salut")
             .font(FontId::monospace(13.0))
             .desired_width(edit_width)
             .margin(Margin::symmetric(10, 8));
@@ -401,9 +401,9 @@ pub fn show(
         if ui
             .add_enabled(
                 enabled,
-                egui::Button::new(RichText::new("Send").color(Color32::WHITE))
+                egui::Button::new(RichText::new("Trimite").color(Color32::WHITE))
                     .fill(theme::ACCENT)
-                    .min_size(egui::vec2(58.0, 30.0)),
+                    .min_size(egui::vec2(76.0, 30.0)),
             )
             .clicked()
         {
@@ -413,10 +413,10 @@ pub fn show(
 
         if ui
             .add(
-                egui::Button::new(RichText::new("Clear").color(theme::TEXT_DIM))
-                    .min_size(egui::vec2(58.0, 30.0)),
+                egui::Button::new(RichText::new("Golește").color(theme::TEXT_DIM))
+                    .min_size(egui::vec2(88.0, 30.0)),
             )
-            .on_hover_text("Clear the console buffer (keeps the server running)")
+            .on_hover_text("Golește memoria consolei (serverul rămâne pornit)")
             .clicked()
         {
             clear = true;
@@ -424,9 +424,9 @@ pub fn show(
 
         if !enabled && response.contains_pointer() {
             response.on_hover_text(format!(
-                "Console input is available when the server is {} or {}.",
-                ServerStatus::Starting.label(),
-                ServerStatus::Online.label()
+                "Comenzile sunt disponibile când serverul este {} sau {}.",
+                theme::status_label_ro(ServerStatus::Starting),
+                theme::status_label_ro(ServerStatus::Online)
             ));
         }
     });

@@ -28,7 +28,6 @@ pub fn show(
     browser: &mut FileBrowserState,
     editor: &mut Option<FileEditorState>,
     cmd_tx: &UnboundedSender<UiCommand>,
-    height: f32,
 ) {
     // Reset the browser when another server is selected, then load its root.
     if browser.server_id.as_deref() != Some(server.id.as_str()) {
@@ -68,10 +67,15 @@ pub fn show(
             .collect()
     });
 
-    // ---- path: every part is a button, so any parent folder is one click away ----
-    ui.horizontal(|ui| {
+    // ---- toolbar: breadcrumb on the left, folder actions on the right,
+    // all on one level, like the toolbars of the other tabs ----
+    let parent_rel = browser
+        .rel
+        .rsplit_once('/')
+        .map(|(parent, _)| parent.to_string());
+    ui.horizontal_wrapped(|ui| {
         if ui
-            .add(egui::Button::new(RichText::new("Server folder").color(theme::TEXT)).frame(false))
+            .add(egui::Button::new(RichText::new("Server").color(theme::TEXT)).frame(false))
             .clicked()
         {
             navigate = Some(String::new());
@@ -91,37 +95,41 @@ pub fn show(
                 navigate = Some(target);
             }
         }
+        let count_text = if browser.loading {
+            "se încarcă".to_string()
+        } else {
+            format!("{} elemente", browser.entries.len())
+        };
+        theme::chip(ui, &count_text, false);
+
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add(egui::Button::new(RichText::new("Refresh").color(theme::TEXT_DIM)))
+            if theme::small_primary_button(
+                ui,
+                RichText::new("+ Folder nou"),
+                !browser.new_folder.trim().is_empty(),
+            )
+            .clicked()
+            {
+                create_folder = Some(browser.new_folder.trim().to_string());
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut browser.new_folder)
+                    .desired_width(170.0)
+                    .hint_text("Nume folder nou"),
+            );
+            if theme::small_secondary_button(ui, RichText::new("Actualizează"), true).clicked() {
+                refresh = true;
+            }
+            if theme::small_secondary_button(ui, RichText::new("Sus"), parent_rel.is_some())
                 .clicked()
             {
-                refresh = true;
+                if let Some(parent) = &parent_rel {
+                    navigate = Some(parent.clone());
+                }
             }
         });
     });
-
-    ui.horizontal(|ui| {
-        ui.add(
-            egui::TextEdit::singleline(&mut browser.new_folder)
-                .desired_width(220.0)
-                .hint_text("New folder name"),
-        );
-        if ui
-            .add_enabled(
-                !browser.new_folder.trim().is_empty(),
-                egui::Button::new("New folder"),
-            )
-            .clicked()
-        {
-            create_folder = Some(browser.new_folder.trim().to_string());
-        }
-        ui.label(
-            RichText::new("Upload: drop files onto the list to copy them into this folder.")
-                .small()
-                .color(theme::TEXT_FAINT),
-        );
-    });
+    ui.add_space(8.0);
 
     // ---- selection bar: appears only when something is ticked ----
     let selected_count = browser.selected.len();
@@ -129,213 +137,298 @@ pub fn show(
         theme::card_frame().show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    RichText::new(format!("{selected_count} selected"))
+                    RichText::new(format!("{selected_count} selectate"))
                         .strong()
                         .color(theme::TEXT),
                 );
                 ui.add(
                     egui::TextEdit::singleline(&mut browser.move_to)
-                        .hint_text("Move to folder (empty = server folder)")
-                        .desired_width(240.0),
+                        .hint_text("Folder destinație (gol = folderul serverului)")
+                        .desired_width(220.0),
                 );
-                if ui.button("Move").clicked() {
+                if theme::small_secondary_button(ui, RichText::new("Mută"), true).clicked() {
                     bulk = Some(BulkAction::Move);
                 }
                 ui.add(
                     egui::TextEdit::singleline(&mut browser.archive_name)
-                        .hint_text("Archive name")
-                        .desired_width(160.0),
+                        .hint_text("Nume arhivă")
+                        .desired_width(140.0),
                 );
-                if ui.button("Archive").clicked() {
+                if theme::small_secondary_button(ui, RichText::new("Arhivează"), true).clicked() {
                     bulk = Some(BulkAction::Archive);
                 }
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new("Delete").color(Color32::WHITE))
-                            .fill(theme::RED),
-                    )
-                    .clicked()
-                {
+                if theme::small_danger_button(ui, RichText::new("Șterge"), true).clicked() {
                     bulk = Some(BulkAction::Delete);
                 }
-                if ui.button("Clear selection").clicked() {
+                if theme::small_ghost_button(ui, RichText::new("Anulează selecția"), true).clicked()
+                {
                     bulk = Some(BulkAction::Clear);
                 }
             });
         });
+        ui.add_space(8.0);
     }
-
-    ui.add_space(4.0);
 
     if let Some(error) = &browser.error {
         ui.label(RichText::new(error).small().color(theme::LOG_ERROR));
-        ui.add_space(4.0);
+        ui.add_space(6.0);
     }
 
-    let frame = egui::Frame::new()
-        .fill(theme::BG_CONSOLE)
+    // ---- files panel: header, then the table ----
+    let panel_height = ui.available_height().max(150.0);
+    egui::Frame::new()
+        .fill(theme::BG_CARD)
         .stroke(Stroke::new(1.0, theme::BORDER))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(8, 8));
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            ui.set_height(panel_height);
+            ui.set_width(ui.available_width());
 
-    frame.show(ui, |ui| {
-        ui.set_height(height);
-        ui.set_width(ui.available_width());
-
-        if browser.loading {
             ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(
-                    RichText::new("Loading files...")
-                        .small()
-                        .color(theme::TEXT_DIM),
-                );
-            });
-            return;
-        }
-
-        if browser.entries.is_empty() {
-            ui.centered_and_justified(|ui| {
-                ui.label(
-                    RichText::new("This folder is empty.")
+                ui.vertical(|ui| {
+                    ui.set_max_width((ui.available_width() - 320.0).max(200.0));
+                    let title = if browser.rel.is_empty() {
+                        "Fișiere din rădăcina serverului".to_string()
+                    } else {
+                        format!("Fișiere din /{}", browser.rel)
+                    };
+                    ui.label(RichText::new(title).strong().color(theme::TEXT));
+                    ui.label(
+                        RichText::new(
+                            "Trage fișiere pe panou pentru încărcare · bifează pentru operații în masă",
+                        )
                         .small()
                         .color(theme::TEXT_FAINT),
-                );
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new("Încarcă: trage fișierele aici")
+                            .small()
+                            .color(theme::TEXT_FAINT),
+                    );
+                });
             });
-            return;
-        }
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
 
-        let entries = browser.entries.clone();
-        let all_selected = entries.iter().all(|entry| browser.selected.contains(&entry.rel));
-        egui::ScrollArea::both()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                egui::Grid::new("files_table")
-                    .num_columns(5)
-                    .spacing([16.0, 6.0])
-                    .striped(true)
-                    .show(ui, |ui| {
-                        let mut all = all_selected;
-                        if ui.checkbox(&mut all, "").on_hover_text("Select all").changed() {
-                            toggle_all = Some(all);
-                        }
-                        ui.label(RichText::new("Name").small().strong().color(theme::TEXT_DIM));
-                        ui.label(RichText::new("Size").small().strong().color(theme::TEXT_DIM));
-                        ui.label(RichText::new("Modified (UTC)").small().strong().color(theme::TEXT_DIM));
-                        ui.label("");
-                        ui.end_row();
+            if browser.loading {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        RichText::new("Se încarcă fișierele…")
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                });
+                return;
+            }
 
-                        for entry in entries {
-                            let is_dir = entry.is_dir;
-                            let name = entry.name.clone();
-                            let rel = entry.rel.clone();
-                            let is_renaming = renaming.as_ref().is_some_and(|(r, _)| *r == rel);
+            if browser.entries.is_empty() {
+                ui.centered_and_justified(|ui| {
+                    ui.label(
+                        RichText::new("Acest folder este gol.")
+                            .small()
+                            .color(theme::TEXT_FAINT),
+                    );
+                });
+                return;
+            }
 
-                            let mut checked = browser.selected.contains(&rel);
-                            if ui.checkbox(&mut checked, "").changed() {
-                                toggles.push(rel.clone());
+            let entries = browser.entries.clone();
+            let all_selected = entries.iter().all(|entry| browser.selected.contains(&entry.rel));
+            egui::ScrollArea::both()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    egui::Grid::new("files_table")
+                        .num_columns(6)
+                        .spacing([12.0, 5.0])
+                        .striped(true)
+                        .show(ui, |ui| {
+                            let mut all = all_selected;
+                            if ui
+                                .checkbox(&mut all, "")
+                                .on_hover_text("Selectează tot")
+                                .changed()
+                            {
+                                toggle_all = Some(all);
                             }
-
-                            if is_renaming {
-                                let mut commit = false;
-                                let mut cancel = false;
-                                ui.horizontal(|ui| {
-                                    if let Some((_, buffer)) = renaming.as_mut() {
-                                        let response = ui.add(
-                                            egui::TextEdit::singleline(buffer).desired_width(240.0),
-                                        );
-                                        if response.lost_focus() {
-                                            let (enter, escape) = ui.input(|input| {
-                                                (
-                                                    input.key_pressed(egui::Key::Enter),
-                                                    input.key_pressed(egui::Key::Escape),
-                                                )
-                                            });
-                                            commit = enter;
-                                            cancel = escape;
-                                        }
-                                    }
-                                    if ui.small_button("Save").clicked() {
-                                        commit = true;
-                                    }
-                                    if ui.small_button("Cancel").clicked() {
-                                        cancel = true;
-                                    }
-                                });
-                                if commit {
-                                    if let Some((_, buffer)) = renaming.take() {
-                                        rename_commit = Some((rel.clone(), buffer));
-                                    }
-                                } else if cancel {
-                                    renaming = None;
-                                }
-                            } else {
-                                let display = if is_dir { format!("{name}/") } else { name.clone() };
-                                let (icon, icon_color) = if is_dir {
-                                    ("DIR", theme::AMBER)
-                                } else {
-                                    ("FILE", theme::TEXT_FAINT)
-                                };
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(icon).small().strong().color(icon_color));
-                                    let hover = if is_dir { "Open folder" } else { "Open in editor" };
-                                    if ui
-                                        .add(
-                                            egui::Button::new(RichText::new(display).color(theme::TEXT))
-                                                .frame(false),
-                                        )
-                                        .on_hover_text(hover)
-                                        .clicked()
-                                    {
-                                        if is_dir {
-                                            navigate = Some(rel.clone());
-                                        } else {
-                                            open_file = Some(entry.clone());
-                                        }
-                                    }
-                                });
-                            }
-
-                            if is_dir {
-                                ui.label(RichText::new("—").small().color(theme::TEXT_FAINT));
-                            } else {
+                            for label in ["NUME", "TIP", "DIMENSIUNE", "MODIFICAT"] {
                                 ui.label(
-                                    RichText::new(format_size(entry.size))
+                                    RichText::new(label)
+                                        .small()
+                                        .strong()
+                                        .color(theme::TEXT_FAINT),
+                                );
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new("ACȚIUNI")
+                                            .small()
+                                            .strong()
+                                            .color(theme::TEXT_FAINT),
+                                    );
+                                },
+                            );
+                            ui.end_row();
+
+                            for entry in entries {
+                                let is_dir = entry.is_dir;
+                                let name = entry.name.clone();
+                                let rel = entry.rel.clone();
+                                let is_renaming =
+                                    renaming.as_ref().is_some_and(|(r, _)| *r == rel);
+
+                                let mut checked = browser.selected.contains(&rel);
+                                if ui.checkbox(&mut checked, "").changed() {
+                                    toggles.push(rel.clone());
+                                }
+
+                                if is_renaming {
+                                    let mut commit = false;
+                                    let mut cancel = false;
+                                    ui.horizontal(|ui| {
+                                        if let Some((_, buffer)) = renaming.as_mut() {
+                                            let response = ui.add(
+                                                egui::TextEdit::singleline(buffer)
+                                                    .desired_width(240.0),
+                                            );
+                                            if response.lost_focus() {
+                                                let (enter, escape) = ui.input(|input| {
+                                                    (
+                                                        input.key_pressed(egui::Key::Enter),
+                                                        input.key_pressed(egui::Key::Escape),
+                                                    )
+                                                });
+                                                commit = enter;
+                                                cancel = escape;
+                                            }
+                                        }
+                                        if ui.small_button("Salvează").clicked() {
+                                            commit = true;
+                                        }
+                                        if ui.small_button("Anulează").clicked() {
+                                            cancel = true;
+                                        }
+                                    });
+                                    if commit {
+                                        if let Some((_, buffer)) = renaming.take() {
+                                            rename_commit = Some((rel.clone(), buffer));
+                                        }
+                                    } else if cancel {
+                                        renaming = None;
+                                    }
+                                } else {
+                                    let display =
+                                        if is_dir { format!("{name}/") } else { name.clone() };
+                                    ui.horizontal(|ui| {
+                                        kind_icon(ui, &entry);
+                                        let hover =
+                                            if is_dir { "Deschide folderul" } else { "Deschide în editor" };
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(display).color(theme::TEXT),
+                                                )
+                                                .frame(false),
+                                            )
+                                            .on_hover_text(hover)
+                                            .clicked()
+                                        {
+                                            if is_dir {
+                                                navigate = Some(rel.clone());
+                                            } else {
+                                                open_file = Some(entry.clone());
+                                            }
+                                        }
+                                    });
+                                }
+
+                                ui.label(
+                                    RichText::new(kind_label(&entry))
                                         .small()
                                         .color(theme::TEXT_DIM),
                                 );
-                            }
-                            let modified = entry
-                                .modified
-                                .map(format_time)
-                                .unwrap_or_else(|| "—".to_string());
-                            ui.label(RichText::new(modified).small().color(theme::TEXT_DIM));
 
-                            // Row menu: rename, select, archive, delete.
-                            ui.menu_button("...", |ui| {
-                                if ui.button("Rename").clicked() {
-                                    renaming = Some((rel.clone(), name.clone()));
+                                if is_dir {
+                                    ui.label(RichText::new("—").small().color(theme::TEXT_FAINT));
+                                } else {
+                                    ui.label(
+                                        RichText::new(format_size(entry.size))
+                                            .small()
+                                            .color(theme::TEXT_DIM),
+                                    );
                                 }
-                                if ui.button("Select").clicked() {
-                                    toggles.push(rel.clone());
+                                let modified = entry
+                                    .modified
+                                    .map(format_time)
+                                    .unwrap_or_else(|| "—".to_string());
+                                ui.label(
+                                    RichText::new(modified).small().color(theme::TEXT_DIM),
+                                );
+
+                                // Visible row actions, right aligned (mockup): open,
+                                // rename, archive, delete. The name above does the same.
+                                if is_renaming {
+                                    ui.label("");
+                                } else {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if theme::small_danger_button(
+                                                ui,
+                                                RichText::new("Șterge"),
+                                                true,
+                                            )
+                                            .clicked()
+                                            {
+                                                delete_entry = Some(entry.clone());
+                                            }
+                                            if theme::small_secondary_button(
+                                                ui,
+                                                RichText::new("Arhivează"),
+                                                true,
+                                            )
+                                            .clicked()
+                                            {
+                                                archive_entry = Some(entry.clone());
+                                            }
+                                            if theme::small_secondary_button(
+                                                ui,
+                                                RichText::new("Redenumește"),
+                                                true,
+                                            )
+                                            .clicked()
+                                            {
+                                                renaming = Some((rel.clone(), name.clone()));
+                                            }
+                                            let open_label =
+                                                if is_dir { "Deschide" } else { "Editează" };
+                                            if theme::small_secondary_button(
+                                                ui,
+                                                RichText::new(open_label),
+                                                true,
+                                            )
+                                            .clicked()
+                                            {
+                                                if is_dir {
+                                                    navigate = Some(rel.clone());
+                                                } else {
+                                                    open_file = Some(entry.clone());
+                                                }
+                                            }
+                                        },
+                                    );
                                 }
-                                if ui.button("Archive").clicked() {
-                                    archive_entry = Some(entry.clone());
-                                }
-                                if ui
-                                    .add(egui::Button::new(
-                                        RichText::new("Delete").color(theme::LOG_ERROR),
-                                    ))
-                                    .clicked()
-                                {
-                                    delete_entry = Some(entry.clone());
-                                }
-                            });
-                            ui.end_row();
-                        }
-                    });
-            });
-    });
+                                ui.end_row();
+                            }
+                        });
+                });
+        });
 
     // Ticks are applied after the table is drawn, so the table never changes mid-frame.
     if let Some(all) = toggle_all {
@@ -458,7 +551,7 @@ pub fn show(
             });
         } else {
             browser.error = Some(format!(
-                "'{}' is not a text file, so it cannot be opened in the editor.",
+                "„{}” nu este un fișier text și nu poate fi deschis în editor.",
                 entry.name
             ));
         }
@@ -468,7 +561,34 @@ pub fn show(
     }
 }
 
-/// Date and time of a Unix timestamp, in UTC: `YYYY-MM-DD HH:MM`.
+/// Small colored square marking a folder, a jar or a plain file.
+fn kind_icon(ui: &mut egui::Ui, entry: &FileEntry) {
+    let color = if entry.is_dir {
+        theme::AMBER
+    } else if entry.name.to_ascii_lowercase().ends_with(".jar") {
+        theme::RED_HI
+    } else {
+        theme::TEXT_FAINT
+    };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+    ui.painter()
+        .rect_filled(rect.shrink(1.0), CornerRadius::same(3), color);
+}
+
+/// Romanian type name shown in the table's Tip column.
+fn kind_label(entry: &FileEntry) -> &'static str {
+    if entry.is_dir {
+        "Folder"
+    } else if entry.name.to_ascii_lowercase().ends_with(".jar") {
+        "Aplicație"
+    } else if is_text_file(&entry.name) {
+        "Fișier text"
+    } else {
+        "Fișier"
+    }
+}
+
+/// Date and time of a Unix timestamp, in UTC, Romanian style: `31 dec 2026, 12:40`.
 fn format_time(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
@@ -483,7 +603,12 @@ fn format_time(secs: u64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}")
+    const MONTHS: [&str; 12] = [
+        "ian.", "feb.", "mar.", "apr.", "mai", "iun.", "iul.", "aug.", "sept.", "oct.", "nov.",
+        "dec.",
+    ];
+    let month_name = MONTHS[(month - 1) as usize];
+    format!("{day} {month_name} {year}, {hour:02}:{minute:02}")
 }
 
 /// Confirmation for deleting every ticked entry.
@@ -503,7 +628,7 @@ pub fn show_bulk_delete(ctx: &egui::Context, app: &mut AetherApp) {
 
     let mut confirm = false;
     let mut cancel = false;
-    egui::Window::new("Delete selected")
+    egui::Window::new("Șterge selecția")
         .collapsible(false)
         .resizable(false)
         .default_width(380.0)
@@ -511,12 +636,12 @@ pub fn show_bulk_delete(ctx: &egui::Context, app: &mut AetherApp) {
         .show(ctx, |ui| {
             ui.set_width(380.0);
             ui.label(
-                RichText::new(format!("Delete {} selected item(s)?", rels.len()))
+                RichText::new(format!("Ștergi {} elemente selectate?", rels.len()))
                     .strong()
                     .color(theme::TEXT),
             );
             ui.label(
-                RichText::new("Folders are deleted together with everything inside them.")
+                RichText::new("Folderele sunt șterse împreună cu tot ce au înăuntru.")
                     .small()
                     .color(theme::TEXT_DIM),
             );
@@ -524,7 +649,7 @@ pub fn show_bulk_delete(ctx: &egui::Context, app: &mut AetherApp) {
             ui.horizontal(|ui| {
                 if ui
                     .add(
-                        egui::Button::new(RichText::new("Delete").color(Color32::WHITE))
+                        egui::Button::new(RichText::new("Șterge").color(Color32::WHITE))
                             .fill(theme::RED),
                     )
                     .clicked()
@@ -532,7 +657,7 @@ pub fn show_bulk_delete(ctx: &egui::Context, app: &mut AetherApp) {
                     confirm = true;
                 }
                 if ui
-                    .add(egui::Button::new(RichText::new("Cancel").color(theme::TEXT_DIM)))
+                    .add(egui::Button::new(RichText::new("Anulează").color(theme::TEXT_DIM)))
                     .clicked()
                 {
                     cancel = true;
@@ -576,7 +701,7 @@ pub fn show_delete_confirm(ctx: &egui::Context, app: &mut AetherApp) {
     let mut confirm = false;
     let mut cancel = false;
 
-    egui::Window::new("Delete")
+    egui::Window::new("Șterge")
         .collapsible(false)
         .resizable(false)
         .default_width(380.0)
@@ -585,8 +710,8 @@ pub fn show_delete_confirm(ctx: &egui::Context, app: &mut AetherApp) {
             ui.set_width(380.0);
             ui.label(
                 RichText::new(format!(
-                    "Delete {} '{}'?",
-                    if entry.is_dir { "folder" } else { "file" },
+                    "Ștergi {} „{}”?",
+                    if entry.is_dir { "folderul" } else { "fișierul" },
                     entry.name
                 ))
                 .strong()
@@ -594,7 +719,7 @@ pub fn show_delete_confirm(ctx: &egui::Context, app: &mut AetherApp) {
             );
             if entry.is_dir {
                 ui.label(
-                    RichText::new("Everything inside the folder will be deleted.")
+                    RichText::new("Tot ce este în folder va fi șters.")
                         .small()
                         .color(theme::TEXT_DIM),
                 );
@@ -603,7 +728,7 @@ pub fn show_delete_confirm(ctx: &egui::Context, app: &mut AetherApp) {
             ui.horizontal(|ui| {
                 if ui
                     .add(
-                        egui::Button::new(RichText::new("Delete").color(Color32::WHITE))
+                        egui::Button::new(RichText::new("Șterge").color(Color32::WHITE))
                             .fill(theme::RED),
                     )
                     .clicked()
@@ -612,7 +737,7 @@ pub fn show_delete_confirm(ctx: &egui::Context, app: &mut AetherApp) {
                 }
                 if ui
                     .add(egui::Button::new(
-                        RichText::new("Cancel").color(theme::TEXT_DIM),
+                        RichText::new("Anulează").color(theme::TEXT_DIM),
                     ))
                     .clicked()
                 {
@@ -655,7 +780,7 @@ pub fn show_editor(ctx: &egui::Context, app: &mut AetherApp) {
         .find(|server| server.id == editor.server_id)
         .map(|server| server.dir.clone());
 
-    let title = format!("Editing {}", editor.rel);
+    let title = format!("Editezi {}", editor.rel);
     egui::Window::new(title)
         .collapsible(false)
         .resizable(true)
@@ -668,7 +793,7 @@ pub fn show_editor(ctx: &egui::Context, app: &mut AetherApp) {
                 if editor.loading {
                     ui.spinner();
                     ui.label(
-                        RichText::new("Loading...")
+                        RichText::new("Se încarcă…")
                             .small()
                             .color(theme::TEXT_DIM),
                     );
@@ -676,7 +801,7 @@ pub fn show_editor(ctx: &egui::Context, app: &mut AetherApp) {
                     if ui
                         .add_enabled(
                             !editor.saving && server_dir.is_some(),
-                            egui::Button::new(RichText::new("Save").color(Color32::WHITE))
+                            egui::Button::new(RichText::new("Salvează").color(Color32::WHITE))
                                 .fill(theme::ACCENT)
                                 .min_size(egui::vec2(78.0, 30.0)),
                         )
@@ -686,10 +811,10 @@ pub fn show_editor(ctx: &egui::Context, app: &mut AetherApp) {
                     }
                     if ui
                         .add(
-                            egui::Button::new(RichText::new("Close").color(theme::TEXT_DIM))
+                            egui::Button::new(RichText::new("Închide").color(theme::TEXT_DIM))
                                 .min_size(egui::vec2(78.0, 30.0)),
                         )
-                        .on_hover_text("Close the editor (unsaved changes are lost)")
+                        .on_hover_text("Închide editorul (modificările nesalvate se pierd)")
                         .clicked()
                     {
                         close = true;
@@ -698,7 +823,7 @@ pub fn show_editor(ctx: &egui::Context, app: &mut AetherApp) {
                     if editor.saving {
                         ui.spinner();
                         ui.label(
-                            RichText::new("Saving...")
+                            RichText::new("Se salvează…")
                                 .small()
                                 .color(theme::TEXT_DIM),
                         );
@@ -706,7 +831,7 @@ pub fn show_editor(ctx: &egui::Context, app: &mut AetherApp) {
                         ui.label(RichText::new(status).small().color(theme::GREEN));
                     } else if editor.content != editor.original {
                         ui.label(
-                            RichText::new("Modified - not saved")
+                            RichText::new("Modificat — nesalvat")
                                 .small()
                                 .color(theme::AMBER),
                         );
@@ -750,7 +875,7 @@ pub fn show_editor(ctx: &egui::Context, app: &mut AetherApp) {
             }
             None => {
                 editor.saving = false;
-                editor.error = Some("The server folder for this file was not found.".to_string());
+                editor.error = Some("Folderul serverului pentru acest fișier nu a fost găsit.".to_string());
             }
         }
     }

@@ -1,7 +1,7 @@
 //! Main area for the selected server: header, Start / Restart / Stop / Kill
 //! buttons, live RAM/CPU cards and the console.
 
-use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
+use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke};
 
 use crate::{
     app::{AetherApp, ServerTab},
@@ -36,40 +36,61 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
     let server = &mut app.servers[index];
     let status = server.status;
 
-    // ---- header: name, status badge, action buttons ----
+    // ---- fixed header, identical on every tab (Pterodactyl-style):
+    // name + status on the left, the power buttons on the right, on one level.
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(&server.config.name)
-                .size(22.0)
-                .strong()
-                .color(theme::TEXT),
-        );
-        status_badge(ui, status);
+        ui.vertical(|ui| {
+            ui.set_max_width((ui.available_width() - 470.0).max(220.0));
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&server.config.name)
+                            .size(22.0)
+                            .strong()
+                            .color(theme::TEXT),
+                    )
+                    .truncate(),
+                );
+                theme::status_badge(ui, status);
+            });
+            let subtitle = format!(
+                "{} · {} MB RAM · port {} · {}",
+                server.config.server_type.label(),
+                server.config.ram_mb,
+                server.config.port,
+                server.dir.display()
+            );
+            ui.add(
+                egui::Label::new(RichText::new(subtitle.clone()).small().color(theme::TEXT_FAINT))
+                    .truncate(),
+            )
+            .on_hover_text(subtitle);
+        });
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if action_button(ui, "Kill", theme::RED, status.is_running()) {
+            if action_button(ui, "Forțează oprirea", theme::RED, status.is_running()) {
                 let _ = cmd_tx.send(UiCommand::Kill {
                     id: server.id.clone(),
                 });
             }
             if action_button(
                 ui,
-                "Stop",
-                theme::AMBER,
+                "Oprește",
+                theme::ACCENT,
                 matches!(status, ServerStatus::Starting | ServerStatus::Online),
             ) {
                 let _ = cmd_tx.send(UiCommand::Stop {
                     id: server.id.clone(),
                 });
             }
-            if action_button(ui, "Restart", theme::ACCENT, status.is_running()) {
+            if action_button(ui, "Repornește", theme::AMBER, status.is_running()) {
                 let _ = cmd_tx.send(UiCommand::Restart {
                     id: server.id.clone(),
                     dir: server.dir.clone(),
                     config: server.config.clone(),
                 });
             }
-            if action_button(ui, "Start", theme::GREEN, status == ServerStatus::Offline) {
+            if action_button(ui, "Pornește", theme::GREEN, status == ServerStatus::Offline) {
                 let _ = cmd_tx.send(UiCommand::Start {
                     id: server.id.clone(),
                     dir: server.dir.clone(),
@@ -79,24 +100,25 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
         });
     });
 
-    ui.add_space(2.0);
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(format!(
-                "{} · {} MB RAM · port {} · {}",
-                server.config.server_type.label(),
-                server.config.ram_mb,
-                server.config.port,
-                server.dir.display()
-            ))
-            .small()
-            .color(theme::TEXT_FAINT),
-        );
-    });
+    ui.add_space(8.0);
 
-    ui.add_space(6.0);
+    // The redstone thread of this server: where it is listed and its players.
+    let short_name: String = server.config.name.chars().take(28).collect();
+    let list_label = if server.config.community_publish {
+        "Publică"
+    } else {
+        "Privată"
+    };
+    theme::fir(ui, &short_name, list_label, "—", status == ServerStatus::Online);
 
-    // The console page shows these values in its own column.
+    ui.add_space(8.0);
+
+    // ---- server tabs: always directly under the header, on every page ----
+    server_nav(ui, &mut server.tab);
+    ui.add_space(10.0);
+
+    // Live resource cards under the tabs. The console page shows these
+    // values in its own, wider row, so every tab starts at the same level.
     if server.tab != ServerTab::Console {
         // ---- live resource cards ----
         let used_mb = if status.is_running() {
@@ -106,12 +128,12 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
         };
         let allocated_mb = server.config.ram_mb.max(1) as f64;
         let memory_text = if status.is_running() {
-            format!("{used_mb:.1} / {} MB", server.config.ram_mb)
+            format!("{} / {} MB", ro_number(used_mb), server.config.ram_mb)
         } else {
             format!("— / {} MB", server.config.ram_mb)
         };
         let cpu_text = if status.is_running() {
-            format!("{:.1}%", server.cpu_percent)
+            format!("{}%", ro_number(server.cpu_percent as f64))
         } else {
             "—".to_string()
         };
@@ -119,7 +141,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
         ui.horizontal(|ui| {
             stat_card(
                 ui,
-                "MEMORY",
+                "Memorie",
                 &memory_text,
                 if status.is_running() {
                     Some((used_mb / allocated_mb).clamp(0.0, 1.0) as f32)
@@ -130,7 +152,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
             );
             stat_card(
                 ui,
-                "CPU",
+                "Procesor",
                 &cpu_text,
                 if status.is_running() {
                     Some((server.cpu_percent / 100.0).clamp(0.0, 1.0))
@@ -141,34 +163,21 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
             );
             stat_card(
                 ui,
-                "JVM",
+                "Java",
                 &server.config.java_path,
                 None,
                 theme::TEXT_FAINT,
             );
         });
+        ui.add_space(12.0);
     }
-
-    ui.add_space(8.0);
-
-    // ---- server menu: Pterodactyl-style order, one underline for the open page ----
-    server_nav(ui, &mut server.tab);
-    ui.add_space(4.0);
 
     match server.tab {
         ServerTab::Console => {
             console::page(ui, server, &cmd_tx);
         }
         ServerTab::Files => {
-            let files_height = (ui.available_height() - 44.0).max(120.0);
-            files::show(
-                ui,
-                server,
-                &mut app.file_browser,
-                &mut app.editor,
-                &cmd_tx,
-                files_height,
-            );
+            files::show(ui, server, &mut app.file_browser, &mut app.editor, &cmd_tx);
         }
         ServerTab::Users => {
             crate::ui::remote_access::show_server_users(ui, &server.id, &server.config.name);
@@ -196,15 +205,15 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
 
 /// Pages of one server, in the order of the menu. Only pages that exist are listed.
 const SERVER_PAGES: [(ServerTab, &str); 9] = [
-    (ServerTab::Console, "Console"),
-    (ServerTab::Files, "Files"),
-    (ServerTab::Users, "Users"),
-    (ServerTab::Players, "Players"),
-    (ServerTab::Backups, "Backups"),
-    (ServerTab::Startup, "Startup"),
-    (ServerTab::Settings, "Settings"),
-    (ServerTab::Activity, "Activity"),
-    (ServerTab::Community, "Community"),
+    (ServerTab::Console, "Consolă"),
+    (ServerTab::Files, "Fișiere"),
+    (ServerTab::Users, "Utilizatori"),
+    (ServerTab::Players, "Jucători"),
+    (ServerTab::Backups, "Backup-uri"),
+    (ServerTab::Startup, "Pornire"),
+    (ServerTab::Settings, "Setări"),
+    (ServerTab::Activity, "Activitate"),
+    (ServerTab::Community, "Comunitate"),
 ];
 
 fn server_nav(ui: &mut egui::Ui, current: &mut ServerTab) {
@@ -367,24 +376,17 @@ fn step_wire(ui: &mut egui::Ui, width: f32) {
     );
 }
 
-fn status_badge(ui: &mut egui::Ui, status: ServerStatus) {
-    let color = theme::status_color(status);
-    egui::Frame::new()
-        .fill(color.gamma_multiply(0.16))
-        .stroke(Stroke::new(1.0, color.gamma_multiply(0.6)))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(9, 3))
-        .show(ui, |ui| {
-            ui.label(RichText::new(status.label()).small().strong().color(color));
-        });
+/// One-decimal number with the Romanian comma, e.g. `18,4`.
+fn ro_number(value: f64) -> String {
+    format!("{value:.1}").replace('.', ",")
 }
 
 fn action_button(ui: &mut egui::Ui, label: &str, color: Color32, enabled: bool) -> bool {
     ui.add_enabled(
         enabled,
-        egui::Button::new(RichText::new(label).color(Color32::WHITE))
+        egui::Button::new(RichText::new(label).strong().color(Color32::WHITE))
             .fill(color.gamma_multiply(if enabled { 0.85 } else { 1.0 }))
-            .min_size(egui::vec2(76.0, 30.0)),
+            .min_size(egui::vec2(76.0, 32.0)),
     )
     .clicked()
 }
