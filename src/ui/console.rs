@@ -287,12 +287,23 @@ pub fn show(
             });
         } else {
             let logs = &server.logs;
-            let visible: Vec<usize> = logs
+            let mut visible: Vec<usize> = logs
                 .iter()
                 .enumerate()
                 .filter(|(_, entry)| matches_filter(entry, &needle, warnings_only))
                 .map(|(index, _)| index)
                 .collect();
+            // Blank lines at the end of the server output (the server prints a
+            // few empty lines after startup) would take the bottom rows of the
+            // box invisibly, so the newest text line would end above the bottom.
+            // The display ends at the last line that has text; blanks inside the
+            // output stay as they are.
+            while visible
+                .last()
+                .is_some_and(|&index| logs[index].text.trim().is_empty())
+            {
+                visible.pop();
+            }
             if visible.is_empty() {
                 ui.centered_and_justified(|ui| {
                     ui.label(
@@ -316,7 +327,7 @@ pub fn show(
                         let entry = &logs[index];
                         ui.add(
                             egui::Label::new(
-                                RichText::new(&entry.text)
+                                RichText::new(entry.text.trim_end())
                                     .font(FontId::monospace(12.5))
                                     .color(entry.level.color()),
                             )
@@ -328,7 +339,10 @@ pub fn show(
                 return;
             }
             // Many lines: long lines scroll sideways instead of being cut off.
+            // A stable id keeps the scroll state (stuck to the bottom) reliable
+            // from frame to frame.
             egui::ScrollArea::both()
+                .id_salt("console_logs")
                 .stick_to_bottom(true)
                 .auto_shrink([false, false])
                 .show_rows(ui, row_height, visible.len(), |ui, range| {
@@ -337,7 +351,7 @@ pub fn show(
                         let entry = &logs[visible[row]];
                         ui.add(
                             egui::Label::new(
-                                RichText::new(&entry.text)
+                                RichText::new(entry.text.trim_end())
                                     .font(FontId::monospace(12.5))
                                     .color(entry.level.color()),
                             )
