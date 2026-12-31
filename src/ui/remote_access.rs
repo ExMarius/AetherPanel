@@ -121,9 +121,9 @@ pub fn show(ui: &mut egui::Ui, servers: &[(String, String)]) {
     if s.mode == 1 || s.mode == 2 {
         ui.separator();
     // This panel's permanent friend code. Friends add it on their side.
-    ui.label(RichText::new("Codul tău de prieten").color(theme::TEXT));
+    ui.label(RichText::new("Pasul 1 · Codul tău de prieten").strong().color(theme::TEXT));
     ui.label(
-        RichText::new("Dă-i acest cod prietenului. Singur nu deschide nimic.")
+        RichText::new("Trimite acest cod celeilalte părți. Singur nu deschide nimic.")
             .small()
             .color(theme::TEXT_DIM),
     );
