@@ -183,17 +183,29 @@ impl Announcer {
         })
     }
 
-    /// Publishes an `announce` event. Returns how many relays accepted it.
-    pub async fn announce(&self, name: &str, port: u16) -> Result<usize> {
-        // The port only selects the local server to read; it is never published.
+    fn payload(&self, name: &str) -> Value {
         let mut message = announcement_payload(&self.identity.pubkey, &self.session, name);
-        // Carry the remote-access key too, so other panels can send this
-        // panel an access request from the Community list (no copied code).
+        // Carry the remote-access key too, so other panels can add this
+        // panel as a host from the Community list (no copied host code).
         // It is inside the signed announcement, so it cannot be forged for
         // another announcer. Omitted until remote access has started.
         if let Some(host) = crate::remote_access::host_pubkey() {
             message["host"] = json!(host);
         }
+        message
+    }
+
+    /// Publishes panel presence: the AetherPanel app itself is open, even
+    /// when no Minecraft server is running. Returns how many relays accepted it.
+    pub async fn announce_panel(&self, name: &str) -> Result<usize> {
+        let message = self.payload(name);
+        self.publish(&message.to_string()).await
+    }
+
+    /// Publishes an `announce` event. Returns how many relays accepted it.
+    pub async fn announce(&self, name: &str, port: u16) -> Result<usize> {
+        // The port only selects the local server to read; it is never published.
+        let mut message = self.payload(name);
         // Server-list details (players, MOTD, version, latency) are read from the local server.
         match crate::minecraft_status::query(port).await {
             Ok(status) => {

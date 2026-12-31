@@ -141,6 +141,38 @@ impl Manager {
                 ),
                 Err(err) => tracing::warn!("community bridge disabled: {err:#}"),
             }
+            // Panel presence: other panels should find this panel as soon as
+            // the app is open, even with every Minecraft server stopped, so
+            // they can add it as a host and start servers remotely.
+            let key_path = self.data_dir.join("community").join("panel.key");
+            match nostr_publish::load_or_create_identity(&key_path) {
+                Ok(identity) => {
+                    match nostr_publish::Announcer::new(
+                        "panel-presence".to_string(),
+                        self.nostr_relays.clone(),
+                        identity,
+                    ) {
+                        Ok(announcer) => {
+                            tokio::spawn(async move {
+                                loop {
+                                    let owner = crate::ui::login::current_name();
+                                    let name = if owner.trim().is_empty() {
+                                        "Panou AetherPanel".to_string()
+                                    } else {
+                                        format!("{} (panou)", owner.trim())
+                                    };
+                                    if let Err(err) = announcer.announce_panel(&name).await {
+                                        tracing::debug!("panel announcement failed: {err:#}");
+                                    }
+                                    tokio::time::sleep(NOSTR_ANNOUNCE_INTERVAL).await;
+                                }
+                            });
+                        }
+                        Err(err) => tracing::warn!("panel announcements disabled: {err:#}"),
+                    }
+                }
+                Err(err) => tracing::warn!("panel announcements disabled: {err:#}"),
+            }
         }
         let mut process_tick = tokio::time::interval(PROCESS_TICK);
         process_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
