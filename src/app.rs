@@ -675,7 +675,7 @@ impl eframe::App for AetherApp {
             .show_separator_line(true)
             .frame(
                 egui::Frame::new()
-                    .fill(theme::SIDEBAR_BG)
+                    .fill(theme::sidebar_bg())
                     .inner_margin(egui::Margin::symmetric(12, 16)),
             )
             .show(ui, |ui| {

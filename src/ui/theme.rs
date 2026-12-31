@@ -29,8 +29,15 @@ pub const LOG_SYSTEM: Color32 = Color32::from_rgb(96, 165, 250);
 pub const RED_HI: Color32 = Color32::from_rgb(255, 93, 97);
 pub const RED_GLOW: Color32 = Color32::from_rgb(229, 56, 59);
 pub const RED_DIM: Color32 = Color32::from_rgb(90, 50, 57);
-pub const SIDEBAR_BG: Color32 = Color32::from_rgba_unmultiplied(16, 9, 11, 246);
-pub const CARD_GLASS: Color32 = Color32::from_rgba_unmultiplied(31, 18, 21, 236);
+/// Sidebar fill (mockup: rgba(16,9,11,.96)).
+pub fn sidebar_bg() -> Color32 {
+    Color32::from_rgba_unmultiplied(16, 9, 11, 246)
+}
+
+/// Glassy card fill used by the shared empty-state card.
+pub fn card_glass() -> Color32 {
+    Color32::from_rgba_unmultiplied(31, 18, 21, 236)
+}
 
 pub fn status_color(status: ServerStatus) -> Color32 {
     match status {
@@ -410,7 +417,7 @@ pub fn stat_card(
 pub fn empty_card(ui: &mut egui::Ui, width: f32, content: impl FnOnce(&mut egui::Ui)) {
     ui.centered_and_justified(|ui| {
         egui::Frame::new()
-            .fill(CARD_GLASS)
+            .fill(card_glass())
             .stroke(Stroke::new(1.0, BORDER))
             .corner_radius(CornerRadius::same(10))
             .inner_margin(egui::Margin::symmetric(30, 26))
