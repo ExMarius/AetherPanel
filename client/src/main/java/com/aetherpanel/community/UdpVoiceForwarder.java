@@ -49,9 +49,9 @@ final class UdpVoiceForwarder implements AutoCloseable {
             }
             peer = new InetSocketAddress(packet.getAddress(), packet.getPort());
             byte[] copy = Arrays.copyOf(buffer, packet.getLength());
-            if (!channel.send(copy)) {
-                return;
-            }
+            // A failed send drops this one packet; the voice client retries
+            // auth and keep-alives on its own. Never let it kill forwarding.
+            channel.send(copy);
         }
     }
 
