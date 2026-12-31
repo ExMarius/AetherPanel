@@ -1,0 +1,730 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AetherPanel — Machetă interfață</title>
+<style>
+/* ==========================================================================
+   AETHERPANEL · SISTEM COMUN DE COMPONENTE
+   Butoane, carduri, tabele, insigne și „firul de redstone” se folosesc
+   identic pe toate ecranele.
+   ========================================================================== */
+:root{
+  --ink:#f6eaea; --ink-dim:#bca2a6; --ink-faint:#8d7076;
+  --bg-app:#150c0e; --bg-side:#120a0c; --bg-card:#221417; --bg-card-hi:#2c1a1e;
+  --bg-input:#180e10; --bg-console:#0b0607;
+  --line:#3f262b; --line-soft:#2e1b20;
+  --red:#e5383b; --red-hi:#ff5d61; --red-soft:rgba(229,56,59,.14);
+  --green:#38d07f; --amber:#f5a623; --orange:#f97316; --blue:#63a8ff;
+  --radius:10px; --radius-sm:7px;
+  --fs-title:24px; --fs-body:13.5px; --fs-small:11.5px; --fs-tiny:10.5px;
+  --side-w:264px; --pad-main:22px 26px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#090506;color:var(--ink);
+  font-family:Inter,"Segoe UI",system-ui,-apple-system,sans-serif;font-size:var(--fs-body);
+  -webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;cursor:pointer}
+.mono{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace}
+
+/* ---- Bara de analiză a machetei (nu face parte din aplicație) ---- */
+.toolbar{height:54px;display:flex;align-items:center;gap:14px;padding:0 20px;
+  background:#10080a;border-bottom:1px solid #2c191d;position:sticky;top:0;z-index:50}
+.toolbar .brand{font-weight:700;font-size:13px;letter-spacing:.02em;color:#fff;white-space:nowrap}
+.toolbar .brand span{color:var(--red-hi)}
+.toolbar .sep{width:1px;height:22px;background:#321d21}
+.seg{display:flex;gap:4px;padding:3px;background:#1a0e10;border:1px solid #321d21;border-radius:8px}
+.seg button{border:0;background:transparent;color:var(--ink-dim);padding:6px 12px;border-radius:6px;font-size:12px;white-space:nowrap}
+.seg button:hover{color:#fff;background:#2a171b}
+.seg button.on{background:var(--red);color:#fff;font-weight:600;box-shadow:0 0 14px rgba(229,56,59,.35)}
+.toolbar .spacer{flex:1}
+.toolbar .hint{font-size:11px;color:var(--ink-faint);white-space:nowrap}
+.stage{display:flex;justify-content:center;align-items:flex-start;padding:18px 18px 28px}
+.stage-wrap{position:relative;flex:none}
+.stage-label{position:absolute;top:-14px;left:0;font-size:10.5px;color:var(--ink-faint);letter-spacing:.04em}
+.app-frame{transform-origin:top left;border:1px solid #492a30;border-radius:12px;
+  box-shadow:0 24px 80px rgba(0,0,0,.7),0 0 0 1px rgba(229,56,59,.08);overflow:hidden}
+
+/* ---- Cadrul aplicației ---- */
+.app{position:relative;display:flex;width:1920px;height:1050px;overflow:hidden;background:var(--bg-app)}
+.app-bg{position:absolute;inset:0;background-size:cover;background-position:center;
+  background-image:linear-gradient(135deg,rgba(18,8,10,.62),rgba(14,7,9,.86)),url("data:image/jpeg;base64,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")}
+.app-bg:after{content:"";position:absolute;inset:0;
+  background:radial-gradient(900px 460px at 88% 4%,rgba(229,56,59,.16),transparent 70%)}
+[data-vp="1180"] .app{width:1180px;height:780px}
+[data-vp="1180"]{--fs-title:20px;--fs-body:12.5px;--fs-small:11px;--fs-tiny:10px;
+  --side-w:236px;--pad-main:14px 18px}
+[data-vp="1180"] .tbl th,[data-vp="1180"] .tbl td{padding:8px 8px}
+[data-vp="1180"] .btn-sm{padding:0 7px}
+
+/* ---- Butoane comune ---- */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  border:1px solid var(--line);background:var(--bg-card-hi);color:var(--ink);
+  padding:0 14px;height:34px;border-radius:var(--radius-sm);font-size:var(--fs-small);
+  font-weight:600;white-space:nowrap;transition:background .12s,border-color .12s}
+.btn:hover{background:#382126;border-color:#5e353c}
+.btn svg{width:14px;height:14px;flex:none}
+.btn-primary{background:linear-gradient(180deg,var(--red-hi),var(--red));border-color:#ff7376;
+  color:#fff;box-shadow:0 2px 14px rgba(229,56,59,.28)}
+.btn-primary:hover{background:linear-gradient(180deg,#ff7276,#ee4447);border-color:#ff9a9c}
+.btn-danger{background:rgba(239,68,68,.12);border-color:rgba(239,68,68,.45);color:#ff8b8b}
+.btn-danger:hover{background:rgba(239,68,68,.22)}
+.btn-ghost{background:transparent;border-color:transparent;color:var(--ink-dim)}
+.btn-ghost:hover{background:rgba(255,255,255,.05);color:#fff}
+.btn-sm{height:28px;padding:0 10px;font-size:var(--fs-tiny)}
+.btn-lg{height:46px;padding:0 24px;font-size:14px;border-radius:8px}
+.btn[disabled]{opacity:.45;cursor:not-allowed}
+.btn-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
+/* ---- Carduri comune ---- */
+.card{background:rgba(33,19,22,.94);border:1px solid var(--line);border-radius:var(--radius);
+  box-shadow:0 8px 24px rgba(0,0,0,.24)}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:12px 16px;border-bottom:1px solid var(--line-soft)}
+.card-title{font-weight:700;font-size:var(--fs-body);color:var(--ink)}
+.card-sub{font-size:var(--fs-small);color:var(--ink-dim)}
+.stat-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.stat{padding:12px 15px;display:flex;flex-direction:column;gap:5px;min-width:0}
+.stat .k{font-size:var(--fs-tiny);letter-spacing:.08em;text-transform:uppercase;color:var(--ink-faint);font-weight:700}
+.stat .v{font-size:19px;font-weight:700;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stat .v small{font-size:12px;font-weight:500;color:var(--ink-dim)}
+.bar{height:5px;border-radius:4px;background:#3a2227;overflow:hidden;margin-top:2px}
+.bar i{display:block;height:100%;border-radius:4px;background:linear-gradient(90deg,var(--red),var(--red-hi));
+  box-shadow:0 0 8px rgba(229,56,59,.45)}
+.bar.green i{background:linear-gradient(90deg,#1f9c5b,var(--green));box-shadow:0 0 8px rgba(56,208,127,.35)}
+
+/* ---- Insigne și puncte de stare ---- */
+.badge{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:20px;
+  font-size:var(--fs-tiny);font-weight:700;border:1px solid transparent;white-space:nowrap}
+.badge .dot{width:7px;height:7px;border-radius:50%}
+.badge.online{background:rgba(56,208,127,.12);border-color:rgba(56,208,127,.35);color:#6ee7a8}
+.badge.online .dot{background:var(--green);box-shadow:0 0 7px var(--green)}
+.badge.offline{background:rgba(141,112,118,.14);border-color:rgba(141,112,118,.3);color:var(--ink-dim)}
+.badge.offline .dot{background:var(--ink-faint)}
+.badge.starting{background:rgba(245,166,35,.12);border-color:rgba(245,166,35,.35);color:#ffc86b}
+.badge.starting .dot{background:var(--amber);box-shadow:0 0 7px var(--amber)}
+.chip{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;
+  background:#2d1a1e;border:1px solid var(--line);font-size:var(--fs-tiny);color:var(--ink-dim)}
+.chip.red{background:var(--red-soft);border-color:rgba(229,56,59,.4);color:#ff9b9d}
+
+/* ---- Firul de redstone: Server -> Listă -> Jucători ---- */
+.fir{display:flex;align-items:center;gap:0;height:28px;padding:0 4px;flex:none}
+.fir-step{display:flex;align-items:center;gap:8px;flex:none}
+.fir-node{width:9px;height:9px;background:var(--red-hi);border:1px solid #ff9a9d;border-radius:2px;
+  transform:rotate(45deg);box-shadow:0 0 9px rgba(229,56,59,.8);flex:none}
+.fir-step.dim .fir-node{background:#573238;border-color:#70424a;box-shadow:none}
+.fir-label{font-size:var(--fs-tiny);font-weight:700;color:var(--ink);white-space:nowrap;letter-spacing:.01em}
+.fir-label b{color:#ff878a;font-weight:700}
+.fir-step.dim .fir-label{color:var(--ink-faint)}
+.fir-wire{flex:1;min-width:18px;height:2px;margin:0 12px;border-radius:2px;
+  background:repeating-linear-gradient(90deg,rgba(255,93,97,.9) 0 8px,rgba(229,56,59,.35) 8px 12px);
+  box-shadow:0 0 8px rgba(229,56,59,.45)}
+.fir-wire.dim{background:repeating-linear-gradient(90deg,#4a2b31 0 8px,#331d22 8px 12px);box-shadow:none}
+
+/* ---- Tabele comune ---- */
+.table-wrap{overflow:auto;flex:1;min-height:0}
+table.tbl{width:100%;border-collapse:collapse;text-align:left}
+.tbl th{position:sticky;top:0;z-index:2;background:#28171b;color:var(--ink-faint);
+  font-size:var(--fs-tiny);text-transform:uppercase;letter-spacing:.07em;font-weight:700;
+  padding:10px 14px;border-bottom:1px solid var(--line);white-space:nowrap}
+.tbl td{padding:10px 14px;border-bottom:1px solid var(--line-soft);color:var(--ink);vertical-align:middle;white-space:nowrap}
+.tbl tbody tr:hover{background:rgba(229,56,59,.06)}
+.tbl tbody tr.sel{background:rgba(229,56,59,.1)}
+.tbl tbody tr:last-child td{border-bottom:0}
+.tbl .num{font-family:ui-monospace,Consolas,monospace;font-size:var(--fs-small)}
+.cell-main{display:flex;align-items:center;gap:10px;font-weight:600}
+.cell-main small{display:block;font-weight:400;color:var(--ink-faint);font-size:var(--fs-tiny);margin-top:2px}
+.ico{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.ico.folder{color:#ffb74d}
+.ico.file{color:var(--ink-dim)}
+.ico.jar{color:#ff8588}
+.cbx{width:15px;height:15px;accent-color:var(--red);cursor:pointer;margin:0}
+
+/* ---- Câmpuri ---- */
+.input{height:34px;background:var(--bg-input);border:1px solid var(--line);border-radius:var(--radius-sm);
+  color:var(--ink);padding:0 11px;font-size:var(--fs-small);display:flex;align-items:center;gap:8px;min-width:0}
+.input svg{width:14px;height:14px;color:var(--ink-faint);flex:none}
+.input .ph{color:var(--ink-faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.input.search{width:240px}
+
+/* ---- Bara laterală ---- */
+.sidebar{position:relative;z-index:2;width:var(--side-w);flex:none;display:flex;flex-direction:column;
+  background:rgba(16,9,11,.96);border-right:1px solid var(--line);padding:16px 12px 12px;gap:12px}
+.brand-row{display:flex;align-items:center;gap:10px;padding:2px 4px 0}
+.logo{width:34px;height:34px;flex:none}
+.brand-name{font-size:17px;font-weight:800;letter-spacing:.01em;line-height:1.1}
+.brand-name em{font-style:normal;color:var(--red-hi)}
+.brand-sub{font-size:var(--fs-tiny);color:var(--ink-faint);margin-top:3px}
+.side-sec{display:flex;align-items:center;justify-content:space-between;padding:0 4px;
+  font-size:var(--fs-tiny);font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--ink-faint)}
+.side-sec .count{background:#2d1a1e;border:1px solid var(--line);color:var(--ink-dim);
+  border-radius:5px;padding:1px 6px;letter-spacing:0}
+.side-scroll{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:6px;padding-right:2px}
+.srv-item{position:relative;border:1px solid transparent;background:rgba(255,255,255,.02);
+  border-radius:8px;padding:10px 11px;display:flex;gap:9px;align-items:flex-start;cursor:pointer}
+.srv-item:hover{background:rgba(229,56,59,.07);border-color:var(--line)}
+.srv-item.active{background:linear-gradient(90deg,rgba(229,56,59,.2),rgba(229,56,59,.06));
+  border-color:rgba(229,56,59,.5)}
+.srv-item.active:before{content:"";position:absolute;left:-12px;top:10px;bottom:10px;width:3px;
+  background:var(--red-hi);box-shadow:0 0 10px var(--red);border-radius:0 2px 2px 0}
+.srv-item .dot{width:8px;height:8px;border-radius:50%;margin-top:5px;flex:none}
+.srv-item .dot.on{background:var(--green);box-shadow:0 0 8px var(--green)}
+.srv-item .dot.off{background:var(--ink-faint)}
+.srv-item .dot.start{background:var(--amber);box-shadow:0 0 8px var(--amber)}
+.srv-item .name{font-weight:700;font-size:var(--fs-small);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.srv-item .meta{font-size:var(--fs-tiny);color:var(--ink-dim);margin-top:4px}
+.srv-item .meta b{color:var(--ink-faint);font-weight:500}
+.side-nav{display:flex;flex-direction:column;gap:3px;border-top:1px solid var(--line-soft);padding-top:10px}
+.nav-item{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:7px;
+  color:var(--ink-dim);font-size:var(--fs-small);font-weight:600;cursor:pointer}
+.nav-item:hover{background:rgba(255,255,255,.05);color:var(--ink)}
+.nav-item.on{background:var(--red-soft);color:#ff9b9d}
+.nav-item svg{width:15px;height:15px}
+.user-chip{display:flex;align-items:center;gap:9px;padding:8px 8px 2px;border-top:1px solid var(--line-soft)}
+.avatar{width:28px;height:28px;border-radius:7px;background:linear-gradient(135deg,var(--red),#7d1f26);
+  display:flex;align-items:center;justify-content:center;font-weight:800;font-size:12px;color:#fff;flex:none}
+.user-chip .un{font-size:var(--fs-small);font-weight:700}
+.user-chip .ur{font-size:var(--fs-tiny);color:var(--ink-faint)}
+
+/* ---- Zona principală ---- */
+.main{position:relative;z-index:1;flex:1;min-width:0;display:flex;flex-direction:column;
+  padding:var(--pad-main);gap:10px;overflow:hidden}
+.page-head{display:flex;align-items:center;justify-content:space-between;gap:16px;flex:none;min-height:48px}
+.page-title{display:flex;align-items:center;gap:12px;min-width:0}
+.page-title h1{margin:0;font-size:var(--fs-title);font-weight:800;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.page-sub{font-size:var(--fs-small);color:var(--ink-dim);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tabs{display:flex;align-items:center;gap:4px;border-bottom:1px solid var(--line);flex:none;overflow:hidden}
+.tab{position:relative;border:0;background:transparent;color:var(--ink-dim);padding:9px 13px;
+  font-size:var(--fs-small);font-weight:600;white-space:nowrap;display:flex;align-items:center;gap:7px}
+.tab:hover{color:#fff}
+.tab.on{color:#fff}
+.tab.on:after{content:"";position:absolute;left:8px;right:8px;bottom:-1px;height:2px;
+  background:var(--red-hi);box-shadow:0 0 10px var(--red);border-radius:2px}
+.tab .cnt{font-size:var(--fs-tiny);background:#2e1b20;border:1px solid var(--line);padding:1px 5px;border-radius:5px;color:var(--ink-dim)}
+.panel{display:flex;flex-direction:column;min-height:0;flex:1;overflow:hidden}
+
+/* ---- Ecran 1: start fără servere ---- */
+.start-main{align-items:center;justify-content:center}
+.start-card{width:640px;max-width:100%;padding:34px 38px 28px;text-align:center;
+  background:rgba(28,16,19,.9);backdrop-filter:blur(8px)}
+[data-vp="1180"] .start-card{width:580px;padding:28px 32px 24px}
+.start-card .logo{width:52px;height:52px;margin:0 auto 14px}
+.start-card h1{margin:0;font-size:30px;font-weight:800;letter-spacing:-.02em}
+[data-vp="1180"] .start-card h1{font-size:26px}
+.start-card p{margin:10px auto 0;max-width:470px;color:var(--ink-dim);line-height:1.55;font-size:var(--fs-body)}
+.start-steps{display:flex;align-items:center;justify-content:center;margin:26px 0 24px}
+.start-steps .st{display:flex;flex-direction:column;align-items:center;gap:7px;width:126px;flex:none}
+.start-steps .st .sq{width:11px;height:11px;background:var(--red-hi);border:1px solid #ff9a9d;
+  transform:rotate(45deg);box-shadow:0 0 12px rgba(229,56,59,.75)}
+.start-steps .st .t{font-size:var(--fs-tiny);font-weight:700;color:var(--ink)}
+.start-steps .ln{height:2px;flex:1;margin-bottom:22px;
+  background:repeating-linear-gradient(90deg,rgba(255,93,97,.85) 0 8px,rgba(229,56,59,.3) 8px 12px);
+  box-shadow:0 0 8px rgba(229,56,59,.45)}
+.start-actions{display:flex;justify-content:center;gap:10px}
+.start-note{margin-top:22px;padding-top:16px;border-top:1px solid var(--line-soft);
+  display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;
+  font-size:var(--fs-tiny);color:var(--ink-faint)}
+.empty-side{padding:16px 12px;border:1px dashed var(--line);border-radius:8px;
+  color:var(--ink-faint);font-size:var(--fs-small);line-height:1.5;text-align:center}
+
+/* ---- Consolă ---- */
+.console-stats{display:flex;gap:12px;flex:none}
+.console-stats .stat{flex:1}
+.logbox{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:var(--bg-console)}
+.logbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;
+  border-bottom:1px solid var(--line-soft);background:#160c0e;flex:none}
+.logbar .input{height:28px;width:220px}
+.logs{flex:1;min-height:0;overflow:auto;padding:10px 14px;font-family:ui-monospace,Consolas,monospace;
+  font-size:12px;line-height:1.62}
+.log-line{display:flex;gap:10px;white-space:pre-wrap}
+.log-line .ts{color:#6d565b;flex:none}
+.log-line .lv{font-weight:700;flex:none;width:66px}
+.log-line.info .lv{color:#8fc2ff}
+.log-line.ok .lv{color:#68e0a0}
+.log-line.warn .lv{color:#ffc86b}
+.log-line.err .lv{color:#ff8588}
+.log-line.sys .lv{color:#ff6f73}
+.log-line .tx{color:#d6c7c9}
+.cmdbar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-top:1px solid var(--line-soft);
+  background:#160c0e;flex:none}
+.cmdbar .input{flex:1;height:34px}
+.graphs{display:grid;grid-template-columns:1fr 1fr;gap:12px;flex:none;height:104px}
+[data-vp="1180"] .graphs{height:80px}
+.graph{padding:9px 13px;display:flex;flex-direction:column;min-height:0}
+.graph-head{display:flex;align-items:center;justify-content:space-between;font-size:var(--fs-tiny);
+  color:var(--ink-faint);font-weight:700;text-transform:uppercase;letter-spacing:.07em}
+.graph-head b{color:var(--ink);font-size:var(--fs-small);letter-spacing:0;text-transform:none}
+.graph svg{width:100%;flex:1;min-height:0;margin-top:4px;overflow:visible}
+
+/* ---- Fișiere ---- */
+.toolbar-page{display:flex;align-items:center;justify-content:space-between;gap:10px;flex:none;flex-wrap:wrap}
+.path{display:flex;align-items:center;gap:6px;font-size:var(--fs-small);color:var(--ink-dim)}
+.path b{color:var(--ink)}
+.selection-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 12px;
+  background:var(--red-soft);border:1px solid rgba(229,56,59,.35);border-radius:var(--radius-sm);
+  font-size:var(--fs-small);flex:none}
+.files-layout{display:flex;flex-direction:column;gap:10px;flex:1;min-height:0}
+.editor{height:206px;display:flex;flex-direction:column;flex:none}
+[data-vp="1180"] .editor{height:162px}
+.editor .card-head{padding:8px 14px}
+.code{flex:1;min-height:0;overflow:auto;padding:8px 14px;background:#12090b;
+  font-family:ui-monospace,Consolas,monospace;font-size:11.5px;line-height:1.6;color:#d6c7c9}
+.code .ln{color:#6d565b;display:inline-block;width:26px;user-select:none}
+.code .key{color:#ff8b8e}
+.code .val{color:#9dd6b5}
+.code .cm{color:#7d666b}
+
+/* ---- Notă de legendă ---- */
+.legend{display:flex;align-items:center;gap:10px;padding:9px 14px;font-size:var(--fs-tiny);
+  color:var(--ink-dim);flex:none}
+.legend .fir{height:18px;flex:1;min-width:0;max-width:none}
+.legend .fir-node{width:7px;height:7px}
+</style>
+</head>
+<body>
+
+<!-- Pictograme comune -->
+<svg style="display:none" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 5l12 7-12 7z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6M20 4v7h-7"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></symbol>
+  <symbol id="i-files" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-term" viewBox="0 0 24 24"><path d="M4 17l6-5-6-5M12 19h8"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V3M7 8l5-5 5 5M4 17v3h16v-3"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5M11 18l-6-6 6-6"/></symbol>
+  <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></symbol>
+</svg>
+
+<!-- Bara de selectare a machetei -->
+<div class="toolbar">
+  <div class="brand">AetherPanel <span>◆</span> machetă interfață</div>
+  <div class="sep"></div>
+  <div class="seg" id="screens">
+    <button data-screen="start" class="on">1 · Start fără servere</button>
+    <button data-screen="list">2 · Meniu și listă</button>
+    <button data-screen="console">3 · Consolă</button>
+    <button data-screen="files">4 · Fișiere</button>
+  </div>
+  <div class="spacer"></div>
+  <div class="seg" id="viewports">
+    <button data-vp="1920" class="on">1920 × 1050</button>
+    <button data-vp="1180">1180 × 780</button>
+  </div>
+  <div class="hint" id="scaleHint">Scală 100%</div>
+</div>
+
+<div class="stage" id="stage">
+  <div class="stage-wrap" id="stageWrap">
+    <div class="stage-label" id="stageLabel">1920 × 1050 · 100%</div>
+    <div class="app-frame" id="appFrame">
+      <div class="app" id="app" data-vp="1920">
+        <div class="app-bg"></div>
+
+        <!-- ===================== SIDEBAR (comună) ===================== -->
+        <aside class="sidebar">
+          <div class="brand-row">
+            <svg class="logo" viewBox="0 0 40 40" aria-hidden="true">
+              <path d="M20 3 36 11.5v17L20 37 4 28.5v-17z" fill="#2a1216" stroke="#e5383b" stroke-width="2"/>
+              <path d="M20 3v17l16-8.5M20 20 4 11.5M20 20v17" stroke="#ff5d61" stroke-width="1.6" fill="none"/>
+              <path d="M20 20 36 11.5" stroke="#ff9a9d" stroke-width="2.6" stroke-linecap="round"/>
+              <circle cx="20" cy="20" r="3" fill="#ff5d61"/>
+            </svg>
+            <div>
+              <div class="brand-name">Aether<em>Panel</em></div>
+              <div class="brand-sub">Servere Minecraft, simplu</div>
+            </div>
+          </div>
+
+          <button class="btn btn-primary" style="width:100%;height:38px">
+            <svg class="ico"><use href="#i-plus"/></svg> Server nou
+          </button>
+
+          <div class="side-sec">
+            <span>Serverele mele</span>
+            <span class="count" id="srvCount">3</span>
+          </div>
+
+          <div class="side-scroll" id="sideServers">
+            <!-- Se completează din JS pentru fiecare ecran -->
+          </div>
+
+          <div class="side-nav">
+            <div class="nav-item"><svg class="ico"><use href="#i-users"/></svg> Acces prieteni</div>
+            <div class="nav-item"><svg class="ico"><use href="#i-globe"/></svg> Comunitate</div>
+          </div>
+          <div class="user-chip">
+            <div class="avatar">M</div>
+            <div style="flex:1;min-width:0">
+              <div class="un">Marius</div>
+              <div class="ur">Gazdă · pe acest calculator</div>
+            </div>
+            <button class="btn btn-ghost btn-sm" title="Deconectare"><svg class="ico"><use href="#i-logout"/></svg></button>
+          </div>
+        </aside>
+
+        <!-- ===================== CONȚINUT (se schimbă) ===================== -->
+        <main class="main" id="mainArea"></main>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ==========================================================================
+   Date de exemplu pentru machetă (nu ating aplicația reală)
+   ========================================================================== */
+const SERVERS = [
+  {id:'smp', name:'Supraviețuire SMP', status:'online',  statusText:'Online',  players:'12 / 20', ram:'1,84 / 2 GB', cpu:'18,4%', port:25565, type:'Paper 1.21.1', dir:'/srv/aether/survival'},
+  {id:'creative', name:'Creative & Build', status:'offline', statusText:'Oprit',  players:'—',       ram:'— / 3 GB',   cpu:'—',     port:25566, type:'Paper 1.21.1', dir:'/srv/aether/creative'},
+  {id:'test', name:'Test 1.21',           status:'starting',statusText:'Pornire',players:'—',       ram:'0,42 / 1 GB', cpu:'6,1%',  port:25567, type:'Paper 1.21.1', dir:'/srv/aether/test'}
+];
+const TABS = ['Consolă','Fișiere','Jucători','Backup-uri','Pornire','Setări','Activitate','Comunitate'];
+const FILES = [
+  {name:'plugins', kind:'folder', size:'—',          mod:'31 dec 2026, 12:40'},
+  {name:'world', kind:'folder', size:'—',          mod:'31 dec 2026, 14:28'},
+  {name:'logs', kind:'folder', size:'—',          mod:'31 dec 2026, 14:31'},
+  {name:'server.properties', kind:'file', size:'1,4 KB', mod:'31 dec 2026, 11:02'},
+  {name:'paper-global.yml', kind:'file', size:'9,8 KB', mod:'30 dec 2026, 18:15'},
+  {name:'bukkit.yml', kind:'file', size:'1,1 KB', mod:'30 dec 2026, 18:15'},
+  {name:'eula.txt', kind:'file', size:'142 B',  mod:'30 dec 2026, 18:10'},
+  {name:'server.jar', kind:'jar', size:'48,2 MB', mod:'30 dec 2026, 18:11'},
+  {name:'latest.log', kind:'file', size:'84 KB', mod:'31 dec 2026, 14:32'}
+];
+const LOGS = [
+  ['14:30:02','INFO','    Serverul „Supraviețuire SMP” pornește (Paper 1.21.1)'],
+  ['14:30:03','SYS ', '    [Aether] Java 25 detectat · memorie alocată 2048 MB'],
+  ['14:30:05','INFO','    Se încarcă lumea „world”...'],
+  ['14:30:09','OK  ','    Lumea a fost încărcată în 3,84 s'],
+  ['14:30:10','INFO','    Serverul ascultă pe 127.0.0.1:25565'],
+  ['14:30:10','SYS ', '    [Aether] Lista publică este oprită (implicit)'],
+  ['14:31:14','OK  ','    Andrei_RPG s-a conectat (12/20 jucători)'],
+  ['14:31:52','OK  ','    MariaBuild s-a conectat (13/20 jucători)'],
+  ['14:32:07','WARN','    Timp de salvare puțin ridicat: 142 ms'],
+  ['14:32:18','INFO','    Salvare automată a lumii „world” finalizată'],
+  ['14:32:31','SYS ', '    [Aether] Comunitate: 2 prieteni au acces la acest server'],
+  ['14:32:44','INFO','    IoanaCraft s-a deconectat']
+];
+const ICON = name => `<svg class="ico"><use href="#i-${name}"/></svg>`;
+const BADGE = s => `<span class="badge ${s.status}"><span class="dot"></span>${s.statusText}</span>`;
+
+/* Firul de redstone: Server -> Listă -> Jucători */
+function fir(activePlayers = true, listLabel = 'Multiplayer'){
+  return `<div class="fir">
+    <div class="fir-step"><span class="fir-node"></span><span class="fir-label"><b>Server</b> · Supraviețuire SMP</span></div>
+    <div class="fir-wire"></div>
+    <div class="fir-step"><span class="fir-node"></span><span class="fir-label">Listă · ${listLabel}</span></div>
+    <div class="fir-wire"></div>
+    <div class="fir-step ${activePlayers?'':'dim'}"><span class="fir-node"></span><span class="fir-label">Jucători · ${activePlayers?'12 / 20':'—'}</span></div>
+  </div>`;
+}
+
+function sidebar(selectedId, count, emptyText){
+  document.getElementById('srvCount').textContent = count;
+  const box = document.getElementById('sideServers');
+  if(emptyText){
+    box.innerHTML = `<div class="empty-side">${emptyText}</div>`;
+    return;
+  }
+  box.innerHTML = SERVERS.map(s => `
+    <div class="srv-item ${s.id===selectedId?'active':''}">
+      <span class="dot ${s.status==='online'?'on':s.status==='starting'?'start':'off'}"></span>
+      <div style="min-width:0;flex:1">
+        <div class="name">${s.name}</div>
+        <div class="meta">${s.statusText} <b>·</b> ${s.status==='offline'?s.type:s.ram}</div>
+      </div>
+    </div>`).join('');
+}
+
+function tabs(active){
+  return `<div class="tabs">${TABS.map(t =>
+    `<button class="tab ${t===active?'on':''}">${t}${t==='Jucători'?'<span class="cnt">12</span>':''}</button>`
+  ).join('')}</div>`;
+}
+
+function serverHead(activeTab){
+  const s = SERVERS[0];
+  return `<div class="page-head">
+      <div style="min-width:0">
+        <div style="display:flex;align-items:center;gap:10px"><h1 style="margin:0">${s.name}</h1>${BADGE(s)}</div>
+        <div class="page-sub">${s.type} · 2048 MB · port ${s.port} · ${s.dir}</div>
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-sm">${ICON('bolt')} Repornește</button>
+        <button class="btn btn-sm">${ICON('stop')} Forțează oprirea</button>
+        <button class="btn btn-primary btn-sm">${ICON('stop')} Oprește</button>
+      </div>
+    </div>
+    ${fir(true)}
+    ${tabs(activeTab)}`;
+}
+
+/* ============================ ECRAN 1: START ============================ */
+function screenStart(){
+  sidebar(null, 0, 'Niciun server încă.<br>Apasă „Server nou” ca să începi.');
+  return `<main class="main start-main">
+    <div class="card start-card">
+      <svg class="logo" viewBox="0 0 40 40" aria-hidden="true">
+        <path d="M20 3 36 11.5v17L20 37 4 28.5v-17z" fill="#2a1216" stroke="#e5383b" stroke-width="2"/>
+        <path d="M20 3v17l16-8.5M20 20 4 11.5M20 20v17" stroke="#ff5d61" stroke-width="1.6" fill="none"/>
+        <circle cx="20" cy="20" r="3" fill="#ff5d61"/>
+      </svg>
+      <h1>Bun venit în AetherPanel</h1>
+      <p>Pornește servere Minecraft și dă-le prietenilor acces direct, fără port forwarding și fără parolă. Totul rămâne pe calculatorul tău.</p>
+      <div class="start-steps">
+        <div class="st"><span class="sq"></span><span class="t">1 · Numele tău</span></div>
+        <div class="ln"></div>
+        <div class="st"><span class="sq"></span><span class="t">2 · Primul server</span></div>
+        <div class="ln"></div>
+        <div class="st"><span class="sq"></span><span class="t">3 · Invită prietenii</span></div>
+      </div>
+      <div class="start-actions">
+        <button class="btn btn-primary btn-lg">${ICON('plus')} Creează primul server</button>
+        <button class="btn btn-lg">${ICON('users')} Intră la un prieten</button>
+      </div>
+      <div class="start-note">
+        <span class="chip red">Nume: Marius</span>
+        <span>Online-mode activ</span><span>·</span><span>Fără port forwarding</span><span>·</span><span>Fără cont sau parolă</span>
+      </div>
+    </div>
+  </main>`;
+}
+
+/* ==================== ECRAN 2: MENIU + LISTĂ SERVERE ==================== */
+function screenList(){
+  sidebar('smp', SERVERS.length, null);
+  return `<main class="main">
+    <div class="page-head">
+      <div style="min-width:0">
+        <div style="display:flex;align-items:center;gap:10px"><h1 style="margin:0">Serverele mele</h1><span class="chip">3 servere</span></div>
+        <div class="page-sub">Alege un server pentru consolă, fișiere și jucători</div>
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-sm">${ICON('refresh')} Actualizează</button>
+        <button class="btn btn-primary btn-sm">${ICON('plus')} Server nou</button>
+      </div>
+    </div>
+    ${fir(false, 'Servere')}
+    <div class="stat-grid" style="flex:none">
+      <div class="card stat"><span class="k">Servere</span><span class="v">3 <small>în total</small></span></div>
+      <div class="card stat"><span class="k">Pornite</span><span class="v">1 <small>online, 1 în pornire</small></span><div class="bar green"><i style="width:33%"></i></div></div>
+      <div class="card stat"><span class="k">Jucători</span><span class="v">12 <small>din 20</small></span><div class="bar green"><i style="width:60%"></i></div></div>
+      <div class="card stat"><span class="k">Memorie folosită</span><span class="v">1,84 <small>din 2 GB</small></span><div class="bar"><i style="width:92%"></i></div></div>
+    </div>
+    <div class="card panel">
+      <div class="card-head">
+        <div><div class="card-title">Lista serverelor</div><div class="card-sub">Stare în timp real · actualizare automată</div></div>
+        <div class="btn-row"><button class="btn btn-sm">${ICON('users')} Acces prieteni</button></div>
+      </div>
+      <div class="table-wrap">
+        <table class="tbl">
+          <thead><tr>
+            <th>Server</th><th>Stare</th><th>Jucători</th><th>Memorie</th><th>CPU</th><th>Port</th><th style="text-align:right">Acțiuni</th>
+          </tr></thead>
+          <tbody>
+            ${SERVERS.map((s,i)=>`<tr class="${i===0?'sel':''}">
+              <td><div class="cell-main">${s.name}<small>${s.type}</small></div></td>
+              <td>${BADGE(s)}</td>
+              <td class="num">${s.players}</td>
+              <td class="num">${s.ram}</td>
+              <td class="num">${s.cpu}</td>
+              <td class="num">${s.port}</td>
+              <td style="text-align:right"><div class="btn-row" style="justify-content:flex-end">
+                <button class="btn btn-sm">${ICON('files')} Fișiere</button>
+                <button class="btn btn-sm">${ICON('term')} Consolă</button>
+                <button class="btn btn-sm ${s.status==='offline'?'btn-primary':''}">${ICON('play')} Pornește</button>
+              </div></td>
+            </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card legend">
+      <span style="font-weight:700;color:var(--ink);white-space:nowrap">Fir de redstone</span>
+      ${fir(false, 'Multiplayer')}
+      <span style="color:var(--ink-faint);white-space:nowrap">Arată drumul: server → listă → jucători</span>
+    </div>
+  </main>`;
+}
+
+/* ======================== ECRAN 3: CONSOLĂ ======================== */
+function spark(points, color){
+  const poly = points.map((p,i)=>`${(i/(points.length-1)*300).toFixed(1)},${(70-p*0.6).toFixed(1)}`).join(' ');
+  return `<svg viewBox="0 0 300 72" preserveAspectRatio="none">
+    <defs><linearGradient id="g-${color}" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="${color}" stop-opacity=".32"/><stop offset="1" stop-color="${color}" stop-opacity="0"/>
+    </linearGradient></defs>
+    <path d="M0,72 L${poly.replaceAll(' ',' L')} L300,72 Z" fill="url(#g-${color})"/>
+    <polyline points="${poly}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>
+  </svg>`;
+}
+function screenConsole(){
+  sidebar('smp', SERVERS.length, null);
+  return `<main class="main">
+    ${serverHead('Consolă')}
+    <div class="console-stats">
+      <div class="card stat"><span class="k">Memorie</span><span class="v">1,84 <small>/ 2 GB</small></span><div class="bar"><i style="width:92%"></i></div></div>
+      <div class="card stat"><span class="k">Procesor</span><span class="v">18,4%</span><div class="bar green"><i style="width:18%"></i></div></div>
+      <div class="card stat"><span class="k">Jucători</span><span class="v">12 <small>/ 20</small></span><div class="bar green"><i style="width:60%"></i></div></div>
+      <div class="card stat"><span class="k">Timp de funcționare</span><span class="v">2 ore <small>14 min</small></span></div>
+    </div>
+    <div class="card logbox">
+      <div class="logbar">
+        <div style="display:flex;align-items:center;gap:8px;font-weight:700;font-size:var(--fs-small)">
+          ${ICON('term')} Ieșire server <span class="chip">5000 linii</span>
+        </div>
+        <div class="btn-row">
+          <div class="input search">${ICON('search')}<span class="ph">Caută în consolă…</span></div>
+          <button class="btn btn-sm">Doar avertismente</button>
+          <button class="btn btn-sm">${ICON('back')} Sus</button>
+        </div>
+      </div>
+      <div class="logs">
+        ${LOGS.map(([ts,lv,tx])=>`<div class="log-line ${lv.trim().toLowerCase()==='sys'?'sys':lv.trim().toLowerCase()==='warn'?'warn':lv.trim().toLowerCase()==='ok'?'ok':'info'}"><span class="ts">${ts}</span><span class="lv">[${lv.trim()}]</span><span class="tx">${tx}</span></div>`).join('')}
+      </div>
+      <div class="cmdbar">
+        <div class="input" style="font-family:ui-monospace,Consolas,monospace">
+          <span class="ph">Scrie o comandă, de exemplu: say salut</span>
+        </div>
+        <button class="btn btn-primary">${ICON('term')} Trimite</button>
+      </div>
+    </div>
+    <div class="graphs">
+      <div class="card graph">
+        <div class="graph-head"><span>Procesor · ultimele 60 s</span><b>18,4%</b></div>
+        ${spark([18,22,17,25,21,19,28,22,16,20,18,24,19,18,21,18],'#ff5d61')}
+      </div>
+      <div class="card graph">
+        <div class="graph-head"><span>Memorie · ultimele 60 s</span><b>1,84 GB</b></div>
+        ${spark([64,66,68,67,70,69,71,70,72,71,72,73,72,73,73,73],'#38d07f')}
+      </div>
+    </div>
+  </main>`;
+}
+
+/* ========================= ECRAN 4: FIȘIERE ========================= */
+function screenFiles(){
+  sidebar('smp', SERVERS.length, null);
+  return `<main class="main">
+    ${serverHead('Fișiere')}
+    <div class="toolbar-page">
+      <div class="path"><span>Server</span> / <span>world</span> / <b>plugins</b>
+        <span class="chip" style="margin-left:6px">9 elemente</span></div>
+      <div class="btn-row">
+        <button class="btn btn-sm">${ICON('back')} Înapoi</button>
+        <button class="btn btn-sm">${ICON('up')} Sus</button>
+        <div class="input search" style="width:190px;height:28px">${ICON('search')}<span class="ph">Caută fișier…</span></div>
+        <button class="btn btn-sm">${ICON('upload')} Încarcă</button>
+        <button class="btn btn-primary btn-sm">${ICON('plus')} Folder nou</button>
+      </div>
+    </div>
+    <div class="selection-bar">
+      <span><b>2 elemente selectate</b> · server.properties, eula.txt</span>
+      <div class="btn-row">
+        <button class="btn btn-sm">Mută</button>
+        <button class="btn btn-sm">Arhivează</button>
+        <button class="btn btn-sm btn-danger">Șterge</button>
+        <button class="btn btn-ghost btn-sm">Anulează selecția</button>
+      </div>
+    </div>
+    <div class="files-layout">
+      <div class="card panel">
+        <div class="card-head">
+          <div class="card-title">Fișiere din /plugins</div>
+          <div class="card-sub">Bifează pentru operații în masă · trage fișiere aici pentru încărcare</div>
+        </div>
+        <div class="table-wrap">
+          <table class="tbl">
+            <thead><tr>
+              <th style="width:36px"></th><th>Nume</th><th>Tip</th><th>Dimensiune</th><th>Modificat</th><th style="text-align:right">Acțiuni</th>
+            </tr></thead>
+            <tbody>
+              ${FILES.map((f,i)=>`<tr class="${i===3||i===6?'sel':''}">
+                <td><input class="cbx" type="checkbox" ${i===3||i===6?'checked':''}></td>
+                <td><div class="cell-main">${ICON(f.kind==='folder'?'folder':f.kind==='jar'?'jar':'file')} ${f.name}</div></td>
+                <td style="color:var(--ink-dim)">${f.kind==='folder'?'Folder':f.kind==='jar'?'Aplicație':'Fișier text'}</td>
+                <td class="num">${f.size}</td>
+                <td style="color:var(--ink-dim)">${f.mod}</td>
+                <td style="text-align:right"><div class="btn-row" style="justify-content:flex-end">
+                  <button class="btn btn-sm">${f.kind==='folder'?'Deschide':'Editează'}</button>
+                  ${f.kind!=='folder'?'<button class="btn btn-sm">Redenumește</button><button class="btn btn-sm btn-danger">Șterge</button>':''}
+                </div></td>
+              </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card editor">
+        <div class="card-head">
+          <div><div class="card-title">${ICON('file')} &nbsp;server.properties</div><div class="card-sub">Editare text · se salvează direct în folderul serverului</div></div>
+          <div class="btn-row">
+            <button class="btn btn-sm btn-primary">Salvează</button>
+            <button class="btn btn-sm">Închide</button>
+          </div>
+        </div>
+        <div class="code">
+          <div><span class="ln">1</span><span class="cm"># Proprietățile serverului Minecraft</span></div>
+          <div><span class="ln">2</span><span class="key">server-port</span>=<span class="val">25565</span></div>
+          <div><span class="ln">3</span><span class="key">online-mode</span>=<span class="val">true</span></div>
+          <div><span class="ln">4</span><span class="key">max-players</span>=<span class="val">20</span></div>
+          <div><span class="ln">5</span><span class="key">motd</span>=<span class="val">Supraviețuire SMP · AetherPanel</span></div>
+          <div><span class="ln">6</span><span class="key">gamemode</span>=<span class="val">survival</span></div>
+          <div><span class="ln">7</span><span class="key">level-name</span>=<span class="val">world</span></div>
+        </div>
+      </div>
+    </div>
+  </main>`;
+}
+
+/* ======================== RANDARE + SCALARE ======================== */
+const SCREENS = {start:screenStart, list:screenList, console:screenConsole, files:screenFiles};
+let current = 'start', vp = 1920;
+
+function fit(){
+  const frame = document.getElementById('appFrame');
+  const wrap = document.getElementById('stageWrap');
+  const stage = document.getElementById('stage');
+  const W = vp, H = vp===1920 ? 1050 : 780;
+  const availW = stage.clientWidth - 36;
+  const availH = Math.max(360, window.innerHeight - 54 - 46);
+  const scale = Math.min(1, availW/W, availH/H);
+  frame.style.width = W+'px'; frame.style.height = H+'px';
+  frame.style.transform = `scale(${scale})`;
+  wrap.style.width = Math.ceil(W*scale)+'px';
+  wrap.style.height = Math.ceil(H*scale)+'px';
+  const pct = Math.round(scale*100);
+  document.getElementById('scaleHint').textContent = `Scală ${pct}%`;
+  document.getElementById('stageLabel').textContent = `${W} × ${H} · ${pct}%`;
+}
+function render(){
+  const app = document.getElementById('app');
+  app.dataset.vp = vp;
+  document.getElementById('mainArea').outerHTML = SCREENS[current]();
+  fit();
+}
+document.getElementById('screens').addEventListener('click', e => {
+  const b = e.target.closest('button'); if(!b) return;
+  current = b.dataset.screen;
+  document.querySelectorAll('#screens button').forEach(x=>x.classList.toggle('on', x===b));
+  render();
+});
+document.getElementById('viewports').addEventListener('click', e => {
+  const b = e.target.closest('button'); if(!b) return;
+  vp = Number(b.dataset.vp);
+  document.querySelectorAll('#viewports button').forEach(x=>x.classList.toggle('on', x===b));
+  render();
+});
+window.addEventListener('resize', fit);
+render();
+</script>
+</body>
+</html>
