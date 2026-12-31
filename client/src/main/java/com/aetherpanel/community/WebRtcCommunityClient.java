@@ -142,6 +142,9 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
                         currentDirectory.relay(), server, error -> {
                             lastError = rootMessage(error);
                             refreshFromNetwork();
+                        }, status -> {
+                            lastError = "AetherPanel: " + status;
+                            refreshFromNetwork();
                         });
                 CONNECTIONS.put(key, connection);
             } catch (IOException | RuntimeException e) {
@@ -151,6 +154,8 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
             }
         }
 
+        lastError = "AetherPanel: connecting to " + server.name() + "…";
+        refreshFromNetwork();
         // The WebRTC attempt plus the relay-stream fallback share this budget.
         connection.ready().orTimeout(90, TimeUnit.SECONDS).whenComplete((port, error) -> {
             synchronized (WebRtcCommunityClient.class) {
@@ -163,6 +168,7 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
                 refreshFromNetwork();
                 return;
             }
+            lastError = null;
             int localPort = port;
             minecraft.execute(() -> {
                 if (connection.isClosed() || manualStop) {
@@ -253,7 +259,7 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
             current = current.getCause();
         }
         if (current instanceof java.util.concurrent.TimeoutException) {
-            return "the host did not answer in time. Check that the world is still open to LAN, then try again";
+            return "the host did not answer in time — make sure the host panel and this mod are both up to date (same release), then try again";
         }
         return current.getMessage() == null ? current.toString() : current.getMessage();
     }

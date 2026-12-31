@@ -85,6 +85,28 @@ class PanelBridgeTest {
     }
 
     @Test
+    void joinThroughFallbackConnectionReachesTheStub() throws Exception {
+        String relayUrl = System.getenv("AETHER_INTEROP_RELAY");
+        String peerFile = System.getenv("AETHER_PANEL_PEER_FILE");
+        Assumptions.assumeTrue(relayUrl != null && !relayUrl.isBlank()
+                && peerFile != null && !peerFile.isBlank(), "bridge relay and panel key file are not set");
+        String panelKey = awaitPanelKey(Path.of(peerFile));
+
+        try (Session session = new Session(relayUrl)) {
+            System.out.println("[bridge-test] fallback case: joining through the fallback connection");
+            FallbackJoinConnection connection = session.connectFallback(
+                    new CommunityServer(LISTED_SESSION, "CI test server", panelKey, 25565, System.currentTimeMillis()));
+            try {
+                int localPort = connection.ready().get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                assertPingRoundTrip(localPort);
+            } finally {
+                connection.close();
+                Thread.sleep(1000);
+            }
+        }
+    }
+
+    @Test
     void unknownServerIsRefusedWithAClearMessage() throws Exception {
         String relayUrl = System.getenv("AETHER_INTEROP_RELAY");
         String peerFile = System.getenv("AETHER_PANEL_PEER_FILE");
@@ -173,6 +195,19 @@ class PanelBridgeTest {
         CommunityClientConnection connect(CommunityServer server) throws IOException {
             CommunityClientConnection created = new CommunityClientConnection(
                     directory.identity(), directory.relay(), server, error -> { });
+            synchronized (lock) {
+                connection = created;
+                for (NostrProtocol.Message message : early) {
+                    created.handleSignal(message);
+                }
+                early.clear();
+            }
+            return created;
+        }
+
+        FallbackJoinConnection connectFallback(CommunityServer server) throws IOException {
+            FallbackJoinConnection created = new FallbackJoinConnection(
+                    directory.identity(), directory.relay(), server, error -> { }, status -> { });
             synchronized (lock) {
                 connection = created;
                 for (NostrProtocol.Message message : early) {
