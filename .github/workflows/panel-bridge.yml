@@ -98,7 +98,7 @@ jobs:
 
       - name: Check result (no skipped tests)
         if: always()
-        run: python3 interop/check_junit.py 'client/build/test-results/test/*PanelBridgeTest*.xml' 2
+        run: python3 interop/check_junit.py 'client/build/test-results/test/*PanelBridgeTest*.xml' 3
 
       - name: Show panel, stub and relay logs
         if: always()

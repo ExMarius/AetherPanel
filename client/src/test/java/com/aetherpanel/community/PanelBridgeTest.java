@@ -28,7 +28,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * CI starts a relay, the panel binary in bridge self-test mode and a Minecraft
  * status stub. This test offers a connection to the listed server, sends a
  * Minecraft status ping through the data channel and checks the answer comes back.
- * It also checks that an unknown server is refused with a clear message.
+ * It also checks that an unknown server is refused with a clear message, and that the
+ * relay-stream fallback transport (used when no direct WebRTC path exists) carries the
+ * same status ping to the stub.
  * It runs on one machine: it does not show that the path works between networks.
  */
 class PanelBridgeTest {
@@ -47,6 +49,29 @@ class PanelBridgeTest {
         try (Session session = new Session(relayUrl)) {
             System.out.println("[bridge-test] ping case: offering to the listed test server");
             CommunityClientConnection connection = session.connect(
+                    new CommunityServer(LISTED_SESSION, "CI test server", panelKey, 25565, System.currentTimeMillis()));
+            try {
+                int localPort = connection.ready().get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                assertPingRoundTrip(localPort);
+            } finally {
+                connection.close();
+                // The bye is sent asynchronously; give it a moment before the relay socket closes.
+                Thread.sleep(1000);
+            }
+        }
+    }
+
+    @Test
+    void relayStreamReachesTheStubThroughThePanelHost() throws Exception {
+        String relayUrl = System.getenv("AETHER_INTEROP_RELAY");
+        String peerFile = System.getenv("AETHER_PANEL_PEER_FILE");
+        Assumptions.assumeTrue(relayUrl != null && !relayUrl.isBlank()
+                && peerFile != null && !peerFile.isBlank(), "bridge relay and panel key file are not set");
+        String panelKey = awaitPanelKey(Path.of(peerFile));
+
+        try (Session session = new Session(relayUrl)) {
+            System.out.println("[bridge-test] stream case: opening the relay stream to the listed test server");
+            RelayStreamConnection connection = session.connectStream(
                     new CommunityServer(LISTED_SESSION, "CI test server", panelKey, 25565, System.currentTimeMillis()));
             try {
                 int localPort = connection.ready().get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
@@ -138,7 +163,7 @@ class PanelBridgeTest {
         private final CommunityDirectory directory;
         private final Object lock = new Object();
         private final List<NostrProtocol.Message> early = new ArrayList<>();
-        private CommunityClientConnection connection;
+        private JoinConnection connection;
 
         Session(String relayUrl) {
             System.setProperty("aether.nostr.relays", relayUrl);
@@ -147,6 +172,19 @@ class PanelBridgeTest {
 
         CommunityClientConnection connect(CommunityServer server) throws IOException {
             CommunityClientConnection created = new CommunityClientConnection(
+                    directory.identity(), directory.relay(), server, error -> { });
+            synchronized (lock) {
+                connection = created;
+                for (NostrProtocol.Message message : early) {
+                    created.handleSignal(message);
+                }
+                early.clear();
+            }
+            return created;
+        }
+
+        RelayStreamConnection connectStream(CommunityServer server) {
+            RelayStreamConnection created = new RelayStreamConnection(
                     directory.identity(), directory.relay(), server, error -> { });
             synchronized (lock) {
                 connection = created;
