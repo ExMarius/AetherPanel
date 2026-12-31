@@ -244,45 +244,127 @@ fn show_empty(ui: &mut egui::Ui, app: &mut AetherApp) {
 
     let mut open_create = false;
     let mut open_guide = false;
-    ui.centered_and_justified(|ui| {
+    let user_name = {
+        let typed = app.login.name.trim().to_string();
+        if typed.is_empty() {
+            crate::ui::login::current_name()
+        } else {
+            typed
+        }
+    };
+    let title_size = if ui.available_width() > 1100.0 { 30.0 } else { 26.0 };
+    let card_width = (ui.available_width() - 64.0).clamp(240.0, 580.0);
+
+    theme::empty_card(ui, card_width, |ui| {
         ui.vertical_centered(|ui| {
-            ui.add_space(ui.available_height() * 0.28);
-            ui.label(RichText::new("Bun venit în AetherPanel").size(22.0).strong().color(theme::TEXT));
-            ui.add_space(4.0);
+            theme::logo(ui, 52.0);
+            ui.add_space(14.0);
             ui.label(
-                RichText::new("Creează un server nou sau intră la un prieten care îți dă acces la serverele lui.")
-                    .color(theme::TEXT_DIM),
+                RichText::new("Bun venit în AetherPanel")
+                    .size(title_size)
+                    .strong()
+                    .color(theme::TEXT),
             );
-            ui.add_space(18.0);
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("Creează un server").size(16.0).color(Color32::WHITE))
-                        .fill(theme::ACCENT)
-                        .min_size(egui::vec2(260.0, 44.0)),
+            ui.add_space(10.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "Pornește servere Minecraft și dă-le prietenilor acces direct, \
+fără port forwarding și fără parolă. Totul rămâne pe calculatorul tău.",
+                    )
+                    .color(theme::TEXT_DIM),
                 )
-                .clicked()
-            {
-                open_create = true;
-            }
-            ui.add_space(8.0);
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("Intră la un prieten").size(16.0).color(theme::TEXT))
-                        .fill(theme::BG_CARD)
-                        .min_size(egui::vec2(260.0, 44.0)),
-                )
-                .clicked()
-            {
-                open_guide = true;
-            }
+                .wrap(),
+            );
+            ui.add_space(26.0);
+
+            // Three short steps joined by the redstone wire, as in the mockup.
+            let total = ui.available_width();
+            let wire = ((total - 378.0) / 2.0).clamp(16.0, 120.0);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                start_step(ui, "1 · Numele tău");
+                step_wire(ui, wire);
+                start_step(ui, "2 · Primul server");
+                step_wire(ui, wire);
+                start_step(ui, "3 · Invită prietenii");
+            });
+
+            ui.add_space(24.0);
+            ui.horizontal(|ui| {
+                if theme::primary_button(
+                    ui,
+                    RichText::new("+  Creează primul server").strong(),
+                    egui::vec2(250.0, 46.0),
+                ) {
+                    open_create = true;
+                }
+                if theme::secondary_button(
+                    ui,
+                    RichText::new("Intră la un prieten").strong(),
+                    egui::vec2(220.0, 46.0),
+                ) {
+                    open_guide = true;
+                }
+            });
+
+            ui.add_space(22.0);
+            ui.separator();
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if !user_name.is_empty() {
+                    theme::chip(ui, &format!("Nume: {user_name}"), true);
+                }
+                ui.label(RichText::new("Online-mode activ").size(10.5).color(theme::TEXT_FAINT));
+                ui.label(RichText::new("·").size(10.5).color(theme::TEXT_FAINT));
+                ui.label(RichText::new("Fără port forwarding").size(10.5).color(theme::TEXT_FAINT));
+                ui.label(RichText::new("·").size(10.5).color(theme::TEXT_FAINT));
+                ui.label(RichText::new("Fără cont sau parolă").size(10.5).color(theme::TEXT_FAINT));
+            });
         });
     });
+
     if open_create {
         app.open_create_dialog();
     }
     if open_guide {
         app.friend_guide = true;
     }
+}
+
+/// One numbered step of the start card: a glowing redstone square over its label.
+fn start_step(ui: &mut egui::Ui, label: &str) {
+    ui.vertical(|ui| {
+        ui.set_width(126.0);
+        ui.vertical_centered(|ui| {
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(11.0, 11.0), egui::Sense::hover());
+            let painter = ui.painter();
+            painter.circle_filled(
+                rect.center(),
+                9.0,
+                Color32::from_rgba_unmultiplied(229, 56, 59, 45),
+            );
+            painter.rect_filled(rect.shrink(1.0), CornerRadius::same(1), theme::RED_HI);
+            ui.add_space(7.0);
+            ui.label(RichText::new(label).size(10.5).strong().color(theme::TEXT));
+        });
+    });
+}
+
+/// The glowing wire stretch between two start steps.
+fn step_wire(ui: &mut egui::Ui, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 11.0), egui::Sense::hover());
+    let y = rect.center().y;
+    let painter = ui.painter();
+    painter.line_segment(
+        [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+        Stroke::new(4.0, Color32::from_rgba_unmultiplied(229, 56, 59, 35)),
+    );
+    painter.line_segment(
+        [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+        Stroke::new(1.8, theme::RED_HI),
+    );
 }
 
 fn status_badge(ui: &mut egui::Ui, status: ServerStatus) {

@@ -1,35 +1,124 @@
-//! Left sidebar: app title, "New Server" button and the live server list.
+//! Left sidebar: brand, "Server nou" button, the live server list,
+//! bottom navigation and the signed-in user chip.
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 
 use crate::{
-    app::AetherApp,
+    app::{AetherApp, ServerTab, ServerUi},
     models::{ServerId, ServerStatus},
     ui::theme,
 };
 
+/// Romanian size with a comma, e.g. `1,84` instead of `1.84`; drops `,00`.
+fn format_ro(value: f64) -> String {
+    let text = format!("{value:.2}").replace('.', ",");
+    let text = text.trim_end_matches('0').trim_end_matches(',');
+    if text.is_empty() || text == "-" {
+        "0".to_string()
+    } else {
+        text.to_string()
+    }
+}
+
+/// Second line of a server row, exactly as in the approved mockup:
+/// running servers show used memory, stopped ones show the server type.
+fn server_meta(server: &ServerUi) -> String {
+    let status = theme::status_label_ro(server.status);
+    if server.status == ServerStatus::Offline {
+        let kind = server.config.server_type.label();
+        match &server.config.mc_version {
+            Some(version) if !version.trim().is_empty() => {
+                format!("{status} · {kind} {}", version.trim())
+            }
+            _ => format!("{status} · {kind}"),
+        }
+    } else {
+        let used_gb = server.ram_bytes as f64 / 1_073_741_824.0;
+        let total_gb = server.config.ram_mb as f64 / 1024.0;
+        format!("{status} · {} / {} GB", format_ro(used_gb), format_ro(total_gb))
+    }
+}
+
+/// One full-width row of the bottom navigation. Returns true when clicked.
+fn nav_item(
+    ui: &mut egui::Ui,
+    text: &str,
+    on: bool,
+    enabled: bool,
+    hover: Option<&str>,
+) -> bool {
+    let fill = if on {
+        Color32::from_rgba_unmultiplied(229, 56, 59, 36)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let color = if on {
+        theme::RED_HI
+    } else if enabled {
+        theme::TEXT_DIM
+    } else {
+        theme::TEXT_FAINT
+    };
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let response = egui::Frame::new()
+        .fill(fill)
+        .corner_radius(CornerRadius::same(7))
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(egui::Label::new(RichText::new(text).strong().color(color)).truncate());
+        })
+        .response
+        .interact(sense);
+    let response = match hover {
+        Some(text) => response.on_hover_text(text),
+        None => response,
+    };
+    response.clicked()
+}
+
 pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
+    // ---- brand: logo mark, name and one-line promise ----
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("AetherPanel")
-                .size(20.0)
-                .strong()
-                .color(theme::TEXT),
-        );
+        theme::logo(ui, 34.0);
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.label(RichText::new("Aether").size(17.0).strong().color(theme::TEXT));
+                ui.label(RichText::new("Panel").size(17.0).strong().color(theme::RED_HI));
+            });
+            ui.label(
+                RichText::new("Servere Minecraft, simplu")
+                    .size(10.5)
+                    .color(theme::TEXT_FAINT),
+            );
+        });
     });
-    ui.label(
-        RichText::new("Minecraft server manager")
-            .small()
-            .color(theme::TEXT_FAINT),
-    );
+    ui.add_space(12.0);
+
+    // ---- primary action ----
+    let can_create = app.creating.is_none();
     if ui
-        .add(egui::Button::new(RichText::new("Log out").small().color(theme::TEXT_DIM)).frame(false))
+        .add_enabled(
+            can_create,
+            egui::Button::new(
+                RichText::new("+  Server nou")
+                    .strong()
+                    .color(Color32::WHITE),
+            )
+            .fill(theme::ACCENT)
+            .min_size(egui::vec2(ui.available_width(), 38.0)),
+        )
         .clicked()
     {
-        app.login.lock();
+        app.open_create_dialog();
     }
 
-    // ---- auto-updater banner ----
+    // ---- auto-updater banner (kept from the previous menu) ----
     if let Some(info) = app.update_available.clone() {
         ui.add_space(8.0);
         if ui
@@ -42,118 +131,123 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
                 .fill(theme::AMBER)
                 .min_size(egui::vec2(ui.available_width(), 30.0)),
             )
-            .on_hover_text("Download the new version and restart AetherPanel")
+            .on_hover_text("Descarcă versiunea nouă și repornește AetherPanel")
             .clicked()
         {
             app.update_confirm = true;
         }
         if let Some(error) = app.update_error.clone() {
-            ui.label(RichText::new(error).small().color(theme::LOG_ERROR));
+            ui.add(egui::Label::new(RichText::new(error).small().color(theme::LOG_ERROR)).wrap());
         }
     }
 
-    ui.add_space(10.0);
-
-    let can_create = app.creating.is_none();
-    if ui
-        .add_enabled(
-            can_create,
-            egui::Button::new(RichText::new("+ New Server").color(Color32::WHITE))
-                .fill(theme::ACCENT)
-                .min_size(egui::vec2(ui.available_width(), 32.0)),
-        )
-        .clicked()
-    {
-        app.open_create_dialog();
-    }
-
-    ui.add_space(6.0);
-    if ui
-        .add(
-            egui::Button::new(RichText::new("Remote access").color(theme::TEXT))
-                .fill(theme::BG_CARD)
-                .min_size(egui::vec2(ui.available_width(), 30.0)),
-        )
-        .clicked()
-    {
-        app.remote_page = true;
-    }
-
     ui.add_space(12.0);
-    ui.label(
-        RichText::new(format!("SERVERS ({})", app.servers.len()))
-            .small()
-            .strong()
-            .color(theme::TEXT_FAINT),
-    );
-    ui.add_space(2.0);
+    theme::section_label(ui, "Serverele mele", Some(app.servers.len()));
+    ui.add_space(6.0);
 
     let mut clicked: Option<ServerId> = None;
 
+    // Reserve room for the bottom navigation and the user chip, so the
+    // server list scrolls instead of pushing them off the screen.
+    let list_height = (ui.available_height() - 156.0).max(70.0);
     egui::ScrollArea::vertical()
+        .id_salt("sidebar_servers")
         .auto_shrink([false, false])
+        .max_height(list_height)
         .show(ui, |ui| {
             if app.servers.is_empty() {
-                ui.add_space(10.0);
-                ui.label(
-                    RichText::new("No servers yet.\nClick \"+ New Server\" to create one.")
-                        .small()
-                        .color(theme::TEXT_DIM),
-                );
+                egui::Frame::new()
+                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(12, 16))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                RichText::new("Niciun server încă.\nApasă „Server nou” ca să începi.")
+                                    .small()
+                                    .color(theme::TEXT_FAINT),
+                            );
+                        });
+                    });
             }
 
             for server in &app.servers {
                 let selected = app.selected.as_deref() == Some(server.id.as_str());
                 let fill = if selected {
-                    theme::ACCENT_SOFT
+                    Color32::from_rgba_unmultiplied(229, 56, 59, 48)
                 } else {
-                    Color32::TRANSPARENT
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 5)
                 };
                 let stroke = if selected {
-                    Stroke::new(1.0, theme::ACCENT)
+                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(229, 56, 59, 128))
                 } else {
                     Stroke::NONE
                 };
+                let meta = server_meta(server);
+                let dot_color = theme::status_color(server.status);
 
                 let response = egui::Frame::new()
                     .fill(fill)
                     .stroke(stroke)
                     .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::symmetric(10, 8))
+                    .inner_margin(Margin::symmetric(11, 9))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
+                        ui.with_layout(
+                            egui::Layout::left_to_right(egui::Align::Min),
+                            |ui| {
+                                // Left accent bar; a transparent spacer of the
+                                // same width keeps every row aligned.
+                                let (bar, _) = ui.allocate_exact_size(
+                                    egui::vec2(3.0, 34.0),
+                                    egui::Sense::hover(),
+                                );
+                                if selected {
+                                    ui.painter().rect_filled(
+                                        bar,
+                                        CornerRadius::same(1),
+                                        theme::RED_HI,
+                                    );
+                                }
+                                // Status dot, aligned with the name line.
+                                let (dot_rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(9.0, 17.0),
+                                    egui::Sense::hover(),
+                                );
+                                let center = dot_rect.center();
+                                if server.status != ServerStatus::Offline {
+                                    ui.painter().circle_filled(
+                                        center,
+                                        7.0,
+                                        Color32::from_rgba_unmultiplied(
+                                            dot_color.r(),
+                                            dot_color.g(),
+                                            dot_color.b(),
+                                            45,
+                                        ),
+                                    );
+                                }
+                                ui.painter().circle_filled(center, 4.0, dot_color);
 
-                        ui.horizontal(|ui| {
-                            let (dot_rect, _) = ui.allocate_exact_size(
-                                egui::vec2(9.0, 9.0),
-                                egui::Sense::hover(),
-                            );
-                            ui.painter().circle_filled(
-                                dot_rect.center(),
-                                4.5,
-                                theme::status_color(server.status),
-                            );
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&server.config.name)
-                                        .strong()
-                                        .color(theme::TEXT),
-                                )
-                                .truncate(),
-                            );
-                        });
-
-                        let detail = if server.status == ServerStatus::Offline {
-                            format!("{} · {} MB", server.status.label(), server.config.ram_mb)
-                        } else {
-                            format!(
-                                "{} · {:.0} MB · {:.1}% CPU",
-                                server.status.label(),
-                                server.ram_bytes as f64 / 1_048_576.0,
-                                server.cpu_percent
-                            )
-                        };
-                        ui.add(egui::Label::new(RichText::new(detail).small().color(theme::TEXT_DIM)).truncate());
+                                ui.vertical(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&server.config.name)
+                                                .strong()
+                                                .color(theme::TEXT),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(meta).size(10.5).color(theme::TEXT_DIM),
+                                        )
+                                        .truncate(),
+                                    );
+                                });
+                            },
+                        );
                     })
                     .response
                     .interact(egui::Sense::click())
@@ -163,7 +257,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
                     clicked = Some(server.id.clone());
                 }
 
-                ui.add_space(4.0);
+                ui.add_space(6.0);
             }
         });
 
@@ -171,4 +265,94 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
         app.selected = Some(id);
         app.remote_page = false;
     }
+
+    // ---- bottom navigation ----
+    ui.separator();
+    ui.add_space(4.0);
+    let selected_index = app
+        .servers
+        .iter()
+        .position(|server| app.selected.as_deref() == Some(server.id.as_str()));
+    let community_on = matches!(
+        selected_index,
+        Some(index)
+            if !app.remote_page && app.servers[index].tab == ServerTab::Community
+    );
+
+    if nav_item(ui, "Acces prieteni", app.remote_page, true, None) {
+        app.remote_page = true;
+    }
+    ui.add_space(3.0);
+    let community_hover = if selected_index.is_some() {
+        None
+    } else {
+        Some("Alege mai întâi un server")
+    };
+    if nav_item(
+        ui,
+        "Comunitate",
+        community_on,
+        selected_index.is_some(),
+        community_hover,
+    ) {
+        if let Some(index) = selected_index {
+            app.servers[index].tab = ServerTab::Community;
+            app.remote_page = false;
+        }
+    }
+
+    // ---- signed-in user chip ----
+    ui.add_space(6.0);
+    ui.separator();
+    let user_name = {
+        let typed = app.login.name.trim().to_string();
+        if typed.is_empty() {
+            crate::ui::login::current_name()
+        } else {
+            typed
+        }
+    };
+    let initial: String = user_name
+        .chars()
+        .next()
+        .map(|ch| ch.to_uppercase().collect())
+        .unwrap_or_else(|| "A".to_string());
+
+    ui.horizontal(|ui| {
+        egui::Frame::new()
+            .fill(theme::ACCENT)
+            .corner_radius(CornerRadius::same(7))
+            .inner_margin(Margin::symmetric(9, 6))
+            .show(ui, |ui| {
+                ui.label(RichText::new(initial).strong().color(Color32::WHITE));
+            });
+        // Logout pinned to the right edge, name next to the avatar.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("Ieși").small().color(theme::TEXT_DIM))
+                        .frame(false),
+                )
+                .on_hover_text("Deconectare")
+                .clicked()
+            {
+                app.login.lock();
+            }
+        });
+        ui.vertical(|ui| {
+            ui.set_width(150.0);
+            let name = if user_name.is_empty() { "Tu" } else { &user_name };
+            ui.add(
+                egui::Label::new(RichText::new(name).strong().color(theme::TEXT)).truncate(),
+            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new("Gazdă · pe acest calculator")
+                        .size(10.5)
+                        .color(theme::TEXT_FAINT),
+                )
+                .truncate(),
+            );
+        });
+    });
 }

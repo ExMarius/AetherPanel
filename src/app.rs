@@ -667,14 +667,16 @@ impl eframe::App for AetherApp {
             theme::paint_background(ui.ctx(), &texture);
         }
 
+        // Wide windows get the mockup's 1920 spacing, smaller ones the 1180 one.
+        let wide = ui.ctx().content_rect().width() > 1400.0;
         egui::Panel::left("aether_sidebar")
             .resizable(false)
-            .exact_size(284.0)
+            .exact_size(if wide { 264.0 } else { 236.0 })
             .show_separator_line(true)
             .frame(
                 egui::Frame::new()
-                    .fill(theme::BG_PANEL)
-                    .inner_margin(egui::Margin::symmetric(14, 14)),
+                    .fill(theme::SIDEBAR_BG)
+                    .inner_margin(egui::Margin::symmetric(12, 16)),
             )
             .show(ui, |ui| {
                 crate::ui::sidebar::show(ui, self);
@@ -684,7 +686,11 @@ impl eframe::App for AetherApp {
             .frame(
                 egui::Frame::new()
                     .fill(if self.background.is_some() { egui::Color32::TRANSPARENT } else { theme::BG_MAIN })
-                    .inner_margin(egui::Margin::symmetric(20, 16)),
+                    .inner_margin(if wide {
+                        egui::Margin::symmetric(26, 22)
+                    } else {
+                        egui::Margin::symmetric(18, 14)
+                    }),
             )
             .show(ui, |ui| {
                 crate::ui::server_view::show(ui, self);
