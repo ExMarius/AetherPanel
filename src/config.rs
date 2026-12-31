@@ -14,7 +14,7 @@ use crate::models::{ServerConfig, ServerType};
 
 const APP_DIR_NAME: &str = "AetherPanel";
 const CONFIG_FILE: &str = "config.toml";
-const SERVER_CONFIG_FILE: &str = "server.toml";
+pub(crate) const SERVER_CONFIG_FILE: &str = "server.toml";
 
 /// Filesystem locations used by the app.
 #[derive(Debug, Clone)]

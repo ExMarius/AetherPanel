@@ -345,6 +345,8 @@ struct HostServer {
     /// Server folder, known as soon as the panel lists the server.
     dir: Option<PathBuf>,
     launch: Option<(PathBuf, ServerConfig)>,
+    /// Modification time of the config file the launch config came from.
+    config_stamp: Option<std::time::SystemTime>,
     log: VecDeque<String>,
 }
 
@@ -686,10 +688,16 @@ pub fn sync_servers(servers: &[(ServerId, String, PathBuf)]) {
             server.name = name.clone();
             server.dir = Some(dir.clone());
             // A remote Start needs a launch config even if the owner never
-            // started this server from the panel.
-            if server.launch.is_none() {
+            // started this server from the panel. Refresh it whenever the
+            // config file changed, so settings edits apply without a restart
+            // of this panel.
+            let stamp = std::fs::metadata(dir.join(crate::config::SERVER_CONFIG_FILE))
+                .and_then(|meta| meta.modified())
+                .ok();
+            if server.launch.is_none() || (stamp.is_some() && server.config_stamp != stamp) {
                 if let Ok(config) = crate::config::load_server_config(dir) {
                     server.launch = Some((dir.clone(), config));
+                    server.config_stamp = stamp;
                 }
             }
         }
@@ -708,7 +716,7 @@ pub fn guests() -> Vec<Guest> {
 fn add_friend_key(label: &str, key: &str, grants: Vec<Grant>) -> Result<()> {
     let grants = clean_grants(grants)?;
     let mut guard = lock(&HOST);
-    let host = guard.as_mut().context("the panel is not ready yet")?;
+    let host = guard.as_mut().context("panoul nu este încă pregătit")?;
     if friend_index(&host.guests, key).is_some() {
         bail!("this friend is already added");
     }
@@ -778,7 +786,7 @@ pub fn journal_lines(max: usize) -> Vec<String> {
 pub fn set_grants(id: &str, grants: Vec<Grant>) -> Result<()> {
     let grants = if grants.is_empty() { Vec::new() } else { clean_grants(grants)? };
     let mut guard = lock(&HOST);
-    let host = guard.as_mut().context("the panel is not ready yet")?;
+    let host = guard.as_mut().context("panoul nu este încă pregătit")?;
     let guest = host.guests.iter_mut().find(|guest| guest.id == id).context("unknown guest")?;
     guest.grants = grants;
     guest.role = None;
@@ -788,7 +796,7 @@ pub fn set_grants(id: &str, grants: Vec<Grant>) -> Result<()> {
 /// Removes a guest. Their secret stops working immediately.
 pub fn revoke(id: &str) -> Result<()> {
     let mut guard = lock(&HOST);
-    let host = guard.as_mut().context("the panel is not ready yet")?;
+    let host = guard.as_mut().context("panoul nu este încă pregătit")?;
     host.guests.retain(|guest| guest.id != id);
     save_json(&host.store.join("guests.json"), &host.guests)
 }
@@ -801,7 +809,7 @@ fn execute(guest: &Guest, request: &Value) -> Value {
 
     let mut guard = lock(&HOST);
     let Some(host) = guard.as_mut() else {
-        return failure("the panel is not ready yet");
+        return failure("Panoul nu este încă pregătit.");
     };
     match action {
         "list" => {
@@ -815,16 +823,18 @@ fn execute(guest: &Guest, request: &Value) -> Value {
                     json!({"id": id, "name": name, "status": state.status_label()})
                 })
                 .collect();
-            json!({"ok": true, "perms": Vec::<&str>::new(), "message": "", "servers": servers})
+            // No "perms" here: the list says nothing about the open server,
+            // and an empty list must not wipe the guest's current access.
+            json!({"ok": true, "message": "", "servers": servers})
         }
         "status" => {
             // Same answer for "no access" and "no such server", so ids are not leaked.
             let perms = guest.perms_for(&server);
             if !perms.contains(&Perm::View) {
-                return failure("unknown server");
+                return failure("Server necunoscut sau fără acces pe panoul gazdei.");
             }
             let Some(state) = host.servers.get(&server) else {
-                return failure("unknown server");
+                return failure("Server necunoscut sau fără acces pe panoul gazdei.");
             };
             let skip = state.log.len().saturating_sub(LOG_SENT);
             let log: Vec<&String> = state.log.iter().skip(skip).collect();
@@ -839,24 +849,24 @@ fn execute(guest: &Guest, request: &Value) -> Value {
         "start" | "restart" | "stop" | "kill" | "say" => {
             let needed = if action == "say" { Perm::Console } else { Perm::Power };
             if !guest.can(&server, needed) {
-                return failure("you do not have this permission on this server");
+                return failure("Nu ai această permisiune pe acest server.");
             }
             let Some(state) = host.servers.get(&server) else {
-                return failure("unknown server");
+                return failure("Server necunoscut sau fără acces pe panoul gazdei.");
             };
             let command = match action {
                 "start" => {
                     if matches!(state.status, Some(ServerStatus::Online | ServerStatus::Starting)) {
-                        return failure("the server is already running");
+                        return failure("Serverul merge deja.");
                     }
                     let Some((dir, config)) = state.launch.clone() else {
-                        return failure("start this server once from the panel first");
+                        return failure("Pornește întâi serverul o dată de pe panoul gazdei.");
                     };
                     UiCommand::Start { id: server.clone(), dir, config }
                 }
                 "restart" => {
                     let Some((dir, config)) = state.launch.clone() else {
-                        return failure("start this server once from the panel first");
+                        return failure("Pornește întâi serverul o dată de pe panoul gazdei.");
                     };
                     UiCommand::Restart { id: server.clone(), dir, config }
                 }
@@ -868,20 +878,20 @@ fn execute(guest: &Guest, request: &Value) -> Value {
                         || line.chars().count() > LINE_MAX
                         || line.chars().any(|c| c == '\n' || c == '\r');
                     if invalid {
-                        return failure("invalid console command");
+                        return failure("Comandă de consolă nevalidă.");
                     }
                     UiCommand::SendCommand { id: server.clone(), line }
                 }
             };
             let Some(sender) = host.commands.clone() else {
-                return failure("the panel cannot run commands");
+                return failure("Panoul gazdei nu poate executa comenzi acum.");
             };
             if sender.send(command).is_err() {
-                return failure("the panel cannot run commands");
+                return failure("Panoul gazdei nu poate executa comenzi acum.");
             }
             json!({"ok": true, "perms": keys(&guest.perms_for(&server)), "message": format!("{action}: sent")})
         }
-        _ => failure("unknown action"),
+        _ => failure("Acțiune necunoscută."),
     }
 }
 
@@ -900,10 +910,10 @@ async fn execute_files(guest: &Guest, request: &Value) -> Value {
     let needed = match action {
         "files_list" | "files_read" => Perm::FilesView,
         "files_write" | "files_mkdir" | "files_rename" | "files_delete" => Perm::FilesEdit,
-        _ => return failure("unknown action"),
+        _ => return failure("Acțiune necunoscută."),
     };
     if !guest.can(&server, needed) {
-        return failure("you do not have this permission on this server");
+        return failure("Nu ai această permisiune pe acest server.");
     }
     let path = text("path");
     if path.len() > REMOTE_PATH_MAX {
@@ -912,7 +922,7 @@ async fn execute_files(guest: &Guest, request: &Value) -> Value {
     let dir = {
         let guard = lock(&HOST);
         let Some(host) = guard.as_ref() else {
-            return failure("the panel is not ready yet");
+            return failure("Panoul nu este încă pregătit.");
         };
         match host.servers.get(&server).and_then(|state| state.dir.clone()) {
             Some(dir) => dir,
@@ -943,7 +953,7 @@ async fn execute_files(guest: &Guest, request: &Value) -> Value {
         "files_mkdir" => files::create_folder(&dir, &path, &text("name")).await.map(|()| json!({})),
         "files_rename" => files::rename_path(&dir, &path, &text("name")).await.map(|()| json!({})),
         "files_delete" => files::delete_path(&dir, &path).await.map(|()| json!({})),
-        _ => Err(anyhow!("unknown action")),
+        _ => Err(anyhow!("Acțiune necunoscută.")),
     };
     match outcome {
         Ok(extra) => {
@@ -1124,7 +1134,7 @@ pub fn add_host_by_key(label: &str, host: &str) -> Result<()> {
         bail!("invalid host key");
     }
     let mut guard = lock(&GUEST);
-    let guest = guard.as_mut().context("the panel is not ready yet")?;
+    let guest = guard.as_mut().context("panoul nu este încă pregătit")?;
     if let Some(panel) = guest.shared.iter_mut().find(|panel| panel.host == host) {
         panel.label = clean_label(label);
     } else {
@@ -1141,7 +1151,7 @@ pub fn add_host_by_key(label: &str, host: &str) -> Result<()> {
 
 pub fn remove_shared(host: &str) -> Result<()> {
     let mut guard = lock(&GUEST);
-    let guest = guard.as_mut().context("the panel is not ready yet")?;
+    let guest = guard.as_mut().context("panoul nu este încă pregătit")?;
     guest.shared.retain(|panel| panel.host != host);
     guest.views.remove(host);
     save_json(&guest.store.join("shared.json"), &guest.shared)
@@ -1195,7 +1205,7 @@ async fn ask(shared: &SharedPanel, mut body: Value) -> Result<(usize, Value)> {
     let (tx, rx) = oneshot::channel();
     let (event, relays) = {
         let mut guard = lock(&GUEST);
-        let guest = guard.as_mut().context("the panel is not ready yet")?;
+        let guest = guard.as_mut().context("panoul nu este încă pregătit")?;
         let content = if shared.key_mode {
             let index = guest
                 .shared
@@ -1221,14 +1231,14 @@ async fn ask(shared: &SharedPanel, mut body: Value) -> Result<(usize, Value)> {
     let accepted = publish(&relays, &event).await;
     if accepted == 0 {
         forget_pending(&req_id);
-        bail!("no relay accepted the request");
+        bail!("Niciun releu nu a acceptat cererea.");
     }
     match tokio::time::timeout(REQUEST_TIMEOUT, rx).await {
         Ok(Ok(reply)) => Ok((accepted, reply)),
-        Ok(Err(_)) => bail!("the reply was cancelled"),
+        Ok(Err(_)) => bail!("Răspunsul a fost anulat."),
         Err(_) => {
             forget_pending(&req_id);
-            bail!("the panel did not answer. Is it open and online?")
+            bail!("Panoul gazdei nu a răspuns. Este deschis și online?")
         }
     }
 }
@@ -1280,7 +1290,14 @@ fn apply_reply(host: &str, elapsed: Duration, result: Result<(usize, Value)>) {
             view.last_ok = Some(Instant::now());
             view.last_error.clear();
             if let Some(perms) = reply.get("perms").and_then(Value::as_array) {
-                view.perms = perms.iter().filter_map(|perm| perm.as_str().map(str::to_string)).collect();
+                let parsed: Vec<String> = perms
+                    .iter()
+                    .filter_map(|perm| perm.as_str().map(str::to_string))
+                    .collect();
+                // Never wipe the open server's access with an empty list.
+                if !parsed.is_empty() {
+                    view.perms = parsed;
+                }
             }
             if let Some(entries) = reply.get("entries").and_then(Value::as_array) {
                 view.files = entries.iter().filter_map(parse_file_row).collect();
@@ -1317,9 +1334,9 @@ fn apply_reply(host: &str, elapsed: Duration, result: Result<(usize, Value)>) {
 fn track_status(view: &mut View, status: &str) {
     let unexpected = !view.expect_stop;
     if unexpected && view.prev_status == "Online" && status == "Offline" {
-        view.alert = "The server stopped unexpectedly.".to_string();
+        view.alert = "Serverul s-a oprit neașteptat.".to_string();
     } else if unexpected && view.prev_status == "Starting" && status == "Offline" {
-        view.alert = "The server failed to start.".to_string();
+        view.alert = "Serverul nu a pornit.".to_string();
     }
     if status == "Offline" {
         view.expect_stop = false;
@@ -1571,5 +1588,98 @@ last_seen: 0,
         assert!(clean_grants(Vec::new()).is_err());
         assert!(clean_grants(vec![Grant { server: "a".into(), perms: Vec::new() }]).is_err());
         assert!(clean_grants(vec![Grant { server: " ".into(), perms: vec![Perm::View] }]).is_err());
+    }
+
+    #[test]
+    fn list_reply_keeps_open_server_perms() {
+        // The background server-list poll must never wipe the permissions a
+        // status reply gave for the open server, or Start/Stop would vanish.
+        let host = "aa".repeat(32);
+        let mut views = std::collections::HashMap::new();
+        let mut open = super::View::default();
+        open.perms = vec!["view".to_string(), "power".to_string()];
+        views.insert(host.clone(), open);
+        let state = super::GuestState {
+            identity: crate::nostr_publish::Identity::generate().unwrap(),
+            store: std::path::PathBuf::from("."),
+            shared: vec![super::SharedPanel {
+                label: "host".to_string(),
+                host: host.clone(),
+                secret: String::new(),
+                key_mode: true,
+                counter: 0,
+            }],
+            views,
+            pending: std::collections::HashMap::new(),
+            relays: Vec::new(),
+        };
+        *super::lock(&super::GUEST) = Some(state);
+
+        let reply = serde_json::json!({
+            "ok": true,
+            "perms": [],
+            "message": "",
+            "servers": [{"id": "s1", "name": "ukes", "status": "Offline"}],
+        });
+        super::apply_reply(&host, std::time::Duration::from_millis(5), Ok((2, reply)));
+
+        let view = super::view(&host);
+        assert_eq!(view.perms, vec!["view".to_string(), "power".to_string()]);
+        assert_eq!(view.servers.len(), 1);
+        assert_eq!(view.servers[0].name, "ukes");
+        assert!(view.last_ok.is_some());
+        *super::lock(&super::GUEST) = None;
+    }
+
+    #[test]
+    fn sync_servers_remembers_launch_config_from_disk() {
+        // A remote Start must work even if the owner never started the
+        // server from this panel, and must pick up later settings edits.
+        let dir = std::env::temp_dir().join(format!("aether-sync-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut config = crate::config::ServerConfig::default();
+        config.name = "ukes".to_string();
+        config.ram_mb = 2048;
+        crate::config::save_server_config(&dir, &config).unwrap();
+
+        *super::lock(&super::HOST) = Some(super::HostState {
+            identity: crate::nostr_publish::Identity::generate().unwrap(),
+            store: dir.clone(),
+            guests: Vec::new(),
+            servers: std::collections::HashMap::new(),
+            seen: std::collections::VecDeque::new(),
+            commands: None,
+            relays: Vec::new(),
+            served: 0,
+            last_served: None,
+        });
+        let listed = vec![("id1".to_string(), "ukes".to_string(), dir.clone())];
+        super::sync_servers(&listed);
+        {
+            let guard = super::lock(&super::HOST);
+            let server = guard.as_ref().unwrap().servers.get("id1").expect("synced server");
+            let launch = server.launch.as_ref().expect("launch config from disk");
+            assert_eq!(launch.1.name, "ukes");
+            assert_eq!(launch.1.ram_mb, 2048);
+        }
+
+        // Settings edit on disk + a newer file stamp: the next sync refreshes.
+        config.ram_mb = 4096;
+        crate::config::save_server_config(&dir, &config).unwrap();
+        let future = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(dir.join(crate::config::SERVER_CONFIG_FILE))
+            .unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(future)).unwrap();
+        drop(file);
+        super::sync_servers(&listed);
+        {
+            let guard = super::lock(&super::HOST);
+            let server = guard.as_ref().unwrap().servers.get("id1").expect("synced server");
+            assert_eq!(server.launch.as_ref().unwrap().1.ram_mb, 4096);
+        }
+        *super::lock(&super::HOST) = None;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

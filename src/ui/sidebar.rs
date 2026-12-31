@@ -166,6 +166,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
 
     let mut clicked: Option<ServerId> = None;
     let mut clicked_remote: Option<(String, String)> = None;
+    let mut clicked_announced: Option<String> = None;
 
     // Reserve room for the bottom navigation and the user chip, so the
     // server list scrolls instead of pushing them off the screen.
@@ -281,24 +282,53 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
             }
 
             // Servers on friends' panels, right under your own, so they can
-            // be opened and controlled exactly like local ones.
-            let mut remote_entries: Vec<(String, String, String, String)> = Vec::new();
-            for panel in crate::remote_access::shared_panels() {
+            // be opened and controlled exactly like local ones. Servers the
+            // host announced but we have no access to yet are listed too
+            // (greyed), so it is obvious what to ask the host for.
+            let mut remote_entries: Vec<(String, String, String, String, bool)> = Vec::new();
+            let mut announced_entries: Vec<(String, String, String)> = Vec::new();
+            let shared = crate::remote_access::shared_panels();
+            let directory = crate::remote_directory::online_servers();
+            for panel in &shared {
                 let view = crate::remote_access::view(&panel.host);
+                let fresh = view
+                    .last_ok
+                    .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(30));
                 for server in &view.servers {
                     remote_entries.push((
                         panel.host.clone(),
                         server.id.clone(),
                         server.name.clone(),
                         server.status.clone(),
+                        fresh,
                     ));
                 }
+                for entry in &directory {
+                    if entry.host.as_deref() != Some(panel.host.as_str()) || entry.status.is_empty() {
+                        continue;
+                    }
+                    let accessible = view.servers.iter().any(|server| server.name == entry.name);
+                    let duplicate = announced_entries
+                        .iter()
+                        .any(|(host, name, _)| host == &panel.host && name == &entry.name);
+                    if !accessible && !duplicate {
+                        announced_entries.push((
+                            panel.host.clone(),
+                            entry.name.clone(),
+                            entry.status.clone(),
+                        ));
+                    }
+                }
             }
-            if !remote_entries.is_empty() {
+            if !remote_entries.is_empty() || !announced_entries.is_empty() {
                 ui.add_space(4.0);
-                theme::section_label(ui, "De la prieteni", Some(remote_entries.len()));
+                theme::section_label(
+                    ui,
+                    "De la prieteni",
+                    Some(remote_entries.len() + announced_entries.len()),
+                );
                 ui.add_space(6.0);
-                for (host, id, name, status) in &remote_entries {
+                for (host, id, name, status, fresh) in &remote_entries {
                     let selected = app
                         .selected_remote
                         .as_ref()
@@ -313,7 +343,16 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
                     } else {
                         Stroke::NONE
                     };
-                    let dot_color = theme::status_color(remote_status_enum(status));
+                    let dot_color = if *fresh {
+                        theme::status_color(remote_status_enum(status))
+                    } else {
+                        theme::TEXT_FAINT
+                    };
+                    let meta = if *fresh {
+                        remote_status_ro(status).to_string()
+                    } else {
+                        "Nu răspunde acum".to_string()
+                    };
                     let response = egui::Frame::new()
                         .fill(fill)
                         .stroke(stroke)
@@ -340,7 +379,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
                                         egui::Sense::hover(),
                                     );
                                     let center = dot_rect.center();
-                                    if status != "Offline" {
+                                    if *fresh && status != "Offline" {
                                         ui.painter().circle_filled(
                                             center,
                                             7.0,
@@ -364,7 +403,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
                                         );
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(remote_status_ro(status))
+                                                RichText::new(meta.as_str())
                                                     .size(10.5)
                                                     .color(theme::TEXT_DIM),
                                             )
@@ -379,6 +418,59 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
                     if response.clicked() {
                         clicked_remote = Some((host.clone(), id.clone()));
+                    }
+                    ui.add_space(6.0);
+                }
+                for (host, name, status) in &announced_entries {
+                    let dot_color = theme::status_color(remote_status_enum(status));
+                    let meta = format!("{} · fără acces încă", remote_status_ro(status));
+                    let response = egui::Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 5))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(11, 9))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Min),
+                                |ui| {
+                                    let (bar, _) = ui.allocate_exact_size(
+                                        egui::vec2(3.0, 34.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    let _ = bar;
+                                    let (dot_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(9.0, 17.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    let center = dot_rect.center();
+                                    ui.painter().circle_filled(center, 4.0, dot_color);
+                                    ui.vertical(|ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(name.as_str())
+                                                    .strong()
+                                                    .color(theme::TEXT_DIM),
+                                            )
+                                            .truncate(),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(meta.as_str())
+                                                    .size(10.5)
+                                                    .color(theme::TEXT_FAINT),
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
+                                },
+                            );
+                        })
+                        .response
+                        .interact(egui::Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Gazda l-a anunțat, dar nu ți-a dat acces încă. Apasă ca să vezi codul tău de prieten și starea gazdei.");
+                    if response.clicked() {
+                        clicked_announced = Some(host.clone());
                     }
                     ui.add_space(6.0);
                 }
@@ -399,6 +491,13 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
         app.remote_last_poll = None;
         app.remote_page = false;
         app.friend_guide = false;
+    }
+    if let Some(host) = clicked_announced {
+        crate::ui::remote_access::select_host(&host);
+        app.remote_page = true;
+        app.selected_remote = None;
+        app.remote_command.clear();
+        app.remote_last_poll = None;
     }
 
     // ---- bottom navigation ----

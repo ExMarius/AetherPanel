@@ -470,11 +470,11 @@ pub fn show_remote_server(
     }
     ui.ctx().request_repaint_after(POLL_EVERY);
 
-    let host_label = remote_access::shared_panels()
-        .iter()
-        .find(|panel| panel.host == host)
-        .map(|panel| panel.label.clone())
-        .unwrap_or_default();
+    let host_panel = remote_access::shared_panels()
+        .into_iter()
+        .find(|panel| panel.host == host);
+    let host_known = host_panel.is_some();
+    let host_label = host_panel.map(|panel| panel.label).unwrap_or_default();
     let name = view
         .servers
         .iter()
@@ -509,6 +509,13 @@ pub fn show_remote_server(
             .small()
             .color(theme::TEXT_FAINT),
     );
+    if !host_known {
+        ui.label(
+            RichText::new("Această gazdă nu mai este în lista ta, a fost ștearsă. Întoarce-te la „Acces prieteni” și adaug-o din nou din Comunitate.")
+                .small()
+                .color(theme::RED),
+        );
+    }
     ui.add_space(8.0);
 
     let can_power = view.perms.iter().any(|perm| perm == "power");
@@ -517,6 +524,38 @@ pub fn show_remote_server(
 
     if !view.last_error.is_empty() {
         ui.label(RichText::new(&view.last_error).small().color(theme::RED));
+        ui.add_space(4.0);
+    } else if !view.message.is_empty() {
+        // Host answers like "start: sent" or a refused permission.
+        ui.label(RichText::new(&view.message).small().color(theme::TEXT_DIM));
+        ui.add_space(4.0);
+    }
+    if !view.alert.is_empty() {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Alertă: {}", view.alert)).strong().color(theme::RED));
+            if ui.small_button("Ignoră").clicked() {
+                remote_access::dismiss_alert(host);
+            }
+        });
+        ui.add_space(4.0);
+    }
+    if view.last_ok.is_some_and(|at| at.elapsed() > Duration::from_secs(30)) {
+        ui.label(
+            RichText::new("Panoul gazdei nu răspunde de peste 30 de secunde. Este deschis și online?")
+                .strong()
+                .color(theme::RED),
+        );
+        ui.add_space(4.0);
+    }
+    if view.last_ok.is_some()
+        && !view.servers.is_empty()
+        && !view.servers.iter().any(|server| server.id == server_id)
+    {
+        ui.label(
+            RichText::new("Acest server nu mai apare în lista de pe panoul gazdei (acces retras sau server șters).")
+                .small()
+                .color(theme::TEXT_DIM),
+        );
         ui.add_space(4.0);
     }
 
