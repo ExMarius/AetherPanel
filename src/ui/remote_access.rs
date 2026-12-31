@@ -839,7 +839,7 @@ pub fn show_server_users(ui: &mut egui::Ui, server_id: &str, server_name: &str) 
                     ui.label(RichText::new(request.name.clone()).color(theme::TEXT));
                     if !request.server_name.is_empty() {
                         ui.label(
-                            RichText::new(format!("a cerut „{}"", request.server_name))
+                            RichText::new(format!("a cerut „{}”", request.server_name))
                                 .small()
                                 .color(theme::TEXT_DIM),
                         );
