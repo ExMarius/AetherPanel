@@ -310,6 +310,8 @@ pub fn show(ui: &mut egui::Ui, servers: &[(String, String)]) {
 
     ui.add_space(12.0);
     ui.collapsing("Avansat", |ui| {
+        advanced_perms(ui, s, servers);
+        ui.add_space(8.0);
     // Name of this panel's owner. Changing it does not change keys, servers or permissions.
     if !s.my_name_loaded {
         s.my_name = crate::ui::login::current_name();
@@ -945,9 +947,23 @@ pub enum GuideAction {
 /// Permissions of a simple level: 0 view only, 1 view and start/stop, 2 everything.
 fn level_perms(level: u8) -> Vec<Perm> {
     match level {
-        0 => vec![Perm::View],
+        0 => Perm::ALL.to_vec(),
         1 => vec![Perm::View, Perm::Console, Perm::Power],
-        _ => Perm::ALL.to_vec(),
+        _ => vec![Perm::View],
+    }
+}
+
+/// Advanced options (under "Avansat"): the level for new friends and detailed ticks.
+fn advanced_perms(ui: &mut egui::Ui, s: &mut UiState, servers: &[(String, String)]) {
+    ui.label(RichText::new("Ce poate face un prieten nou").strong().color(theme::TEXT));
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut s.level, 0, "Acces complet");
+        ui.selectable_value(&mut s.level, 1, "Poate porni și opri");
+        ui.selectable_value(&mut s.level, 2, "Doar vede");
+    });
+    ui.checkbox(&mut s.detail_on, "Permisiuni detaliate, pe server, în loc de nivelul de mai sus");
+    if s.detail_on {
+        perm_grid(ui, servers, &mut s.new_grid);
     }
 }
 
@@ -958,12 +974,11 @@ fn host_add_friend(ui: &mut egui::Ui, s: &mut UiState, servers: &[(String, Strin
         ui.add(egui::TextEdit::singleline(&mut s.friend_name).hint_text("Nume, ex. Ion").desired_width(140.0));
         ui.add(egui::TextEdit::singleline(&mut s.friend_code).hint_text("APK1.…").desired_width(320.0));
     });
-    ui.label(RichText::new("Ce poate face:").small().color(theme::TEXT_DIM));
-    ui.horizontal(|ui| {
-        ui.selectable_value(&mut s.level, 0, "Doar vede");
-        ui.selectable_value(&mut s.level, 1, "Poate porni și opri");
-        ui.selectable_value(&mut s.level, 2, "Tot");
-    });
+    ui.label(
+        RichText::new("Prietenul primește acces complet la serverele bifate: fișiere, consolă, pornire, oprire, backup-uri.")
+            .small()
+            .color(theme::TEXT_DIM),
+    );
     ui.label(RichText::new("Pe ce servere:").small().color(theme::TEXT_DIM));
     for (id, name) in servers {
         let mut on = s.pick.contains(id);
@@ -974,10 +989,6 @@ fn host_add_friend(ui: &mut egui::Ui, s: &mut UiState, servers: &[(String, Strin
                 s.pick.remove(id);
             }
         }
-    }
-    ui.checkbox(&mut s.detail_on, "Folosesc bifele detaliate din Avansat, în loc de nivelul de mai sus");
-    if s.detail_on {
-        perm_grid(ui, servers, &mut s.new_grid);
     }
     if ui.button("Adaugă prietenul").clicked() {
         let grants: Vec<Grant> = if s.detail_on {
