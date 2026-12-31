@@ -284,7 +284,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
     }
     ui.add_space(3.0);
     // With a server selected this opens its Community tab; without one it
-    // opens the global Acces page, which has the same host discovery list.
+    // opens the friend guide, which has the same host discovery list.
     if nav_item(ui, "Comunitate", community_on, true, None) {
         match selected_index {
             Some(index) => {
@@ -292,7 +292,8 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
                 app.remote_page = false;
             }
             None => {
-                app.remote_page = true;
+                app.remote_page = false;
+                app.friend_guide = true;
             }
         }
     }

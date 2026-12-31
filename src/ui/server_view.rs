@@ -330,6 +330,24 @@ fără port forwarding și fără parolă. Totul rămâne pe calculatorul tău."
                 ui.label(RichText::new("·").size(10.5).color(theme::TEXT_FAINT));
                 ui.label(RichText::new("Fără cont sau parolă").size(10.5).color(theme::TEXT_FAINT));
             });
+
+            // Hosts open right now: reachable with no server of your own.
+            ui.add_space(18.0);
+            ui.label(
+                RichText::new("Panouri deschise acum")
+                    .strong()
+                    .color(theme::TEXT),
+            );
+            ui.label(
+                RichText::new("Le poți adăuga ca gazdă fără să ai un server al tău. Îți trebuie doar panoul deschis.")
+                    .small()
+                    .color(theme::TEXT_DIM),
+            );
+            egui::ScrollArea::vertical()
+                .max_height(190.0)
+                .show(ui, |ui| {
+                    crate::ui::community::show_host_discovery(ui);
+                });
         });
     });
 
