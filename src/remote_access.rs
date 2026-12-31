@@ -1637,7 +1637,7 @@ last_seen: 0,
         // server from this panel, and must pick up later settings edits.
         let dir = std::env::temp_dir().join(format!("aether-sync-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut config = crate::config::ServerConfig::default();
+        let mut config = crate::models::ServerConfig::default();
         config.name = "ukes".to_string();
         config.ram_mb = 2048;
         crate::config::save_server_config(&dir, &config).unwrap();
