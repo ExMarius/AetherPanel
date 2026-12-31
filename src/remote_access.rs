@@ -152,6 +152,9 @@ pub struct Guest {
     /// Highest request counter accepted from this friend. On disk, so replays fail after a restart.
     #[serde(default)]
     pub last_counter: u64,
+    /// Bit i is set when counter `last_counter - i` was accepted. Lets late requests through once.
+    #[serde(default)]
+    pub seen_mask: u64,
 }
 
 impl Guest {
@@ -203,12 +206,28 @@ fn friend_index(guests: &[Guest], pubkey: &str) -> Option<usize> {
     guests.iter().position(|guest| guest.friend_key.as_deref() == Some(pubkey))
 }
 
-/// Accepts a request counter only if it is higher than the last accepted one.
+/// Anti-replay with a window of 64. Requests may arrive out of order (relays, several
+/// requests in flight), so a counter is accepted once, if it is not too old. A repeat is refused.
 fn accept_counter(guest: &mut Guest, counter: u64) -> bool {
-    if counter <= guest.last_counter {
+    if counter == 0 {
         return false;
     }
-    guest.last_counter = counter;
+    if counter > guest.last_counter {
+        let shift = counter - guest.last_counter;
+        guest.seen_mask = if shift >= 64 { 0 } else { guest.seen_mask << shift };
+        guest.seen_mask |= 1;
+        guest.last_counter = counter;
+        return true;
+    }
+    let behind = guest.last_counter - counter;
+    if behind >= 64 {
+        return false;
+    }
+    let bit = 1u64 << behind;
+    if guest.seen_mask & bit != 0 {
+        return false;
+    }
+    guest.seen_mask |= bit;
     true
 }
 
@@ -668,7 +687,8 @@ pub fn create_invite(label: &str, grants: Vec<Grant>) -> Result<String> {
         role: None,
         friend_key: None,
         last_counter: 0,
-    });
+        seen_mask: 0,
+});
     save_json(&host.store.join("guests.json"), &host.guests)?;
     let body = json!({"h": &host.identity.pubkey, "s": &secret, "n": &name}).to_string();
     Ok(format!("{INVITE_PREFIX}{}", URL_SAFE_NO_PAD.encode(body)))
@@ -690,7 +710,8 @@ pub fn add_friend(label: &str, code: &str, servers: Vec<String>) -> Result<()> {
         role: None,
         friend_key: Some(key),
         last_counter: 0,
-    });
+        seen_mask: 0,
+});
     save_json(&host.store.join("guests.json"), &host.guests)
 }
 
@@ -1364,6 +1385,7 @@ mod tests {
             role: None,
             friend_key: Some(key.into()),
             last_counter: 0,
+seen_mask: 0,
         }
     }
 
@@ -1389,7 +1411,8 @@ mod tests {
             role: None,
             friend_key: None,
             last_counter: 0,
-        };
+            seen_mask: 0,
+};
         // A grant without View still needs View to see the server.
         assert!(guest.perms_for("a").is_empty());
         assert!(!guest.can("b", Perm::View));
@@ -1407,7 +1430,8 @@ mod tests {
             role: Some(Role::Control),
             friend_key: None,
             last_counter: 0,
-        };
+            seen_mask: 0,
+};
         assert!(guest.can("any", Perm::Power));
         assert!(guest.can("any", Perm::Console));
     }
@@ -1430,7 +1454,8 @@ mod tests {
             role: Some(Role::Control),
             friend_key: None,
             last_counter: 0,
-        };
+            seen_mask: 0,
+};
         assert!(!guest.can("any", Perm::FilesEdit));
         assert!(!guest.can("any", Perm::FilesView));
     }
@@ -1468,6 +1493,33 @@ mod tests {
         assert!(!accept_counter(&mut back[0], 1));
         assert!(!accept_counter(&mut back[0], 0));
         assert!(accept_counter(&mut back[0], 2));
+    }
+
+    #[test]
+    fn late_request_is_accepted_once_but_repeat_is_refused() {
+        // Requests can arrive out of order: 5 before 4 is fine, a second copy of either is not.
+        let mut guest = friend(&"aa".repeat(32), Vec::new());
+        assert!(accept_counter(&mut guest, 5));
+        assert!(accept_counter(&mut guest, 6));
+        assert!(accept_counter(&mut guest, 4));
+        assert!(!accept_counter(&mut guest, 4));
+        assert!(!accept_counter(&mut guest, 5));
+        assert!(!accept_counter(&mut guest, 6));
+        // Too old (outside the window of 64) is refused.
+        assert!(accept_counter(&mut guest, 200));
+        assert!(!accept_counter(&mut guest, 100));
+    }
+
+    #[test]
+    fn repeat_after_restart_with_window_is_refused() {
+        let mut guest = friend(&"aa".repeat(32), Vec::new());
+        assert!(accept_counter(&mut guest, 3));
+        assert!(accept_counter(&mut guest, 2));
+        let text = serde_json::to_string(&vec![guest]).expect("json");
+        let mut back: Vec<Guest> = serde_json::from_str(&text).expect("json");
+        assert!(!accept_counter(&mut back[0], 2));
+        assert!(!accept_counter(&mut back[0], 3));
+        assert!(accept_counter(&mut back[0], 1));
     }
 
     #[test]
