@@ -51,6 +51,9 @@ struct UiState {
     guide_note: String,
     users_name: String,
     users_code: String,
+    /// Permissions ticked for a friend added on the Users tab, in the order of `Perm::ALL`.
+    users_perms: [bool; PERM_COUNT],
+    users_perms_loaded: bool,
     users_error: String,
     users_note: String,
     /// Guest being edited on the Users tab, with the grid for this server only.
@@ -836,12 +839,21 @@ pub fn show_server_users(ui: &mut egui::Ui, server_id: &str, server_name: &str) 
     );
 
     ui.add_space(8.0);
-    ui.label(RichText::new("Add a friend").color(theme::TEXT));
+    ui.label(RichText::new("Adaugă un prieten").color(theme::TEXT));
     ui.label(
-        RichText::new("Paste the code your friend sent you (APK1.…). The friend gets View on this server. Use Edit to give more.")
+        RichText::new("Lipește codul prietenului (APK1.…) și alege ce poate face pe acest server. Poți schimba oricând cu Modifică.")
             .small()
             .color(theme::TEXT_DIM),
     );
+    if !s.users_perms_loaded {
+        s.users_perms[0] = true;
+        s.users_perms_loaded = true;
+    }
+    ui.horizontal_wrapped(|ui| {
+        for (index, perm) in Perm::ALL.iter().enumerate() {
+            ui.checkbox(&mut s.users_perms[index], perm_label_ro(*perm));
+        }
+    });
     ui.horizontal(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut s.users_name)
@@ -854,10 +866,21 @@ pub fn show_server_users(ui: &mut egui::Ui, server_id: &str, server_name: &str) 
                 .desired_width(300.0),
         );
         if ui.button("Adaugă prietenul").clicked() {
-            match remote_access::add_friend(&s.users_name, &s.users_code, vec![server_id.to_string()]) {
+            let perms: Vec<Perm> = Perm::ALL
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| s.users_perms[*index])
+                .map(|(_, perm)| *perm)
+                .collect();
+            if perms.is_empty() {
+                s.users_note.clear();
+                s.users_error = "Alege cel puțin o permisiune.".to_string();
+            } else {
+            let grant = Grant { server: server_id.to_string(), perms };
+            match remote_access::add_friend_grants(&s.users_name, &s.users_code, vec![grant]) {
                 Ok(()) => {
                     s.users_error.clear();
-                    s.users_note = "Added with View on this server. Use Edit to give more.".to_string();
+                    s.users_note = "Prietenul a fost adăugat cu permisiunile alese.".to_string();
                     s.users_name.clear();
                     s.users_code.clear();
                 }
@@ -865,6 +888,7 @@ pub fn show_server_users(ui: &mut egui::Ui, server_id: &str, server_name: &str) 
                     s.users_note.clear();
                     s.users_error = format!("{err:#}");
                 }
+            }
             }
         }
     });
@@ -1024,6 +1048,17 @@ fn host_add_friend(ui: &mut egui::Ui, s: &mut UiState, servers: &[(String, Strin
     }
     if !s.friend_error.is_empty() {
         ui.label(RichText::new(&s.friend_error).small().color(theme::RED));
+    }
+}
+
+/// Plain Romanian name of a permission, for the Users tab.
+fn perm_label_ro(perm: Perm) -> &'static str {
+    match perm {
+        Perm::View => "Vede consola",
+        Perm::Console => "Trimite comenzi",
+        Perm::Power => "Pornește și oprește",
+        Perm::FilesView => "Vede fișierele",
+        Perm::FilesEdit => "Editează fișierele",
     }
 }
 
