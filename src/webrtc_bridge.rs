@@ -76,9 +76,12 @@ const LOOKBACK_SECS: u64 = 120;
 const MAX_CONTENT_BYTES: usize = 96 * 1024;
 const MAX_SEEN_EVENTS: usize = 2048;
 
-/// Limits. A player who exceeds them gets a `bye` with a reason code.
-const MAX_SESSIONS: usize = 16;
-const MAX_SESSIONS_PER_SERVER: usize = 4;
+/// Limits. A player who exceeds them gets a `bye` with a reason code. These
+/// are admission ceilings, not capacity promises: what actually limits a
+/// busy host is its CPU/RAM, its uplink, and the public relays carrying the
+/// fallback streams, so they sit well above what one panel host serves.
+const MAX_SESSIONS: usize = 64;
+const MAX_SESSIONS_PER_SERVER: usize = 16;
 const MAX_OFFERS_PER_MINUTE: u32 = 6;
 const MAX_TRACKED_SENDERS: usize = 1024;
 /// Candidates may reach the panel before their offer. Only this many are kept.
@@ -116,7 +119,7 @@ const DISCONNECTED_GRACE: Duration = Duration::from_secs(15);
 const STREAM_CHUNK: usize = 8192;
 const STREAM_WINDOW: usize = 128;
 const STREAM_RETRANSMIT: Duration = Duration::from_millis(2500);
-const MAX_STREAMS: usize = 4;
+const MAX_STREAMS: usize = 16;
 const WATCH_INTERVAL: Duration = Duration::from_secs(5);
 const LOCAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
