@@ -45,6 +45,12 @@ struct UiState {
     renaming: Option<(String, String)>,
     /// Row waiting for a second click to delete.
     delete_armed: Option<String>,
+    users_name: String,
+    users_code: String,
+    users_error: String,
+    users_note: String,
+    /// Guest being edited on the Users tab, with the grid for this server only.
+    users_editing: Option<(String, Grid)>,
     my_name: String,
     my_name_loaded: bool,
     my_name_note: String,
@@ -119,14 +125,22 @@ pub fn show(ui: &mut egui::Ui, servers: &[(String, String)]) {
             .small()
             .color(theme::TEXT_DIM),
     );
-    if let Some(code) = remote_access::my_friend_code() {
-        ui.horizontal(|ui| {
+    match remote_access::my_friend_code() {
+        Some(code) => { ui.horizontal(|ui| {
             ui.add(egui::Label::new(RichText::new(code.as_str()).small().monospace()).wrap());
             if ui.button("Copy code").clicked() {
                 ui.ctx().copy_text(code.clone());
             }
-        });
-    }
+        }); }
+        None => { ui.label(
+            RichText::new(format!(
+                "Remote access is not running: {}",
+                remote_access::init_error().unwrap_or_else(|| "unknown reason".to_string())
+            ))
+            .small()
+            .color(theme::RED),
+        ); }
+    };
     ui.add_space(6.0);
 
     // Host side: friends by code, then old invitations.
@@ -757,4 +771,143 @@ fn summary(guest: &Guest, servers: &[(String, String)]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+/// Users tab of one server: who has access to this server, and adding friends here.
+/// Permissions shown and changed here are for this server only.
+pub fn show_server_users(ui: &mut egui::Ui, server_id: &str, server_name: &str) {
+    let mut guard = state();
+    let s = &mut *guard;
+    let servers = vec![(server_id.to_string(), server_name.to_string())];
+
+    ui.label(RichText::new(format!("Users of {server_name}")).strong().color(theme::TEXT));
+    ui.label(
+        RichText::new("Friends get only what you tick here. A name or nickname gives no rights. Every request is checked and written to the journal.")
+            .small()
+            .color(theme::TEXT_DIM),
+    );
+    ui.add_space(6.0);
+
+    ui.label(RichText::new("Your friend code").color(theme::TEXT));
+    match remote_access::my_friend_code() {
+        Some(code) => { ui.horizontal(|ui| {
+            ui.add(egui::Label::new(RichText::new(code.as_str()).small().monospace()).wrap());
+            if ui.button("Copy code").clicked() {
+                ui.ctx().copy_text(code.clone());
+            }
+        }); }
+        None => { ui.label(
+            RichText::new(format!(
+                "Remote access is not running: {}",
+                remote_access::init_error().unwrap_or_else(|| "unknown reason".to_string())
+            ))
+            .small()
+            .color(theme::RED),
+        ); }
+    };
+    ui.label(
+        RichText::new("Send this code to a friend. They add it on their side and send you theirs.")
+            .small()
+            .color(theme::TEXT_DIM),
+    );
+
+    ui.add_space(8.0);
+    ui.label(RichText::new("Add a friend").color(theme::TEXT));
+    ui.label(
+        RichText::new("Paste the code your friend sent you (APK1.…). The friend gets View on this server. Use Edit to give more.")
+            .small()
+            .color(theme::TEXT_DIM),
+    );
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut s.users_name)
+                .hint_text("Name, e.g. Ion")
+                .desired_width(120.0),
+        );
+        ui.add(
+            egui::TextEdit::singleline(&mut s.users_code)
+                .hint_text("APK1.…")
+                .desired_width(300.0),
+        );
+        if ui.button("Add friend").clicked() {
+            match remote_access::add_friend(&s.users_name, &s.users_code, vec![server_id.to_string()]) {
+                Ok(()) => {
+                    s.users_error.clear();
+                    s.users_note = "Added with View on this server. Use Edit to give more.".to_string();
+                    s.users_name.clear();
+                    s.users_code.clear();
+                }
+                Err(err) => {
+                    s.users_note.clear();
+                    s.users_error = format!("{err:#}");
+                }
+            }
+        }
+    });
+    if !s.users_note.is_empty() {
+        ui.label(RichText::new(&s.users_note).small().color(theme::TEXT_DIM));
+    }
+    if !s.users_error.is_empty() {
+        ui.label(RichText::new(&s.users_error).small().color(theme::RED));
+    }
+
+    ui.add_space(8.0);
+    ui.label(RichText::new("Who has access here").color(theme::TEXT));
+    let people: Vec<Guest> = remote_access::guests()
+        .into_iter()
+        .filter(|guest| guest.role.is_some() || guest.grants.iter().any(|grant| grant.server == server_id))
+        .collect();
+    if people.is_empty() {
+        ui.label(RichText::new("Nobody has access to this server yet.").small().color(theme::TEXT_DIM));
+    }
+    for guest in people {
+        let tag = if guest.friend_key.is_some() { "friend" } else { "vechi" };
+        let editing_this = s.users_editing.as_ref().is_some_and(|(id, _)| *id == guest.id);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(guest.name.as_str()).color(theme::TEXT));
+            ui.label(RichText::new(tag).small().color(theme::TEXT_DIM));
+            ui.label(RichText::new(summary(&guest, &servers)).small().color(theme::TEXT_DIM));
+            // Old full-access guests are changed in Remote access, so this page never drops them by accident.
+            if guest.role.is_none() {
+                if ui.small_button("Edit").clicked() {
+                    s.users_editing = Some((guest.id.clone(), grid_from_guest(&guest, &servers)));
+                }
+                if ui.small_button("Remove from this server").clicked() {
+                    let kept: Vec<Grant> = guest.grants.iter().filter(|grant| grant.server != server_id).cloned().collect();
+                    match remote_access::set_grants(&guest.id, kept) {
+                        Ok(()) => s.users_error.clear(),
+                        Err(err) => s.users_error = format!("{err:#}"),
+                    }
+                }
+            }
+        });
+        if editing_this {
+            let (id, mut grid) = s.users_editing.take().unwrap_or_default();
+            let mut keep_open = true;
+            let mut error = None;
+            ui.indent(format!("users-{id}"), |ui| {
+                perm_grid(ui, &servers, &mut grid);
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() {
+                        // Keep this guest's rights on other servers; replace only this server's.
+                        let mut merged: Vec<Grant> = guest.grants.iter().filter(|grant| grant.server != server_id).cloned().collect();
+                        merged.extend(grants_from_grid(&grid).into_iter().filter(|grant| grant.server == server_id));
+                        match remote_access::set_grants(&id, merged) {
+                            Ok(()) => keep_open = false,
+                            Err(err) => error = Some(format!("{err:#}")),
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        keep_open = false;
+                    }
+                });
+            });
+            if let Some(message) = error {
+                s.users_error = message;
+            }
+            if keep_open {
+                s.users_editing = Some((id, grid));
+            }
+        }
+    }
 }

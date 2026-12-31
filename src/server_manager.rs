@@ -38,6 +38,7 @@ pub fn spawn(events: EventSink, data_dir: PathBuf) -> mpsc::UnboundedSender<UiCo
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     if let Err(err) = crate::remote_access::init(&data_dir, cmd_tx.clone()) {
         tracing::warn!("remote access is disabled: {err:#}");
+        crate::remote_access::note_init_error(format!("{err:#}"));
     }
     tokio::spawn(async move {
         let mut manager = Manager::new(events, cmd_rx, data_dir);

@@ -694,6 +694,18 @@ pub fn add_friend(label: &str, code: &str, servers: Vec<String>) -> Result<()> {
     save_json(&host.store.join("guests.json"), &host.guests)
 }
 
+static INIT_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+/// Remembers why remote access did not start, so the UI can say so.
+pub fn note_init_error(message: String) {
+    *INIT_ERROR.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(message);
+}
+
+/// Why remote access is not running, if it is not.
+pub fn init_error() -> Option<String> {
+    INIT_ERROR.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+}
+
 /// This panel's friend code, to give to a friend.
 pub fn my_friend_code() -> Option<String> {
     lock(&HOST).as_ref().map(|host| friend_code(&host.identity.pubkey))

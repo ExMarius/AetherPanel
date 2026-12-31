@@ -169,6 +169,9 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
                 files_height,
             );
         }
+        ServerTab::Users => {
+            crate::ui::remote_access::show_server_users(ui, &server.id, &server.config.name);
+        }
         ServerTab::Players => {
             crate::ui::players::show(ui, server, &cmd_tx);
         }
@@ -191,9 +194,10 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
 }
 
 /// Pages of one server, in the order of the menu. Only pages that exist are listed.
-const SERVER_PAGES: [(ServerTab, &str); 8] = [
+const SERVER_PAGES: [(ServerTab, &str); 9] = [
     (ServerTab::Console, "Console"),
     (ServerTab::Files, "Files"),
+    (ServerTab::Users, "Users"),
     (ServerTab::Players, "Players"),
     (ServerTab::Backups, "Backups"),
     (ServerTab::Startup, "Startup"),

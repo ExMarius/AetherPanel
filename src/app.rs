@@ -26,6 +26,7 @@ const EVENT_CHANNEL_CAPACITY: usize = 16_384;
 pub enum ServerTab {
     Console,
     Files,
+    Users,
     Players,
     Backups,
     Startup,
