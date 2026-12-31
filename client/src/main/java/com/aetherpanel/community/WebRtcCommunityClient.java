@@ -13,8 +13,12 @@ import net.minecraft.text.Text;
 
 import java.io.IOException;
 import java.util.concurrent.TimeUnit;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -33,6 +37,10 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
     private static volatile long hostGeneration;
     private static boolean hostStarting;
     private static boolean joinInFlight;
+    private static JoinConnection pendingJoin;
+    /** Attempts cancelled by a newer Join click; their completion stays quiet. */
+    private static final Set<JoinConnection> cancelledJoins =
+            Collections.newSetFromMap(new IdentityHashMap<>());
     private static boolean manualStop;
     private static long nextUiPoll;
 
@@ -124,17 +132,34 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
             lastError = "AetherPanel: server discovery is not running yet. Open Multiplayer again and retry.";
             return;
         }
-        final JoinConnection connection;
         final String key = server.hostKey() + ":" + server.id();
+        // A fresh click always wins: cancel any attempt still running (for this
+        // or another server) instead of dead-ending on "already connecting".
+        // The cancelled attempt's completion stays quiet (see cancelledJoins).
+        List<JoinConnection> stale = new ArrayList<>();
         synchronized (WebRtcCommunityClient.class) {
-            if (CONNECTIONS.containsKey(key)) {
-                lastError = "AetherPanel: already connecting to " + server.name() + "…";
-                return;
+            JoinConnection sameServer = CONNECTIONS.remove(key);
+            if (sameServer != null) {
+                stale.add(sameServer);
             }
-            if (joinInFlight) {
-                lastError = "AetherPanel: a connection to another server is already in progress…";
-                return;
+            if (pendingJoin != null && pendingJoin != sameServer) {
+                stale.add(pendingJoin);
             }
+            if (!stale.isEmpty()) {
+                for (JoinConnection old : stale) {
+                    if (!old.ready().isDone()) {
+                        cancelledJoins.add(old);
+                    }
+                }
+                pendingJoin = null;
+                joinInFlight = false;
+            }
+        }
+        for (JoinConnection old : stale) {
+            old.close();
+        }
+        final JoinConnection connection;
+        synchronized (WebRtcCommunityClient.class) {
             manualStop = false;
             joinInFlight = true;
             try {
@@ -144,6 +169,7 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
                             refreshFromNetwork();
                         });
                 CONNECTIONS.put(key, connection);
+                pendingJoin = connection;
             } catch (IOException | RuntimeException e) {
                 joinInFlight = false;
                 lastError = "Could not connect to the community server: " + rootMessage(e);
@@ -154,14 +180,21 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
         // No announcement on purpose: pressing Join should feel instant and quiet.
         // The WebRTC attempt plus the relay-stream fallback share this budget.
         connection.ready().orTimeout(90, TimeUnit.SECONDS).whenComplete((port, error) -> {
+            boolean wasCancelled;
             synchronized (WebRtcCommunityClient.class) {
-                joinInFlight = false;
+                wasCancelled = cancelledJoins.remove(connection);
+                if (pendingJoin == connection) {
+                    pendingJoin = null;
+                    joinInFlight = false;
+                }
             }
             if (error != null) {
                 CONNECTIONS.remove(key, connection);
                 connection.close();
-                lastError = "Could not connect to " + server.name() + ": " + rootMessage(error);
-                refreshFromNetwork();
+                if (!wasCancelled) {
+                    lastError = "Could not connect to " + server.name() + ": " + rootMessage(error);
+                    refreshFromNetwork();
+                }
                 return;
             }
             lastError = null;
@@ -233,6 +266,8 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
         }
         CONNECTIONS.clear();
         synchronized (WebRtcCommunityClient.class) {
+            pendingJoin = null;
+            cancelledJoins.clear();
             joinInFlight = false;
         }
     }
