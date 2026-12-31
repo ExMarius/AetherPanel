@@ -81,8 +81,9 @@ sau env: `AETHER_WEBRTC_ENABLED=true`
 STUN e folosit implicit pe ambele PC-uri (și în mod, și în panel). Schimbi lista cu
 `-Daether.stun.urls=stun:...,stun:...` sau env `AETHER_STUN_URLS` (max 4, CSV,
 trebuie să înceapă cu `stun:`/`stuns:`). `AETHER_STUN_URLS=none` îl dezactivează.
-STUN doar află adresa publică; nu transmite trafic. Nu există TURN implicit.
-Panelul (PC A) citește același `AETHER_STUN_URLS`; pentru test lasă-l nesetat.
+STUN doar află adresa publică; nu transmite trafic. Ca rezervă, când rețelele nu se
+pot ajunge direct, se folosește implicit un releu TURN demonstrativ public (vezi
+mai jos). Panelul (PC A) citește același `AETHER_STUN_URLS`; pentru test lasă-l nesetat.
 
 ### Dacă vrei să forțezi alte relee Nostr (opțional; astea sunt default-urile)
 ```
@@ -92,7 +93,7 @@ Panelul (PC A) citește același `AETHER_STUN_URLS`; pentru test lasă-l nesetat
 sau env: `AETHER_NOSTR_RELAYS=wss://nos.lol,wss://relay.primal.net,wss://nostr.mom`
 (CSV, `ws://` sau `wss://`; dacă un relay e căzut, înlocuiește-l.)
 
-### Dacă conexiunea directă eșuează (adaugi un TURN, opțional)
+### TURN propriu (opțional, peste releul demonstrativ implicit)
 ```
 -Daether.webrtc.enabled=true
 -Daether.turn.url=turn:HOST:3478?transport=udp
@@ -100,9 +101,14 @@ sau env: `AETHER_NOSTR_RELAYS=wss://nos.lol,wss://relay.primal.net,wss://nostr.m
 -Daether.turn.password=PASS
 ```
 sau env: `AETHER_TURN_URL` / `AETHER_TURN_USERNAME` / `AETHER_TURN_PASSWORD`.
-**Atenție:** dacă pui `aether.turn.url` fără `username`+`password`, modulul aruncă
-`IOException` la pornire. Furnizează-ți propriul TURN (ex. coturn); nu e încorporat
-niciun credential în mod.
+**Implicit** (nimic configurat) se folosește releul demonstrativ public OpenRelay
+(`turn:openrelay.metered.ca:80`, `turns:openrelay.metered.ca:443`), ca rezervă când
+ruta directă eșuează. Traficul rămâne criptat cap-la-cap (DTLS) — releul nu poate
+citi fluxul de joc — dar releul demonstrativ poate fi lent sau indisponibil uneori.
+Pentru utilizare serioasă configurează propriul TURN (ex. coturn): câștigă mereu
+în fața celui implicit. `AETHER_TURN_URL=none` dezactivează releul complet.
+Dacă pui `aether.turn.url` fără `username`+`password`, modulul aruncă `IOException`
+la pornire.
 
 > Descoperirea e pe un **topic global fix** (`aetherpanel-community-servers-v1`),
 > deci cele 2 PC-uri se văd automat — **nu există cod/room de partajat**. (Vezi §6
@@ -151,8 +157,8 @@ niciun credential în mod.
 | Simptom | Cauză probabilă | Rezolvă |
 |---|---|---|
 | Serverul nu apare în listă (PC B) | Relay Nostr căzut/blocat | Înlocuiește `-Daether.nostr.relays` cu un relay funcțional |
-| Click → mesaj „no direct path between the networks (no relay configured)” sau „Direct connection failed…” | ICE a eșuat: NAT restrictiv, fără rută directă, fără TURN | Adaugă TURN (§3) și reîncearcă; sau alt tip de rețea |
-| Click → „Could not connect… timed out” după ~30s | Semnalizare pierdută (relay) sau gazda nu răspunde | Verifică relay-urile și logurile panelului |
+| Click → mesaj „no direct path between the networks…” sau „Direct connection failed…” după ~45s | Nici ruta directă, nici releul TURN implicit nu au răspuns (NAT foarte restrictiv sau releu demonstrativ căzut/lent) | Reîncearcă; configurează propriul TURN (§3); sau alt tip de rețea |
+| Click → „Could not connect… timed out” după ~45s | Semnalizare pierdută (relay) sau gazda nu răspunde | Verifică relay-urile și logurile panelului |
 | Toast „WebRTC is not supported on this OS/arch” | Native lib WebRTC lipsă pentru OS-ul tău | Doar Windows/Linux x64 sunt vizate în prototype |
 | Eroare la pornire despre TURN | `url` pus fără `username`+`password` | Completează toate 3 proprietățile TURN |
 
@@ -195,4 +201,5 @@ Modulul nu afișează un indicator UI. Metode:
   scriu tipul fiecărui candidat (`webrtc local candidate: host|srflx`,
   `webrtc remote candidate: ...`), starea ICE (`webrtc ICE connected|failed`, respectiv
   `WebRTC ICE ...`) și `webrtc STUN servers: N`. Un candidat `srflx` înseamnă că STUN a
-  funcționat. `relay` nu apare niciodată: nu există TURN.
+  funcționat. `relay` apare când conexiunea a mers prin releul TURN (implicit cel demonstrativ
+public, sau propriul TURN dacă e configurat).

@@ -134,24 +134,53 @@ public final class WebRtcRuntime {
             stun.urls.add(url);
             configuration.iceServers.add(stun);
         }
-        // There is no relay by default. A TURN server is used only when configured below.
-
-        String turnUrl = setting("aether.turn.url", "AETHER_TURN_URL");
-        if (turnUrl == null || turnUrl.isBlank()) {
-            return configuration;
+        // TURN relay fallback for when the two networks cannot reach each other
+        // directly (for example both behind restrictive NATs): without a relay
+        // there, a direct path may not exist. Direct candidates are preferred;
+        // the relay only carries traffic when no direct pair works.
+        for (RTCIceServer turn : turnServers(
+                setting("aether.turn.url", "AETHER_TURN_URL"),
+                setting("aether.turn.username", "AETHER_TURN_USERNAME"),
+                setting("aether.turn.password", "AETHER_TURN_PASSWORD"))) {
+            configuration.iceServers.add(turn);
         }
-        String username = setting("aether.turn.username", "AETHER_TURN_USERNAME");
-        String password = setting("aether.turn.password", "AETHER_TURN_PASSWORD");
-        if (username == null || username.isBlank() || password == null || password.isBlank()) {
-            throw new IOException("A custom TURN server requires aether.turn.username and "
-                    + "aether.turn.password (or their environment equivalents)");
+        return configuration;
+    }
+
+    /**
+     * TURN servers to offer. A fully configured custom server wins; the public
+     * OpenRelay demo relay (meant to be embedded in demos) is the default
+     * fallback so cross-network joins work out of the box; the url "none"
+     * disables the relay entirely. A partial custom configuration is an error,
+     * never silently ignored. Relayed traffic stays DTLS-encrypted end to end,
+     * so the relay operator cannot read the game stream.
+     */
+    static java.util.List<RTCIceServer> turnServers(String url, String username, String password)
+            throws IOException {
+        String trimmedUrl = url == null ? "" : url.trim();
+        String trimmedUser = username == null ? "" : username.trim();
+        String trimmedPass = password == null ? "" : password.trim();
+        java.util.List<RTCIceServer> servers = new java.util.ArrayList<>();
+        if (trimmedUrl.equalsIgnoreCase("none")) {
+            return servers;
         }
         RTCIceServer turn = new RTCIceServer();
-        turn.urls.add(turnUrl.trim());
-        turn.username = username;
-        turn.password = password;
-        configuration.iceServers.add(turn);
-        return configuration;
+        if (trimmedUrl.isEmpty() && trimmedUser.isEmpty() && trimmedPass.isEmpty()) {
+            turn.urls.add("turn:openrelay.metered.ca:80");
+            turn.urls.add("turns:openrelay.metered.ca:443");
+            turn.username = "openrelayproject";
+            turn.password = "openrelayproject";
+        } else {
+            if (trimmedUrl.isEmpty() || trimmedUser.isEmpty() || trimmedPass.isEmpty()) {
+                throw new IOException("A custom TURN server requires aether.turn.url, "
+                        + "aether.turn.username and aether.turn.password (or their environment equivalents)");
+            }
+            turn.urls.add(trimmedUrl);
+            turn.username = trimmedUser;
+            turn.password = trimmedPass;
+        }
+        servers.add(turn);
+        return servers;
     }
 
     static java.util.List<String> stunUrls() throws IOException {

@@ -145,7 +145,7 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
             }
         }
 
-        connection.ready().orTimeout(30, TimeUnit.SECONDS).whenComplete((port, error) -> {
+        connection.ready().orTimeout(45, TimeUnit.SECONDS).whenComplete((port, error) -> {
             synchronized (WebRtcCommunityClient.class) {
                 joinInFlight = false;
             }

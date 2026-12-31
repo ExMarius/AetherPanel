@@ -79,13 +79,23 @@ const TCP_CHUNK_BYTES: usize = 16 * 1024;
 const CHANNEL_QUEUE: usize = 256;
 /// Public STUN servers, used when `AETHER_STUN_URLS` is not set.
 const DEFAULT_STUN_URLS: &str = "stun:stun.l.google.com:19302,stun:stun.cloudflare.com:3478";
+
+/// Public demo TURN relay (OpenRelay, meant to be embedded in demos), used as
+/// the relay fallback when no TURN is configured. Without a relay, two peers
+/// behind restrictive NATs often have no direct path at all. Relayed traffic
+/// stays DTLS-encrypted end to end, so the relay cannot read the game stream;
+/// it can still be slow or unavailable, so a configured TURN always wins.
+const DEMO_TURN_URLS: &[&str] = &["turn:openrelay.metered.ca:80", "turns:openrelay.metered.ca:443"];
+const DEMO_TURN_CREDENTIALS: (&str, &str) = ("openrelayproject", "openrelayproject");
 /// Reason sent to the player when no direct path could be built.
 const REASON_DIRECT_FAILED: &str = "direct_connection_failed";
 const OUTBOX_QUEUE: usize = 512;
 
-const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
+const SETUP_TIMEOUT: Duration = Duration::from_secs(45);
 /// Minecraft clients send keep-alives every 15 seconds, so 90 seconds of silence means the link is gone.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+/// How long a transient Disconnected state may last before the session ends.
+const DISCONNECTED_GRACE: Duration = Duration::from_secs(15);
 const WATCH_INTERVAL: Duration = Duration::from_secs(5);
 const LOCAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -460,6 +470,52 @@ fn stun_urls() -> Vec<String> {
         .collect()
 }
 
+/// TURN servers from the environment: `AETHER_TURN_URL` with
+/// `AETHER_TURN_USERNAME`/`AETHER_TURN_PASSWORD` wins, `none` disables the
+/// relay, and nothing configured falls back to the public demo relay. A custom
+/// URL without credentials is ignored with a warning, never half-configured.
+fn turn_servers() -> Vec<RTCIceServer> {
+    turn_servers_from(
+        std::env::var("AETHER_TURN_URL").ok(),
+        std::env::var("AETHER_TURN_USERNAME").ok(),
+        std::env::var("AETHER_TURN_PASSWORD").ok(),
+    )
+}
+
+fn turn_servers_from(
+    url: Option<String>,
+    username: Option<String>,
+    password: Option<String>,
+) -> Vec<RTCIceServer> {
+    let clean = |value: Option<String>| {
+        value.map(|value| value.trim().to_string()).filter(|value| !value.is_empty())
+    };
+    let (url, username, password) = (clean(url), clean(username), clean(password));
+    if url.as_deref().is_some_and(|value| value.eq_ignore_ascii_case("none")) {
+        return Vec::new();
+    }
+    match (url, username, password) {
+        (None, None, None) => vec![RTCIceServer {
+            urls: DEMO_TURN_URLS.iter().map(|url| (*url).to_string()).collect(),
+            username: DEMO_TURN_CREDENTIALS.0.to_string(),
+            credential: DEMO_TURN_CREDENTIALS.1.to_string(),
+            ..Default::default()
+        }],
+        (Some(url), Some(username), Some(password)) => vec![RTCIceServer {
+            urls: vec![url],
+            username,
+            credential: password,
+            ..Default::default()
+        }],
+        _ => {
+            tracing::warn!(
+                "webrtc TURN ignored: AETHER_TURN_URL needs AETHER_TURN_USERNAME and AETHER_TURN_PASSWORD"
+            );
+            Vec::new()
+        }
+    }
+}
+
 /// The candidate type (`host`, `srflx`, `prflx`, `relay`). The address is never logged.
 fn candidate_type(candidate: &str) -> &str {
     candidate.split_whitespace().skip_while(|token| *token != "typ").nth(1).unwrap_or("unknown")
@@ -497,6 +553,11 @@ async fn session_body(
     tracing::info!("webrtc STUN servers: {}", urls.len());
     if !urls.is_empty() {
         configuration.ice_servers.push(RTCIceServer { urls, ..Default::default() });
+    }
+    let turns = turn_servers();
+    if !turns.is_empty() {
+        tracing::info!("webrtc TURN servers: {}", turns.len());
+        configuration.ice_servers.extend(turns);
     }
     let pc = Arc::new(api().new_peer_connection(configuration).await?);
     let outcome = drive(&pc, identity, peer, session, port, signals, tasks).await;
@@ -573,6 +634,7 @@ async fn drive(
     )?;
 
     let mut connected = false;
+    let mut disconnected_since: Option<Instant> = None;
     let started = Instant::now();
     let mut watch = tokio::time::interval(WATCH_INTERVAL);
     let reason = loop {
@@ -603,11 +665,18 @@ async fn drive(
                 _ => {}
             },
             Some(state) = state_rx.recv() => match state {
-                RTCPeerConnectionState::Connected => connected = true,
+                RTCPeerConnectionState::Connected => {
+                    connected = true;
+                    disconnected_since = None;
+                }
                 RTCPeerConnectionState::Failed => break REASON_DIRECT_FAILED.to_string(),
-                RTCPeerConnectionState::Closed
-                | RTCPeerConnectionState::Disconnected => {
-                    break format!("connection {state}");
+                RTCPeerConnectionState::Closed => break format!("connection {state}"),
+                // Disconnected is transient (consent freshness can recover);
+                // the watch tick ends the session only if it lasts.
+                RTCPeerConnectionState::Disconnected => {
+                    if disconnected_since.is_none() {
+                        disconnected_since = Some(Instant::now());
+                    }
                 }
                 _ => {}
             },
@@ -615,6 +684,11 @@ async fn drive(
             _ = watch.tick() => {
                 if !connected && started.elapsed() > SETUP_TIMEOUT {
                     break "setup timed out".to_string();
+                }
+                if let Some(since) = disconnected_since {
+                    if since.elapsed() > DISCONNECTED_GRACE {
+                        break "connection disconnected".to_string();
+                    }
                 }
                 if connected && idle_for(&activity) > IDLE_TIMEOUT {
                     break "idle timeout".to_string();
@@ -778,6 +852,30 @@ mod tests {
             );
         }
         assert_eq!(admit(&mut st, &"c".repeat(64), "survival"), Err("busy"));
+    }
+
+    #[test]
+    fn turn_fallback_defaults_to_the_public_demo_relay() {
+        let servers = turn_servers_from(None, None, None);
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].urls.len(), DEMO_TURN_URLS.len());
+        assert_eq!(servers[0].username, DEMO_TURN_CREDENTIALS.0);
+        assert_eq!(servers[0].credential, DEMO_TURN_CREDENTIALS.1);
+    }
+
+    #[test]
+    fn turn_can_be_disabled_or_customized() {
+        assert!(turn_servers_from(Some("none".to_string()), None, None).is_empty());
+        let custom = turn_servers_from(
+            Some("turn:example.com:3478".to_string()),
+            Some("u".to_string()),
+            Some("p".to_string()),
+        );
+        assert_eq!(custom.len(), 1);
+        assert_eq!(custom[0].urls, vec!["turn:example.com:3478".to_string()]);
+        assert_eq!(custom[0].credential, "p");
+        // A custom URL without credentials is ignored, not half-configured.
+        assert!(turn_servers_from(Some("turn:example.com:3478".to_string()), None, None).is_empty());
     }
 
     #[test]
