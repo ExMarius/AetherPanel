@@ -167,6 +167,8 @@ public final class WebRtcRuntime {
         RTCIceServer turn = new RTCIceServer();
         if (trimmedUrl.isEmpty() && trimmedUser.isEmpty() && trimmedPass.isEmpty()) {
             turn.urls.add("turn:openrelay.metered.ca:80");
+            turn.urls.add("turn:openrelay.metered.ca:3478");
+            turn.urls.add("turn:openrelay.metered.ca:80?transport=tcp");
             turn.urls.add("turns:openrelay.metered.ca:443");
             turn.username = "openrelayproject";
             turn.password = "openrelayproject";

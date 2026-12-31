@@ -93,7 +93,12 @@ const DEFAULT_STUN_URLS: &str = "stun:stun.l.google.com:19302,stun:stun.cloudfla
 /// behind restrictive NATs often have no direct path at all. Relayed traffic
 /// stays DTLS-encrypted end to end, so the relay cannot read the game stream;
 /// it can still be slow or unavailable, so a configured TURN always wins.
-const DEMO_TURN_URLS: &[&str] = &["turn:openrelay.metered.ca:80", "turns:openrelay.metered.ca:443"];
+const DEMO_TURN_URLS: &[&str] = &[
+    "turn:openrelay.metered.ca:80",
+    "turn:openrelay.metered.ca:3478",
+    "turn:openrelay.metered.ca:80?transport=tcp",
+    "turns:openrelay.metered.ca:443",
+];
 const DEMO_TURN_CREDENTIALS: (&str, &str) = ("openrelayproject", "openrelayproject");
 /// Reason sent to the player when no direct path could be built.
 const REASON_DIRECT_FAILED: &str = "direct_connection_failed";
@@ -879,7 +884,7 @@ async fn drive(
         let tasks = bridge_tasks.clone();
         Box::pin(async move {
             if channel.label() == VOICE_CHANNEL_LABEL {
-                open_voice(channel, tasks).await;
+                open_voice(channel, activity, tasks).await;
             } else {
                 open_bridge(channel, port, end, activity, tasks).await;
             }
@@ -980,7 +985,7 @@ fn voice_port_from(raw: Option<String>) -> u16 {
 /// next to the game server). Datagrams travel opaquely in both directions;
 /// the voice handshake runs end to end between the game client and the
 /// server. Tasks register in `tasks` so they end with the session.
-async fn open_voice(channel: Arc<RTCDataChannel>, tasks: Tasks) {
+async fn open_voice(channel: Arc<RTCDataChannel>, activity: Activity, tasks: Tasks) {
     let port = voice_port();
     let socket = match UdpSocket::bind("127.0.0.1:0").await {
         Ok(socket) => Arc::new(socket),
@@ -995,21 +1000,25 @@ async fn open_voice(channel: Arc<RTCDataChannel>, tasks: Tasks) {
         })
     }));
     let to_server = socket.clone();
+    let to_server_activity = activity.clone();
     let to_server_task = tokio::spawn(async move {
         while let Some(bytes) = rx.recv().await {
             if bytes.len() <= MAX_VOICE_PACKET {
                 let _ = to_server.send_to(&bytes, ("127.0.0.1", port)).await;
+                touch(&to_server_activity);
             }
         }
     });
     tasks.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(to_server_task);
     let from_server = socket.clone();
+    let from_server_activity = activity;
     let replies = channel.clone();
     let from_server_task = tokio::spawn(async move {
         let mut buffer = vec![0u8; MAX_VOICE_PACKET];
         loop {
             match from_server.recv_from(&mut buffer).await {
                 Ok((count, _)) => {
+                    touch(&from_server_activity);
                     let _ = replies.send(&Bytes::copy_from_slice(&buffer[..count])).await;
                 }
                 Err(_) => break,

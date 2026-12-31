@@ -16,8 +16,10 @@ import org.slf4j.LoggerFactory;
  * between the two networks. The stream starts as soon as the WebRTC leg
  * fails, or after a short grace period if it still has not connected — a
  * direct attempt that will never arrive must not stall the join for half a
- * minute. Whichever leg connects first wins; the other is closed. Signals
- * are forwarded to both legs; each leg only accepts its own session.
+ * minute. Whichever leg connects first carries the game. If the relay stream
+ * wins, the WebRTC leg is kept alive in the background: when it connects, its
+ * voice channel opens and voice works even though the game rides the stream.
+ * Signals are forwarded to both legs; each leg only accepts its own session.
  */
 final class FallbackJoinConnection implements JoinConnection {
     private static final Logger LOGGER = LoggerFactory.getLogger(FallbackJoinConnection.class);
@@ -62,8 +64,10 @@ final class FallbackJoinConnection implements JoinConnection {
                     scheduler.shutdownNow();
                     closeStreamQuietly();
                 } else {
-                    // The relay stream connected first; this leg lost the race.
-                    webrtc.close();
+                    // The relay stream is carrying the game, but this leg
+                    // connected too. Keep it open: its voice channel is the
+                    // only path voice can take (relay latency is seconds).
+                    LOGGER.info("Direct WebRTC connected after the relay stream; keeping it for voice");
                 }
             } else if (!ready.isDone()) {
                 startStreamFallback();
@@ -98,7 +102,9 @@ final class FallbackJoinConnection implements JoinConnection {
             if (error == null) {
                 if (ready.complete(port)) {
                     scheduler.shutdownNow();
-                    webrtc.close();
+                    // Do not close the WebRTC leg: it may still connect in the
+                    // background and then carry voice, which the stream cannot.
+                    LOGGER.info("Relay stream connected; WebRTC leg keeps trying in the background for voice");
                 } else {
                     created.close();
                 }
