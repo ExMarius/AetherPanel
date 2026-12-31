@@ -42,7 +42,7 @@ use webrtc::data_channel::RTCDataChannel;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
 use webrtc::ice_transport::ice_candidate::{RTCIceCandidate, RTCIceCandidateInit};
 use webrtc::ice_transport::ice_connection_state::RTCIceConnectionState;
-use webrtc::ice_transport::ice_server::RTCIceServer;
+use webrtc::ice_transport::ice_server::{RTCIceCredentialType, RTCIceServer};
 use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
@@ -494,19 +494,26 @@ fn turn_servers_from(
     if url.as_deref().is_some_and(|value| value.eq_ignore_ascii_case("none")) {
         return Vec::new();
     }
+    // One server entry per URL, with the credential type spelled out: some
+    // webrtc versions reject TURN entries whose type is left at the default.
+    let entry = |urls: Vec<String>, username: String, credential: String| RTCIceServer {
+        urls,
+        username,
+        credential,
+        credential_type: RTCIceCredentialType::Password,
+    };
     match (url, username, password) {
-        (None, None, None) => vec![RTCIceServer {
-            urls: DEMO_TURN_URLS.iter().map(|url| (*url).to_string()).collect(),
-            username: DEMO_TURN_CREDENTIALS.0.to_string(),
-            credential: DEMO_TURN_CREDENTIALS.1.to_string(),
-            ..Default::default()
-        }],
-        (Some(url), Some(username), Some(password)) => vec![RTCIceServer {
-            urls: vec![url],
-            username,
-            credential: password,
-            ..Default::default()
-        }],
+        (None, None, None) => DEMO_TURN_URLS
+            .iter()
+            .map(|url| {
+                entry(
+                    vec![(*url).to_string()],
+                    DEMO_TURN_CREDENTIALS.0.to_string(),
+                    DEMO_TURN_CREDENTIALS.1.to_string(),
+                )
+            })
+            .collect(),
+        (Some(url), Some(username), Some(password)) => vec![entry(vec![url], username, password)],
         _ => {
             tracing::warn!(
                 "webrtc TURN ignored: AETHER_TURN_URL needs AETHER_TURN_USERNAME and AETHER_TURN_PASSWORD"
@@ -857,10 +864,11 @@ mod tests {
     #[test]
     fn turn_fallback_defaults_to_the_public_demo_relay() {
         let servers = turn_servers_from(None, None, None);
-        assert_eq!(servers.len(), 1);
-        assert_eq!(servers[0].urls.len(), DEMO_TURN_URLS.len());
+        assert_eq!(servers.len(), DEMO_TURN_URLS.len());
+        assert!(servers.iter().all(|server| server.urls.len() == 1));
         assert_eq!(servers[0].username, DEMO_TURN_CREDENTIALS.0);
         assert_eq!(servers[0].credential, DEMO_TURN_CREDENTIALS.1);
+        assert_eq!(servers[0].credential_type, RTCIceCredentialType::Password);
     }
 
     #[test]
