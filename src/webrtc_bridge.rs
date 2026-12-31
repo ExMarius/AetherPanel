@@ -12,8 +12,10 @@
 //!
 //! STUN is used by default (see `stun_urls`) so that server-reflexive candidates
 //! are offered. STUN only discovers public addresses; it never relays traffic.
-//! There is no TURN, so when no direct path exists the session fails with the
-//! reason `direct_connection_failed`. `AETHER_STUN_URLS=none` disables STUN.
+//! A public demo TURN relay is also configured by default (see `turn_servers`)
+//! so two peers behind restrictive NATs still meet; a configured TURN wins.
+//! When no path works the session fails with `direct_connection_failed`.
+//! `AETHER_STUN_URLS=none` disables STUN.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -31,6 +33,8 @@ use base64::{
 };
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
+use hmac::{Hmac, Mac};
+use sha1::Sha1;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{
@@ -88,18 +92,22 @@ const CHANNEL_QUEUE: usize = 256;
 /// Public STUN servers, used when `AETHER_STUN_URLS` is not set.
 const DEFAULT_STUN_URLS: &str = "stun:stun.l.google.com:19302,stun:stun.cloudflare.com:3478";
 
-/// Public demo TURN relay (OpenRelay, meant to be embedded in demos), used as
-/// the relay fallback when no TURN is configured. Without a relay, two peers
-/// behind restrictive NATs often have no direct path at all. Relayed traffic
-/// stays DTLS-encrypted end to end, so the relay cannot read the game stream;
-/// it can still be slow or unavailable, so a configured TURN always wins.
-const DEMO_TURN_URLS: &[&str] = &[
-    "turn:openrelay.metered.ca:80",
-    "turn:openrelay.metered.ca:3478",
-    "turn:openrelay.metered.ca:80?transport=tcp",
-    "turns:openrelay.metered.ca:443",
+/// Public demo TURN relays used when no TURN is configured. The old
+/// `openrelay.metered.ca` endpoint now resolves to a TEST-NET address and
+/// never answers, so the defaults are Metered's published static-auth relay
+/// (time-limited HMAC credentials minted per session, see
+/// `metered_demo_credentials`) plus the freeturn.net demo relay. Without a
+/// relay, two peers behind restrictive NATs often have no direct path at
+/// all. Relayed traffic stays DTLS-encrypted end to end, so a relay cannot
+/// read the game stream; demo relays can still be slow or unavailable, so a
+/// configured TURN always wins.
+const DEMO_METERED_TURN_URLS: &[&str] = &[
+    "turn:staticauth.openrelay.metered.ca:80",
+    "turns:staticauth.openrelay.metered.ca:443",
 ];
-const DEMO_TURN_CREDENTIALS: (&str, &str) = ("openrelayproject", "openrelayproject");
+const DEMO_METERED_SECRET: &str = "openrelayprojectsecret";
+const DEMO_FREETURN_URL: &str = "turn:freeturn.net:3478";
+const DEMO_FREETURN_CREDENTIALS: (&str, &str) = ("free", "free");
 /// Reason sent to the player when no direct path could be built.
 const REASON_DIRECT_FAILED: &str = "direct_connection_failed";
 const OUTBOX_QUEUE: usize = 512;
@@ -791,6 +799,47 @@ fn turn_entry(url: String, username: String, credential: String) -> RTCIceServer
     .unwrap_or_default()
 }
 
+/// Time-limited credentials for Metered's static-auth demo relay: the
+/// username is `<expiry>:aetherpanel` and the credential is the base64
+/// HMAC-SHA1 of the username under the published shared secret (the TURN
+/// REST API scheme that coturn's `use-auth-secret` verifies). Minted fresh
+/// for every session, valid 24 hours.
+fn metered_demo_credentials() -> (String, String) {
+    let expiry = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() + 24 * 60 * 60)
+        .unwrap_or(0);
+    let username = format!("{expiry}:aetherpanel");
+    let credential = hmac_sha1_base64(DEMO_METERED_SECRET, &username);
+    (username, credential)
+}
+
+fn hmac_sha1_base64(secret: &str, message: &str) -> String {
+    match Hmac::<Sha1>::new_from_slice(secret.as_bytes()) {
+        Ok(mut mac) => {
+            mac.update(message.as_bytes());
+            BASE64_STANDARD.encode(mac.finalize().into_bytes())
+        }
+        Err(_) => String::new(),
+    }
+}
+
+/// The default demo TURN entries: both Metered static-auth transports with
+/// one minted credential pair, then the freeturn.net demo relay.
+fn demo_turn_servers() -> Vec<RTCIceServer> {
+    let (username, credential) = metered_demo_credentials();
+    let mut servers: Vec<RTCIceServer> = DEMO_METERED_TURN_URLS
+        .iter()
+        .map(|url| turn_entry((*url).to_string(), username.clone(), credential.clone()))
+        .collect();
+    servers.push(turn_entry(
+        DEMO_FREETURN_URL.to_string(),
+        DEMO_FREETURN_CREDENTIALS.0.to_string(),
+        DEMO_FREETURN_CREDENTIALS.1.to_string(),
+    ));
+    servers
+}
+
 fn turn_servers_from(
     url: Option<String>,
     username: Option<String>,
@@ -804,16 +853,7 @@ fn turn_servers_from(
         return Vec::new();
     }
     match (url, username, password) {
-        (None, None, None) => DEMO_TURN_URLS
-            .iter()
-            .map(|url| {
-                turn_entry(
-                    (*url).to_string(),
-                    DEMO_TURN_CREDENTIALS.0.to_string(),
-                    DEMO_TURN_CREDENTIALS.1.to_string(),
-                )
-            })
-            .collect(),
+        (None, None, None) => demo_turn_servers(),
         (Some(url), Some(username), Some(password)) => vec![turn_entry(url, username, password)],
         _ => {
             tracing::warn!(
@@ -1052,37 +1092,49 @@ fn voice_port_from(raw: Option<String>) -> u16 {
 
 static TURN_PROBED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// One-shot reachability probe for the demo TURN server, reported to the
+/// One-shot reachability probe for the demo TURN servers, reported to the
 /// server console. Zero relay candidates can mean "unreachable from this
-/// network" or "rejected at allocation"; a STUN reply on the TURN port and
+/// network" or "rejected at allocation"; a STUN reply on each TURN port and
 /// a TCP connect to the TLS port separate the two.
 fn spawn_turn_probe(server_id: String) {
     if TURN_PROBED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return;
     }
     tokio::spawn(async move {
-        match stun_binding_probe("openrelay.metered.ca:3478").await {
-            Ok(true) => console_log(
-                &server_id,
-                "[Community] TURN check: openrelay UDP 3478 reachable (STUN reply).",
-            ),
-            Ok(false) => console_log(
-                &server_id,
-                "[Community] TURN check: openrelay UDP 3478 no reply (unreachable from this network).",
-            ),
-            Err(err) => console_log(
-                &server_id,
-                &format!("[Community] TURN check: openrelay UDP 3478 failed: {err}"),
-            ),
+        for (label, addr) in [
+            ("metered UDP 80", "staticauth.openrelay.metered.ca:80"),
+            ("freeturn UDP 3478", "freeturn.net:3478"),
+        ] {
+            match stun_binding_probe(addr).await {
+                Ok(true) => console_log(
+                    &server_id,
+                    &format!("[Community] TURN check: {label} reachable (STUN reply)."),
+                ),
+                Ok(false) => console_log(
+                    &server_id,
+                    &format!(
+                        "[Community] TURN check: {label} no reply (unreachable from this network)."
+                    ),
+                ),
+                Err(err) => console_log(
+                    &server_id,
+                    &format!("[Community] TURN check: {label} failed: {err}"),
+                ),
+            }
         }
-        match tokio::time::timeout(Duration::from_secs(5), TcpStream::connect("openrelay.metered.ca:443")).await {
+        match tokio::time::timeout(
+            Duration::from_secs(5),
+            TcpStream::connect("staticauth.openrelay.metered.ca:443"),
+        )
+        .await
+        {
             Ok(Ok(_)) => console_log(
                 &server_id,
-                "[Community] TURN check: openrelay TCP 443 reachable.",
+                "[Community] TURN check: metered TCP 443 reachable.",
             ),
             _ => console_log(
                 &server_id,
-                "[Community] TURN check: openrelay TCP 443 unreachable.",
+                "[Community] TURN check: metered TCP 443 unreachable.",
             ),
         }
     });
@@ -1329,13 +1381,41 @@ mod tests {
     #[test]
     fn turn_fallback_defaults_to_the_public_demo_relay() {
         let servers = turn_servers_from(None, None, None);
-        assert_eq!(servers.len(), DEMO_TURN_URLS.len());
+        assert_eq!(servers.len(), 3);
         assert!(servers.iter().all(|server| server.urls.len() == 1));
-        assert_eq!(servers[0].username, DEMO_TURN_CREDENTIALS.0);
-        assert_eq!(servers[0].credential, DEMO_TURN_CREDENTIALS.1);
+        assert_eq!(
+            servers[0].urls,
+            vec!["turn:staticauth.openrelay.metered.ca:80".to_string()]
+        );
+        assert_eq!(
+            servers[1].urls,
+            vec!["turns:staticauth.openrelay.metered.ca:443".to_string()]
+        );
+        // One minted HMAC credential pair shared by both Metered transports.
+        assert_eq!(servers[0].username, servers[1].username);
+        assert!(servers[0].username.ends_with(":aetherpanel"));
+        assert_eq!(servers[0].credential, servers[1].credential);
+        assert_eq!(
+            servers[0].credential.len(),
+            28,
+            "base64 of a 20-byte HMAC-SHA1 has 28 chars"
+        );
+        assert!(servers[0].credential.ends_with('='));
         assert_eq!(
             serde_json::to_value(&servers[0]).unwrap()["credential_type"],
             "Password"
+        );
+        assert_eq!(servers[2].urls, vec![DEMO_FREETURN_URL.to_string()]);
+        assert_eq!(servers[2].username, DEMO_FREETURN_CREDENTIALS.0);
+        assert_eq!(servers[2].credential, DEMO_FREETURN_CREDENTIALS.1);
+    }
+
+    #[test]
+    fn hmac_sha1_matches_rfc2202() {
+        // RFC 2202 test case 2: key "Jefe".
+        assert_eq!(
+            hmac_sha1_base64("Jefe", "what do ya want for nothing?"),
+            "7/zfauXrL6LSdBbV8YTfnCWafHk="
         );
     }
 
