@@ -10,6 +10,11 @@ on:
         required: false
         default: false
         type: boolean
+      turn_probe_only:
+        description: 'Also run the live TURN Allocate probe job (interop/turn_probe.py)'
+        required: false
+        default: false
+        type: boolean
       refresh_lockfile:
         description: 'Resolve new Rust dependencies and publish Cargo.lock as an artifact'
         required: false
@@ -46,6 +51,23 @@ jobs:
           git add Cargo.lock
           git commit -m "Update Cargo.lock for new dependencies"
           git push origin "HEAD:${GITHUB_REF_NAME}"
+
+  turn-probe:
+    name: TURN Allocate probe
+    # Real Allocate handshakes against the candidate demo TURN servers, from
+    # GitHub's network. Separates "endpoint dead / refusing our credentials
+    # everywhere" from "unreachable only on a player's network". Opt-in via
+    # the turn_probe_only dispatch input; results are TURNPROBE notices.
+    if: ${{ inputs.turn_probe_only == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Probe demo TURN servers
+        run: python3 interop/turn_probe.py
 
   rust-tests:
     name: Rust tests
