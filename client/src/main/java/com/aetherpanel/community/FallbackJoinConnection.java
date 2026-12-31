@@ -21,8 +21,11 @@ import org.slf4j.LoggerFactory;
  */
 final class FallbackJoinConnection implements JoinConnection {
     private static final Logger LOGGER = LoggerFactory.getLogger(FallbackJoinConnection.class);
-    /** Grace period for the direct leg before the relay stream also starts. */
-    private static final long STREAM_DELAY_MS = 3000;
+    /** Grace period for the direct leg before the relay stream also starts.
+     *  Short on purpose: the player should be in the game within seconds, and
+     *  a doomed direct attempt must not stall the join. Starting later would
+     *  save the host one rate-limit token when direct works, nothing more. */
+    private static final long STREAM_DELAY_MS = 1000;
     /** How long the relay stream may stay unanswered before the join fails clearly. */
     private static final long STREAM_ANSWER_TIMEOUT_MS = 20_000;
 
@@ -30,7 +33,6 @@ final class FallbackJoinConnection implements JoinConnection {
     private final NostrRelay relay;
     private final CommunityServer server;
     private final Consumer<Throwable> errorListener;
-    private final Consumer<String> statusListener;
     private final CompletableFuture<Integer> ready = new CompletableFuture<>();
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean streamStarted = new AtomicBoolean();
@@ -43,13 +45,11 @@ final class FallbackJoinConnection implements JoinConnection {
     private volatile RelayStreamConnection stream;
 
     FallbackJoinConnection(NostrProtocol.Identity identity, NostrRelay relay,
-                           CommunityServer server, Consumer<Throwable> errorListener,
-                           Consumer<String> statusListener) throws IOException {
+                           CommunityServer server, Consumer<Throwable> errorListener) throws IOException {
         this.identity = identity;
         this.relay = relay;
         this.server = server;
         this.errorListener = errorListener;
-        this.statusListener = statusListener;
         // The WebRTC leg's own error reporting is swallowed on purpose: its
         // failure is not final yet, the relay-stream fallback may still connect.
         webrtc = new CommunityClientConnection(identity, relay, server, null);
@@ -81,7 +81,6 @@ final class FallbackJoinConnection implements JoinConnection {
             return;
         }
         LOGGER.info("Direct WebRTC path not connected; starting the relay stream");
-        notifyStatus("no direct connection to " + server.name() + " — connecting via relay…");
         RelayStreamConnection created = new RelayStreamConnection(identity, relay, server, error -> {
             if (closed.get() || ready.isDone()) {
                 return;
@@ -118,12 +117,6 @@ final class FallbackJoinConnection implements JoinConnection {
                 errorListener.accept(error);
             }
         }, STREAM_ANSWER_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-    }
-
-    private void notifyStatus(String status) {
-        if (statusListener != null) {
-            statusListener.accept(status);
-        }
     }
 
     private void closeStreamQuietly() {

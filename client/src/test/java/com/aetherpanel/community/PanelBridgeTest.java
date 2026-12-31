@@ -207,7 +207,7 @@ class PanelBridgeTest {
 
         FallbackJoinConnection connectFallback(CommunityServer server) throws IOException {
             FallbackJoinConnection created = new FallbackJoinConnection(
-                    directory.identity(), directory.relay(), server, error -> { }, status -> { });
+                    directory.identity(), directory.relay(), server, error -> { });
             synchronized (lock) {
                 connection = created;
                 for (NostrProtocol.Message message : early) {

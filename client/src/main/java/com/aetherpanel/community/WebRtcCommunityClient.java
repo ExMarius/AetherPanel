@@ -142,9 +142,6 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
                         currentDirectory.relay(), server, error -> {
                             lastError = rootMessage(error);
                             refreshFromNetwork();
-                        }, status -> {
-                            lastError = "AetherPanel: " + status;
-                            refreshFromNetwork();
                         });
                 CONNECTIONS.put(key, connection);
             } catch (IOException | RuntimeException e) {
@@ -154,8 +151,7 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
             }
         }
 
-        lastError = "AetherPanel: connecting to " + server.name() + "…";
-        refreshFromNetwork();
+        // No announcement on purpose: pressing Join should feel instant and quiet.
         // The WebRTC attempt plus the relay-stream fallback share this budget.
         connection.ready().orTimeout(90, TimeUnit.SECONDS).whenComplete((port, error) -> {
             synchronized (WebRtcCommunityClient.class) {
