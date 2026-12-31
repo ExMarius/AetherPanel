@@ -121,12 +121,18 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
     public static void join(MinecraftClient minecraft, Screen parent, CommunityServer server) {
         CommunityDirectory currentDirectory = ensureDirectory();
         if (server == null || currentDirectory == null) {
+            lastError = "AetherPanel: server discovery is not running yet. Open Multiplayer again and retry.";
             return;
         }
         final CommunityClientConnection connection;
         final String key = server.hostKey() + ":" + server.id();
         synchronized (WebRtcCommunityClient.class) {
-            if (joinInFlight || CONNECTIONS.containsKey(key)) {
+            if (CONNECTIONS.containsKey(key)) {
+                lastError = "AetherPanel: already connecting to " + server.name() + "…";
+                return;
+            }
+            if (joinInFlight) {
+                lastError = "AetherPanel: a connection to another server is already in progress…";
                 return;
             }
             manualStop = false;

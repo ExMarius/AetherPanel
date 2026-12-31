@@ -331,7 +331,7 @@ final class WebRtcPeer implements AutoCloseable {
             LOGGER.info("WebRTC ICE {}", state.name().toLowerCase());
             if (state == RTCIceConnectionState.FAILED) {
                 reportError(new IOException("Direct connection failed: the two networks could not reach "
-                        + "each other and no relay is configured"));
+                        + "each other (direct and relay both failed)"));
             } else if (state == RTCIceConnectionState.CLOSED) {
                 reportError(new IOException("WebRTC ICE closed"));
             }

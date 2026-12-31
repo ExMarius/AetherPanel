@@ -388,8 +388,15 @@ fn accept_offer(identity: &Arc<Identity>, from: &str, session: &str, key: String
     tokio::spawn(async move {
         let reason = run_session(&identity, &peer, &session, port, rx).await;
         tracing::info!("webrtc session ended: {reason}");
-        if reason == REASON_DIRECT_FAILED {
-            send_bye(&identity, &peer, &session, REASON_DIRECT_FAILED);
+        // Tell the player why setup failed instead of leaving them to time out.
+        let bye_reason = match reason.as_str() {
+            REASON_DIRECT_FAILED => Some(REASON_DIRECT_FAILED),
+            "setup timed out" => Some("setup_timeout"),
+            _ if reason.starts_with("failed:") => Some("host_error"),
+            _ => None,
+        };
+        if let Some(bye_reason) = bye_reason {
+            send_bye(&identity, &peer, &session, bye_reason);
         }
         state().sessions.remove(&key);
     });

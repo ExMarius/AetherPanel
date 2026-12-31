@@ -157,7 +157,9 @@ final class CommunityClientConnection implements AutoCloseable {
         return switch (reason) {
             case "not_listed" -> "the server is offline or not listed";
             case "busy" -> "the host is busy, try again later";
-            case "direct_connection_failed" -> "no direct path between the networks (no relay configured)";
+            case "direct_connection_failed" -> "no direct path between the networks (the relay could not be reached either)";
+            case "setup_timeout" -> "the host did not answer in time (host overloaded or an older panel build?)";
+            case "host_error" -> "the host could not start the connection (is the host panel up to date?)";
             case "rate_limited" -> "too many requests, try again in a minute";
             default -> "host closed the connection";
         };

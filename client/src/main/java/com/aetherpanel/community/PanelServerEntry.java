@@ -13,12 +13,20 @@ import net.minecraft.text.Text;
  * a ping by themselves, which would open a connection to the WebRTC address. The ping shows "—".
  */
 public final class PanelServerEntry extends MultiplayerServerListWidget.ServerEntry {
+    private final MultiplayerScreen screen;
     private final CommunityServer server;
 
     public PanelServerEntry(MultiplayerServerListWidget widget, MultiplayerScreen screen, ServerInfo info,
                      CommunityServer server) {
         widget.super(screen, info);
+        this.screen = screen;
         this.server = server;
+    }
+
+    /** Double click and Enter land here; the Join button goes through the screen mixin. */
+    @Override
+    public void connect() {
+        WebRtcCommunityClient.join(MinecraftClient.getInstance(), screen, server);
     }
 
     CommunityServer server() {
