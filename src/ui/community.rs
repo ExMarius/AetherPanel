@@ -53,6 +53,15 @@ fn show_friend_servers(ui: &mut egui::Ui) {
             .strong()
             .color(theme::TEXT),
     );
+    if let Some(code) = crate::remote_access::my_fingerprint() {
+        ui.label(
+            RichText::new(format!(
+                "Codul panoului tău, de spus gazdei la verificare: {code}"
+            ))
+            .small()
+            .color(theme::TEXT_DIM),
+        );
+    }
     let servers = crate::remote_directory::online_servers();
     if servers.is_empty() {
         ui.label(

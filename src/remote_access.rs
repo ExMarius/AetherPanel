@@ -191,6 +191,31 @@ pub fn friend_code(pubkey: &str) -> String {
     format!("{FRIEND_PREFIX}{pubkey}")
 }
 
+/// Short, speakable fingerprint of a panel key: the first 8 hex chars,
+/// grouped 4-4 and upper-cased (e.g. "A7F3-29C1"). It is not a secret and
+/// grants nothing; it only lets two owners compare identities out of band
+/// before approving an access request whose display name could be copied.
+pub fn fingerprint(pubkey: &str) -> String {
+    let clean: String = pubkey
+        .chars()
+        .filter(|character| character.is_ascii_hexdigit())
+        .take(8)
+        .collect();
+    let clean = clean.to_ascii_uppercase();
+    if clean.len() == 8 {
+        format!("{}-{}", &clean[..4], &clean[4..])
+    } else {
+        clean
+    }
+}
+
+/// Fingerprint of this panel's own key, to tell a host when asked.
+pub fn my_fingerprint() -> Option<String> {
+    lock(&GUEST)
+        .as_ref()
+        .map(|guest| fingerprint(&guest.identity.pubkey))
+}
+
 /// Reads a friend code and returns the public key in lowercase hex.
 pub fn parse_friend_code(code: &str) -> Result<String> {
     let body = code
@@ -379,6 +404,10 @@ struct HostState {
     store: PathBuf,
     guests: Vec<Guest>,
     pending: Vec<AccessRequest>,
+    /// Panel keys blocked from sending new access requests. Blocking a
+    /// panel does not change rights it already has; remove those in the
+    /// guest list below as usual.
+    blocked: Vec<String>,
     servers: HashMap<ServerId, HostServer>,
     seen: VecDeque<String>,
     commands: Option<mpsc::UnboundedSender<UiCommand>>,
@@ -618,12 +647,14 @@ pub fn init(data_dir: &Path, commands: mpsc::UnboundedSender<UiCommand>) -> Resu
 
     let guests: Vec<Guest> = read_json(&store.join("guests.json")).unwrap_or_default();
     let pending: Vec<AccessRequest> = read_json(&store.join("pending.json")).unwrap_or_default();
+    let blocked: Vec<String> = read_json(&store.join("blocked.json")).unwrap_or_default();
     let shared: Vec<SharedPanel> = read_json(&store.join("shared.json")).unwrap_or_default();
     *lock(&HOST) = Some(HostState {
         identity: host_identity,
         store: store.clone(),
         guests,
         pending,
+        blocked,
         servers: HashMap::new(),
         seen: VecDeque::new(),
         commands: Some(commands),
@@ -838,6 +869,18 @@ pub fn reject_request(from: &str, server_name: &str) -> Result<()> {
     host.pending
         .retain(|item| !(item.from == from && item.server_name == server_name));
     save_json(&host.store.join("pending.json"), &host.pending)
+}
+
+/// Drops every pending request from a panel and blocks it from asking again.
+pub fn block_request(from: &str) -> Result<()> {
+    let mut guard = lock(&HOST);
+    let host = guard.as_mut().context("the panel is not ready yet")?;
+    host.pending.retain(|item| item.from != from);
+    if !host.blocked.iter().any(|item| item == from) {
+        host.blocked.push(from.to_string());
+    }
+    save_json(&host.store.join("pending.json"), &host.pending)?;
+    save_json(&host.store.join("blocked.json"), &host.blocked)
 }
 
 static INIT_ERROR: Mutex<Option<String>> = Mutex::new(None);
@@ -1127,6 +1170,10 @@ fn open_request(event: &ParsedEvent) -> Option<(Guest, Value)> {
         if let Ok(text) = nip44::decrypt(&conversation, &event.content) {
             if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
                 if parsed.get("action").and_then(Value::as_str) == Some("access_request") {
+                    if host.blocked.iter().any(|blocked| blocked == &event.pubkey) {
+                        journal_refused(&host.store, &event.pubkey, "panou blocat");
+                        return None;
+                    }
                     let name = clean_label(parsed.get("name").and_then(Value::as_str).unwrap_or(""));
                     let server_name: String = parsed
                         .get("server_name")
@@ -1627,7 +1674,7 @@ async fn guest_session(relay: &str, guest_pub: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Grant, Guest, Perm, Role, accept_counter, clean_grants, cipher_for, friend_code, friend_index, merge_grants,
+        Grant, Guest, Perm, Role, accept_counter, clean_grants, cipher_for, fingerprint, friend_code, friend_index, merge_grants,
         open, parse_friend_code, seal, view_only,
     };
 
@@ -1798,6 +1845,12 @@ last_seen: 0,
         assert_eq!(merged.len(), 1);
         assert!(merged[0].perms.contains(&Perm::View));
         assert!(merged[0].perms.contains(&Perm::Power));
+    }
+
+    #[test]
+    fn fingerprint_groups_the_first_eight_hex_chars() {
+        assert_eq!(fingerprint(&"abcdef0123".repeat(6)), "ABCD-EF01");
+        assert_eq!(fingerprint("zz"), "");
     }
 
     #[test]

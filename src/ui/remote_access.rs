@@ -824,7 +824,7 @@ pub fn show_server_users(ui: &mut egui::Ui, server_id: &str, server_name: &str) 
     if !pending.is_empty() {
         ui.label(RichText::new("Cereri de acces").strong().color(theme::TEXT));
         ui.label(
-            RichText::new("Panouri care au apăsat „Cere acces” în Comunitate. Aprobarea dă acces doar la acest server, cu permisiunile bifate sub fiecare nume.")
+            RichText::new("Panouri care au apăsat „Cere acces” în Comunitate. Aprobarea dă acces doar la acest server, cu permisiunile bifate sub fiecare nume. Numele poate fi imitat: compară codul de verificare cu prietenul, în afara aplicației, înainte să aprobi un nume necunoscut.")
                 .small()
                 .color(theme::TEXT_DIM),
         );
@@ -848,6 +848,15 @@ pub fn show_server_users(ui: &mut egui::Ui, server_id: &str, server_name: &str) 
                         RichText::new(format!("acum {}s", remote_access::seconds_since(request.at)))
                             .small()
                             .color(theme::TEXT_DIM),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "cod verificare {}",
+                            remote_access::fingerprint(&request.from)
+                        ))
+                        .small()
+                        .monospace()
+                        .color(theme::TEXT),
                     );
                 });
                 ui.horizontal_wrapped(|ui| {
@@ -893,12 +902,28 @@ pub fn show_server_users(ui: &mut egui::Ui, server_id: &str, server_name: &str) 
                         }
                     }
                 }
-                if theme::small_danger_button(ui, RichText::new("Respinge"), true).clicked() {
+                if theme::small_secondary_button(ui, RichText::new("Respinge"), true).clicked() {
                     match remote_access::reject_request(&request.from, &request.server_name) {
                         Ok(()) => {
                             s.pending_perms.remove(&key);
                             s.users_error.clear();
                             s.users_note = "Cererea a fost respinsă. Panoul poate cere din nou oricând.".to_string();
+                        }
+                        Err(err) => {
+                            s.users_note.clear();
+                            s.users_error = format!("{err:#}");
+                        }
+                    }
+                }
+                if theme::small_danger_button(ui, RichText::new("Blochează"), true)
+                    .on_hover_text("Panoul nu mai poate trimite cereri de acces. Drepturile deja date se scot din lista „Cine are acces aici”.")
+                    .clicked()
+                {
+                    match remote_access::block_request(&request.from) {
+                        Ok(()) => {
+                            s.pending_perms.remove(&key);
+                            s.users_error.clear();
+                            s.users_note = "Panoul a fost blocat. Nu mai poate trimite cereri de acces.".to_string();
                         }
                         Err(err) => {
                             s.users_note.clear();
