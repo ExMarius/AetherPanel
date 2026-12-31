@@ -33,7 +33,7 @@ use tokio::{
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 use crate::{
-    files,
+    files, nip44,
     models::{DaemonEvent, ServerConfig, ServerId, ServerStatus, UiCommand},
     nostr_publish::{Identity, kind_for_topic, relays_from_env, send_to_relay, sign_event},
     remote_directory::{decode_hex, hex, parse_event, verify, ParsedEvent},
@@ -41,6 +41,8 @@ use crate::{
 
 const ACCESS_SEED: &str = "aetherpanel-remote-access-v1";
 const INVITE_PREFIX: &str = "APR1.";
+/// Friend code: the permanent public key of a panel.
+const FRIEND_PREFIX: &str = "APK1.";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const RECONNECT_DELAY: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
@@ -137,11 +139,19 @@ pub struct Grant {
 pub struct Guest {
     pub id: String,
     pub name: String,
+    /// Secret of an old invitation. Empty for friends added with a friend code.
+    #[serde(default)]
     pub secret: String,
     #[serde(default)]
     pub grants: Vec<Grant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<Role>,
+    /// Friend's permanent public key (hex). None for old invitations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub friend_key: Option<String>,
+    /// Highest request counter accepted from this friend. On disk, so replays fail after a restart.
+    #[serde(default)]
+    pub last_counter: u64,
 }
 
 impl Guest {
@@ -168,6 +178,48 @@ impl Guest {
     pub fn can(&self, server: &str, perm: Perm) -> bool {
         self.perms_for(server).contains(&perm)
     }
+}
+
+/// Text a person copies to share the panel's permanent key.
+pub fn friend_code(pubkey: &str) -> String {
+    format!("{FRIEND_PREFIX}{pubkey}")
+}
+
+/// Reads a friend code and returns the public key in lowercase hex.
+pub fn parse_friend_code(code: &str) -> Result<String> {
+    let body = code
+        .trim()
+        .strip_prefix(FRIEND_PREFIX)
+        .context("the code must start with APK1.")?;
+    let bytes = decode_hex(body).context("the code is damaged")?;
+    if bytes.len() != 32 {
+        bail!("the code is damaged");
+    }
+    Ok(hex(&bytes))
+}
+
+/// Index of the friend with this permanent key. Unknown or removed keys find nothing.
+fn friend_index(guests: &[Guest], pubkey: &str) -> Option<usize> {
+    guests.iter().position(|guest| guest.friend_key.as_deref() == Some(pubkey))
+}
+
+/// Accepts a request counter only if it is higher than the last accepted one.
+fn accept_counter(guest: &mut Guest, counter: u64) -> bool {
+    if counter <= guest.last_counter {
+        return false;
+    }
+    guest.last_counter = counter;
+    true
+}
+
+/// New friends get View on the chosen servers only; more is ticked later by the host.
+fn view_only(servers: Vec<String>) -> Vec<Grant> {
+    servers
+        .into_iter()
+        .map(|server| server.trim().to_string())
+        .filter(|server| !server.is_empty())
+        .map(|server| Grant { server, perms: vec![Perm::View] })
+        .collect()
 }
 
 /// Cleans grants from the UI: drops empty ones and duplicate servers, checks ids.
@@ -203,7 +255,15 @@ pub fn clean_grants(grants: Vec<Grant>) -> Result<Vec<Grant>> {
 pub struct SharedPanel {
     pub label: String,
     pub host: String,
+    /// Old invitations only. Empty for hosts added with a host code.
+    #[serde(default)]
     pub secret: String,
+    /// True for hosts added with a host code: messages use NIP-44 with the host's key.
+    #[serde(default)]
+    pub key_mode: bool,
+    /// Last request counter sent to this host. On disk, so counters never repeat.
+    #[serde(default)]
+    pub counter: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -340,7 +400,63 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
 
 fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let text = serde_json::to_string_pretty(value).context("cannot encode access data")?;
-    fs::write(path, text).with_context(|| format!("cannot write {}", path.display()))
+    save_private(path, &text)
+}
+
+/// Writes a file only this user can read, where the system supports it.
+fn save_private(path: &Path, text: &str) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .with_context(|| format!("cannot write {}", path.display()))?;
+        file.write_all(text.as_bytes())
+            .with_context(|| format!("cannot write {}", path.display()))
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(path, text).with_context(|| format!("cannot write {}", path.display()))
+    }
+}
+
+/// Limits the access folder to this user, where the system supports it.
+fn restrict_dir(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+/// Appends one line to the journal: who, what, which server, and whether it worked. No content.
+fn journal(store: &Path, guest: &Guest, action: &str, server: &str, ok: bool) {
+    use std::io::Write;
+    let line = json!({
+        "time": now_secs(),
+        "friend": guest.name,
+        "id": guest.id,
+        "action": action,
+        "server": server,
+        "ok": ok,
+    })
+    .to_string();
+    if let Ok(mut file) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(store.join("journal.jsonl"))
+    {
+        let _ = writeln!(file, "{line}");
+    }
 }
 
 fn load_or_create_identity(path: &Path) -> Result<Identity> {
@@ -351,8 +467,7 @@ fn load_or_create_identity(path: &Path) -> Result<Identity> {
         return Identity::from_secret(secret);
     }
     let identity = Identity::generate()?;
-    fs::write(path, hex(&identity.secret_bytes()))
-        .with_context(|| format!("cannot write {}", path.display()))?;
+    save_private(path, &hex(&identity.secret_bytes()))?;
     Ok(identity)
 }
 
@@ -428,8 +543,10 @@ pub fn init(data_dir: &Path, commands: mpsc::UnboundedSender<UiCommand>) -> Resu
 
     let store = data_dir.join("access");
     fs::create_dir_all(&store).with_context(|| format!("cannot create {}", store.display()))?;
+    restrict_dir(&store);
+    // One permanent key per panel: its public key is the friend code.
     let host_identity = load_or_create_identity(&store.join("host.key"))?;
-    let guest_identity = Identity::generate()?;
+    let guest_identity = load_or_create_identity(&store.join("host.key"))?;
     let relays = relays_from_env();
     let host_pub = host_identity.pubkey.clone();
     let guest_pub = guest_identity.pubkey.clone();
@@ -549,15 +666,55 @@ pub fn create_invite(label: &str, grants: Vec<Grant>) -> Result<String> {
         secret: secret.clone(),
         grants,
         role: None,
+        friend_key: None,
+        last_counter: 0,
     });
     save_json(&host.store.join("guests.json"), &host.guests)?;
     let body = json!({"h": &host.identity.pubkey, "s": &secret, "n": &name}).to_string();
     Ok(format!("{INVITE_PREFIX}{}", URL_SAFE_NO_PAD.encode(body)))
 }
 
+/// Adds a friend by friend code. The friend gets View on the given servers only.
+pub fn add_friend(label: &str, code: &str, servers: Vec<String>) -> Result<()> {
+    let key = parse_friend_code(code)?;
+    let mut guard = lock(&HOST);
+    let host = guard.as_mut().context("the panel is not ready yet")?;
+    if friend_index(&host.guests, &key).is_some() {
+        bail!("this friend is already added");
+    }
+    host.guests.push(Guest {
+        id: random_hex(8)?,
+        name: clean_label(label),
+        secret: String::new(),
+        grants: view_only(servers),
+        role: None,
+        friend_key: Some(key),
+        last_counter: 0,
+    });
+    save_json(&host.store.join("guests.json"), &host.guests)
+}
+
+/// This panel's friend code, to give to a friend.
+pub fn my_friend_code() -> Option<String> {
+    lock(&HOST).as_ref().map(|host| friend_code(&host.identity.pubkey))
+}
+
+/// Last lines of the journal, newest last.
+pub fn journal_lines(max: usize) -> Vec<String> {
+    let store = lock(&HOST).as_ref().map(|host| host.store.clone());
+    let Some(store) = store else {
+        return Vec::new();
+    };
+    let text = fs::read_to_string(store.join("journal.jsonl")).unwrap_or_default();
+    let lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let start = lines.len().saturating_sub(max);
+    lines[start..].to_vec()
+}
+
 /// Changes what an existing guest may do. Their invitation stays the same.
+/// An empty list removes all access; the guest stays in the list.
 pub fn set_grants(id: &str, grants: Vec<Grant>) -> Result<()> {
-    let grants = clean_grants(grants)?;
+    let grants = if grants.is_empty() { Vec::new() } else { clean_grants(grants)? };
     let mut guard = lock(&HOST);
     let host = guard.as_mut().context("the panel is not ready yet")?;
     let guest = host.guests.iter_mut().find(|guest| guest.id == id).context("unknown guest")?;
@@ -772,7 +929,21 @@ fn open_request(event: &ParsedEvent) -> Option<(Guest, Value)> {
     while host.seen.len() > SEEN_KEEP {
         host.seen.pop_front();
     }
-    for guest in &host.guests {
+    // Friends: the signed event must come from a key on the list. Then decrypt and check the counter.
+    if let Some(index) = friend_index(&host.guests, &event.pubkey) {
+        let conversation = nip44::conversation_key(&host.identity.secret_bytes(), &event.pubkey).ok()?;
+        let plain = nip44::decrypt(&conversation, &event.content).ok()?;
+        let request: Value = serde_json::from_str(&plain).ok()?;
+        let counter = request.get("ctr").and_then(Value::as_u64)?;
+        // A repeated or older request is refused. The counter is saved, so this also holds after a restart.
+        if !accept_counter(&mut host.guests[index], counter) {
+            return None;
+        }
+        let _ = save_json(&host.store.join("guests.json"), &host.guests);
+        return Some((host.guests[index].clone(), request));
+    }
+    // Old invitations: the shared secret identifies the guest, as before.
+    for guest in host.guests.iter().filter(|guest| guest.friend_key.is_none()) {
         let Some(cipher) = cipher_for(&guest.secret) else {
             continue;
         };
@@ -799,14 +970,29 @@ async fn handle_request(event: ParsedEvent) {
         execute(&guest, &request)
     };
     reply["req"] = json!(req_id);
+    let server = request.get("server").and_then(Value::as_str).unwrap_or("").to_string();
+    let ok = reply.get("error").is_none();
     if let Some(host) = lock(&HOST).as_mut() {
         host.served += 1;
         host.last_served = Some(Instant::now());
+        journal(&host.store, &guest, action, &server, ok);
     }
-    let Some(cipher) = cipher_for(&guest.secret) else {
-        return;
+    // Friends get NIP-44 for their key; old guests keep the old format.
+    let content = {
+        let guard = lock(&HOST);
+        let Some(host) = guard.as_ref() else {
+            return;
+        };
+        match &guest.friend_key {
+            Some(_) => nip44::conversation_key(&host.identity.secret_bytes(), &event.pubkey)
+                .and_then(|conversation| nip44::encrypt(&reply.to_string(), &conversation)),
+            None => match cipher_for(&guest.secret) {
+                Some(cipher) => seal(&cipher, reply.to_string().as_bytes()),
+                None => return,
+            },
+        }
     };
-    let Ok(content) = seal(&cipher, reply.to_string().as_bytes()) else {
+    let Ok(content) = content else {
         return;
     };
     let signed = {
@@ -875,7 +1061,23 @@ pub fn add_shared(invite: &str) -> Result<()> {
     let mut guard = lock(&GUEST);
     let guest = guard.as_mut().context("the panel is not ready yet")?;
     guest.shared.retain(|panel| panel.host != host);
-    guest.shared.push(SharedPanel { label, host, secret });
+    guest.shared.push(SharedPanel { label, host, secret, key_mode: false, counter: 0 });
+    save_json(&guest.store.join("shared.json"), &guest.shared)
+}
+
+/// Adds a host by its host code. The code is entered once; no secret is needed.
+pub fn add_host_code(label: &str, code: &str) -> Result<()> {
+    let host = parse_friend_code(code)?;
+    let mut guard = lock(&GUEST);
+    let guest = guard.as_mut().context("the panel is not ready yet")?;
+    guest.shared.retain(|panel| panel.host != host);
+    guest.shared.push(SharedPanel {
+        label: clean_label(label),
+        host,
+        secret: String::new(),
+        key_mode: true,
+        counter: 0,
+    });
     save_json(&guest.store.join("shared.json"), &guest.shared)
 }
 
@@ -932,12 +1134,27 @@ pub fn request_with(host: &str, action: &str, server: &str, extra: Value) {
 async fn ask(shared: &SharedPanel, mut body: Value) -> Result<(usize, Value)> {
     let req_id = random_hex(8)?;
     body["req"] = json!(req_id);
-    let cipher = cipher_for(&shared.secret).context("the invitation has invalid keys")?;
-    let content = seal(&cipher, body.to_string().as_bytes())?;
     let (tx, rx) = oneshot::channel();
     let (event, relays) = {
         let mut guard = lock(&GUEST);
         let guest = guard.as_mut().context("the panel is not ready yet")?;
+        let content = if shared.key_mode {
+            let index = guest
+                .shared
+                .iter()
+                .position(|panel| panel.host == shared.host)
+                .context("unknown host")?;
+            guest.shared[index].counter += 1;
+            body["ctr"] = json!(guest.shared[index].counter);
+            let conversation = nip44::conversation_key(&guest.identity.secret_bytes(), &shared.host)?;
+            let text = nip44::encrypt(&body.to_string(), &conversation)?;
+            // Saved before sending, so a restart never reuses a counter.
+            save_json(&guest.store.join("shared.json"), &guest.shared)?;
+            text
+        } else {
+            let cipher = cipher_for(&shared.secret).context("the invitation has invalid keys")?;
+            seal(&cipher, body.to_string().as_bytes())?
+        };
         let tags = json!([["p", shared.host]]);
         let event = sign_event(&guest.identity, now_secs(), access_kind(), &tags, &content)?;
         guest.pending.insert(req_id.clone(), tx);
@@ -1071,11 +1288,22 @@ fn on_reply(event: ParsedEvent) {
     let Some(shared) = guest.shared.iter().find(|panel| panel.host == event.pubkey).cloned() else {
         return;
     };
-    let Some(cipher) = cipher_for(&shared.secret) else {
-        return;
-    };
-    let Some(plain) = open(&cipher, &event.content) else {
-        return;
+    let plain: Vec<u8> = if shared.key_mode {
+        let Ok(conversation) = nip44::conversation_key(&guest.identity.secret_bytes(), &shared.host) else {
+            return;
+        };
+        let Ok(text) = nip44::decrypt(&conversation, &event.content) else {
+            return;
+        };
+        text.into_bytes()
+    } else {
+        let Some(cipher) = cipher_for(&shared.secret) else {
+            return;
+        };
+        let Some(bytes) = open(&cipher, &event.content) else {
+            return;
+        };
+        bytes
     };
     let Ok(reply) = serde_json::from_slice::<Value>(&plain) else {
         return;
@@ -1110,7 +1338,22 @@ async fn guest_session(relay: &str, guest_pub: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Grant, Guest, Perm, Role, clean_grants, cipher_for, open, seal};
+    use super::{
+        Grant, Guest, Perm, Role, accept_counter, clean_grants, cipher_for, friend_code, friend_index,
+        open, parse_friend_code, seal, view_only,
+    };
+
+    fn friend(key: &str, grants: Vec<Grant>) -> Guest {
+        Guest {
+            id: "f".into(),
+            name: "Friend".into(),
+            secret: String::new(),
+            grants,
+            role: None,
+            friend_key: Some(key.into()),
+            last_counter: 0,
+        }
+    }
 
     #[test]
     fn sealed_message_opens_only_with_the_same_secret() {
@@ -1132,6 +1375,8 @@ mod tests {
             secret: "33".repeat(32),
             grants: vec![Grant { server: "a".into(), perms: vec![Perm::Console] }],
             role: None,
+            friend_key: None,
+            last_counter: 0,
         };
         // A grant without View still needs View to see the server.
         assert!(guest.perms_for("a").is_empty());
@@ -1148,6 +1393,8 @@ mod tests {
             secret: "44".repeat(32),
             grants: Vec::new(),
             role: Some(Role::Control),
+            friend_key: None,
+            last_counter: 0,
         };
         assert!(guest.can("any", Perm::Power));
         assert!(guest.can("any", Perm::Console));
@@ -1169,9 +1416,61 @@ mod tests {
             secret: "55".repeat(32),
             grants: Vec::new(),
             role: Some(Role::Control),
+            friend_key: None,
+            last_counter: 0,
         };
         assert!(!guest.can("any", Perm::FilesEdit));
         assert!(!guest.can("any", Perm::FilesView));
+    }
+
+    #[test]
+    fn unknown_key_is_refused() {
+        let guests = vec![friend(&"aa".repeat(32), Vec::new())];
+        assert!(friend_index(&guests, &"bb".repeat(32)).is_none());
+        assert_eq!(friend_index(&guests, &"aa".repeat(32)), Some(0));
+    }
+
+    #[test]
+    fn missing_permission_is_refused() {
+        let guest = friend(&"aa".repeat(32), vec![Grant { server: "s".into(), perms: vec![Perm::View] }]);
+        assert!(guest.can("s", Perm::View));
+        assert!(!guest.can("s", Perm::Power));
+        assert!(!guest.can("s", Perm::FilesEdit));
+    }
+
+    #[test]
+    fn revoked_friend_is_refused() {
+        let mut guests = vec![friend(&"aa".repeat(32), Vec::new())];
+        guests.retain(|guest| guest.id != "f");
+        assert!(friend_index(&guests, &"aa".repeat(32)).is_none());
+    }
+
+    #[test]
+    fn repeated_request_is_refused_even_after_restart() {
+        let mut guest = friend(&"aa".repeat(32), Vec::new());
+        assert!(accept_counter(&mut guest, 1));
+        assert!(!accept_counter(&mut guest, 1));
+        // Save and load, as a restart does.
+        let text = serde_json::to_string(&vec![guest]).expect("json");
+        let mut back: Vec<Guest> = serde_json::from_str(&text).expect("json");
+        assert!(!accept_counter(&mut back[0], 1));
+        assert!(!accept_counter(&mut back[0], 0));
+        assert!(accept_counter(&mut back[0], 2));
+    }
+
+    #[test]
+    fn friend_code_round_trips_and_rejects_damage() {
+        let key = "cd".repeat(32);
+        assert_eq!(parse_friend_code(&friend_code(&key)).expect("code"), key);
+        assert!(parse_friend_code("APK1.zz").is_err());
+        assert!(parse_friend_code("APR1.whatever").is_err());
+    }
+
+    #[test]
+    fn new_friend_gets_view_only() {
+        let grants = view_only(vec!["a".into(), " ".into()]);
+        assert_eq!(grants.len(), 1);
+        assert_eq!(grants[0].perms, vec![Perm::View]);
     }
 
     #[test]
