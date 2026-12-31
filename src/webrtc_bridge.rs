@@ -138,7 +138,7 @@ struct ActiveSession {
 #[derive(Default)]
 struct State {
     /// Public server session -> local Minecraft port, only while the server is Online and listed.
-    targets: HashMap<String, u16>,
+    targets: HashMap<String, (u16, String)>,
     /// "sender/session" -> running session.
     sessions: HashMap<String, ActiveSession>,
     /// "sender/session" -> relay-stream sender (the no-direct-path fallback).
@@ -172,8 +172,36 @@ fn api() -> Arc<webrtc::api::API> {
 }
 
 /// Lets offers for this server session in. Call when the server is Online and listed.
-pub fn set_target(session: &str, port: u16) {
-    state().targets.insert(session.to_string(), port);
+/// Optional panel-console sink: (server_id, line) is shown in that server's
+/// console view. Bridge tracing goes to stdout, which a GUI launch discards,
+/// so transport milestones are mirrored here where the operator actually looks.
+static LOG_SINK: Mutex<Option<Arc<dyn Fn(&str, &str) + Send + Sync>>> = Mutex::new(None);
+
+/// Registers the panel console sink. Calling it again replaces the sink.
+pub fn set_log_sink(sink: Arc<dyn Fn(&str, &str) + Send + Sync>) {
+    *LOG_SINK.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(sink);
+}
+
+fn console_log(server_id: &str, line: &str) {
+    if server_id.is_empty() {
+        return;
+    }
+    let guard = LOG_SINK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(sink) = guard.as_ref() {
+        sink(server_id, line);
+    }
+}
+
+fn server_id_for(listing: &str) -> String {
+    state()
+        .targets
+        .get(listing)
+        .map(|(_, server_id)| server_id.clone())
+        .unwrap_or_default()
+}
+
+pub fn set_target(session: &str, server_id: &str, port: u16) {
+    state().targets.insert(session.to_string(), (port, server_id.to_string()));
 }
 
 /// Refuses new offers for this server session. Running sessions end when the server closes its socket.
@@ -209,7 +237,7 @@ pub fn run_selftest(args: &[String]) -> Result<()> {
     let identity = Identity::generate()?;
     std::fs::write(pubkey_file, &identity.pubkey).context("cannot write the public key file")?;
     println!("[bridge] public key {}", identity.pubkey);
-    set_target(SELFTEST_SESSION, port);
+    set_target(SELFTEST_SESSION, "", port);
     let relay = relay.clone();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -371,7 +399,7 @@ fn admit(st: &mut State, from: &str, server: &str) -> Result<u16, &'static str> 
         return Err("rate_limited");
     }
     window.1 += 1;
-    let Some(port) = st.targets.get(server).copied() else {
+    let Some(port) = st.targets.get(server).map(|(port, _)| *port) else {
         return Err("not_listed");
     };
     if st.sessions.len() >= MAX_SESSIONS {
@@ -416,8 +444,10 @@ fn accept_offer(identity: &Arc<Identity>, from: &str, session: &str, key: String
     let identity = identity.clone();
     let peer = from.to_string();
     let session = session.to_string();
+    let console_server_id = server_id_for(&server);
+    let listing = server.clone();
     tokio::spawn(async move {
-        let reason = run_session(&identity, &peer, &session, port, rx).await;
+        let reason = run_session(&identity, &peer, &session, &listing, port, rx).await;
         tracing::info!("webrtc session ended: {reason}");
         // Tell the player why setup failed instead of leaving them to time out.
         let bye_reason = match reason.as_str() {
@@ -427,6 +457,12 @@ fn accept_offer(identity: &Arc<Identity>, from: &str, session: &str, key: String
             _ => None,
         };
         if let Some(bye_reason) = bye_reason {
+            if bye_reason == REASON_DIRECT_FAILED || bye_reason == "setup_timeout" {
+                console_log(
+                    &console_server_id,
+                    &format!("[Community] Direct connection failed ({bye_reason}); voice attaches if the direct path still opens."),
+                );
+            }
             send_bye(&identity, &peer, &session, bye_reason);
         }
         state().sessions.remove(&key);
@@ -477,6 +513,10 @@ fn accept_stream(identity: &Arc<Identity>, from: &str, session: &str, key: Strin
         }
     };
     tracing::info!("webrtc stream accepted for a listed server");
+    console_log(
+        &server_id_for(&server),
+        "[Community] Player connected via relay fallback (direct path unavailable).",
+    );
     let identity = identity.clone();
     let peer = from.to_string();
     let session = session.to_string();
@@ -794,11 +834,12 @@ async fn run_session(
     identity: &Arc<Identity>,
     peer: &str,
     session: &str,
+    listing: &str,
     port: u16,
     mut signals: mpsc::UnboundedReceiver<Signal>,
 ) -> String {
     let tasks: Tasks = Arc::new(Mutex::new(Vec::new()));
-    let result = session_body(identity, peer, session, port, &mut signals, &tasks).await;
+    let result = session_body(identity, peer, session, listing, port, &mut signals, &tasks).await;
     for task in tasks.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).drain(..) {
         task.abort();
     }
@@ -812,6 +853,7 @@ async fn session_body(
     identity: &Arc<Identity>,
     peer: &str,
     session: &str,
+    listing: &str,
     port: u16,
     signals: &mut mpsc::UnboundedReceiver<Signal>,
     tasks: &Tasks,
@@ -828,7 +870,7 @@ async fn session_body(
         configuration.ice_servers.extend(turns);
     }
     let pc = Arc::new(api().new_peer_connection(configuration).await?);
-    let outcome = drive(&pc, identity, peer, session, port, signals, tasks).await;
+    let outcome = drive(&pc, identity, peer, session, listing, port, signals, tasks).await;
     let _ = pc.close().await;
     outcome
 }
@@ -838,6 +880,7 @@ async fn drive(
     identity: &Arc<Identity>,
     peer: &str,
     session: &str,
+    listing: &str,
     port: u16,
     signals: &mut mpsc::UnboundedReceiver<Signal>,
     tasks: &Tasks,
@@ -878,13 +921,15 @@ async fn drive(
     let bridge_end = end_tx.clone();
     let bridge_activity = activity.clone();
     let bridge_tasks = tasks.clone();
+    let bridge_listing = listing.to_string();
     pc.on_data_channel(Box::new(move |channel: Arc<RTCDataChannel>| {
         let end = bridge_end.clone();
         let activity = bridge_activity.clone();
         let tasks = bridge_tasks.clone();
+        let listing = bridge_listing.clone();
         Box::pin(async move {
             if channel.label() == VOICE_CHANNEL_LABEL {
-                open_voice(channel, activity, tasks).await;
+                open_voice(channel, activity, tasks, &listing).await;
             } else {
                 open_bridge(channel, port, end, activity, tasks).await;
             }
@@ -985,13 +1030,17 @@ fn voice_port_from(raw: Option<String>) -> u16 {
 /// next to the game server). Datagrams travel opaquely in both directions;
 /// the voice handshake runs end to end between the game client and the
 /// server. Tasks register in `tasks` so they end with the session.
-async fn open_voice(channel: Arc<RTCDataChannel>, activity: Activity, tasks: Tasks) {
+async fn open_voice(channel: Arc<RTCDataChannel>, activity: Activity, tasks: Tasks, listing: &str) {
     let port = voice_port();
     let socket = match UdpSocket::bind("127.0.0.1:0").await {
         Ok(socket) => Arc::new(socket),
         Err(_) => return,
     };
     tracing::info!("webrtc voice channel open, forwarding UDP to 127.0.0.1:{port}");
+    console_log(
+        &server_id_for(listing),
+        "[Community] Voice channel open (forwarding voice UDP to the game server).",
+    );
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
     channel.on_message(Box::new(move |message: DataChannelMessage| {
         let tx = tx.clone();
@@ -1150,7 +1199,7 @@ mod tests {
 
     fn state_with_target(session: &str) -> State {
         let mut st = State::default();
-        st.targets.insert(session.to_string(), 25565);
+        st.targets.insert(session.to_string(), (25565, String::new()));
         st
     }
 

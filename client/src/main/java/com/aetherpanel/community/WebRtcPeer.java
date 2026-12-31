@@ -248,6 +248,11 @@ final class WebRtcPeer implements AutoCloseable {
         }));
     }
 
+    /** The outgoing voice channel created at construction (null when answering). */
+    DatagramChannel voiceChannel() {
+        return voiceBridge;
+    }
+
     private void setVoiceChannel(RTCDataChannel channel) {
         if (closed.get() || channel == null) {
             return;

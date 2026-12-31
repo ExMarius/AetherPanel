@@ -147,10 +147,21 @@ impl Manager {
             // Answers WebRTC offers from the Fabric list. It only reaches servers that are listed right now.
             let key_path = self.data_dir.join("community").join("panel.key");
             match nostr_publish::load_or_create_identity(&key_path) {
-                Ok(identity) => crate::webrtc_bridge::start(
-                    self.nostr_relays.clone(),
-                    std::sync::Arc::new(identity),
-                ),
+                Ok(identity) => {
+                    let events = self.events.clone();
+                    crate::webrtc_bridge::set_log_sink(std::sync::Arc::new(
+                        move |server_id: &str, line: &str| {
+                            events.emit(DaemonEvent::Log {
+                                id: server_id.to_string(),
+                                line: line.to_string(),
+                            });
+                        },
+                    ));
+                    crate::webrtc_bridge::start(
+                        self.nostr_relays.clone(),
+                        std::sync::Arc::new(identity),
+                    )
+                }
                 Err(err) => tracing::warn!("community bridge disabled: {err:#}"),
             }
             // Panel presence: other panels should find this panel as soon as
@@ -689,7 +700,7 @@ impl Manager {
             }
         };
         // Offers are accepted only while this server is listed (set here, cleared in stop_nostr_announcements).
-        crate::webrtc_bridge::set_target(&nostr_publish::listing_id(id), port);
+        crate::webrtc_bridge::set_target(&nostr_publish::listing_id(id), id, port);
         let task_announcer = announcer.clone();
         let events = self.events.clone();
         let log_id = id.clone();

@@ -55,6 +55,13 @@ final class CommunityClientConnection implements JoinConnection {
             }
         });
         peer = created;
+        // Bind the voice forwarder now, before login: the voice mod's first
+        // auth packets must not land on a closed port while the voice channel
+        // is still opening. The channel adapter buffers packets until open.
+        DatagramChannel voice = created.voiceChannel();
+        if (voice != null) {
+            openVoice(voice);
+        }
         // Send the offer only after a relay confirmed the subscription to our own topic,
         // so the answer or a refusal cannot be sent while nobody is listening.
         relay.selfSubscribed().whenComplete((ignored, error) -> {
@@ -139,7 +146,7 @@ final class CommunityClientConnection implements JoinConnection {
      * Best-effort: if the port is taken, the game connection is unaffected.
      */
     private void openVoice(DatagramChannel channel) {
-        if (closed.get()) {
+        if (closed.get() || voiceForwarder != null) {
             channel.close();
             return;
         }
