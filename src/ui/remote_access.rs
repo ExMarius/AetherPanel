@@ -153,6 +153,50 @@ pub fn show(ui: &mut egui::Ui, servers: &[(String, String)]) {
         ui.add_space(6.0);
     }
 
+    // Pending requests, also visible here so the host does not have to
+    // hunt for them: approving happens per server, in its Utilizatori tab,
+    // where the permissions for that server are ticked.
+    let pending = remote_access::pending_requests();
+    if !pending.is_empty() {
+        ui.label(
+            RichText::new(format!("Cereri de acces ({})", pending.len()))
+                .strong()
+                .color(theme::TEXT),
+        );
+        ui.label(
+            RichText::new("Au venit din Comunitate. Le aprobi în fila Utilizatori a serverului — acolo bifezi permisiunile. Nu aproba decât dacă codul de verificare se potrivește cu cel al prietenului.")
+                .small()
+                .color(theme::TEXT_DIM),
+        );
+        for request in pending {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(request.name.clone()).color(theme::TEXT));
+                if !request.server_name.is_empty() {
+                    ui.label(
+                        RichText::new(format!("a cerut „{}”", request.server_name))
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                }
+                ui.label(
+                    RichText::new(format!(
+                        "cod verificare {}",
+                        remote_access::fingerprint(&request.from)
+                    ))
+                    .small()
+                    .monospace()
+                    .color(theme::TEXT),
+                );
+                ui.label(
+                    RichText::new(format!("acum {}s", remote_access::seconds_since(request.at)))
+                        .small()
+                        .color(theme::TEXT_DIM),
+                );
+            });
+        }
+        ui.add_space(8.0);
+    }
+
     match s.mode {
         1 => {
             host_add_friend(ui, s, servers);
