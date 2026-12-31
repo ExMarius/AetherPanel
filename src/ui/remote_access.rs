@@ -114,10 +114,20 @@ pub fn show(ui: &mut egui::Ui, servers: &[(String, String)]) {
     }
     ui.add_space(10.0);
 
-    // Panels shared with us: added from Community ("Adaugă gazda").
+    // Host discovery: works even when this panel has no server at all.
+    ui.label(RichText::new("Adaugă o gazdă din Comunitate").strong().color(theme::TEXT));
+    ui.label(
+        RichText::new("Panouri deschise acum, chiar dacă serverele lor sunt oprite. Apasă „Adaugă gazda” pe panoul prietenului, apoi trimite-i codul tău de mai sus.")
+            .small()
+            .color(theme::TEXT_DIM),
+    );
+    crate::ui::community::show_host_discovery(ui);
+    ui.add_space(10.0);
+
+    // Panels shared with us: added from discovery above or from Community.
     ui.label(RichText::new("Panouri la care ai acces").strong().color(theme::TEXT));
     ui.label(
-        RichText::new("Adaugi un panou din Comunitate, pe serverul prietenului („Adaugă gazda”). După ce gazda te adaugă cu codul tău, serverele ei apar aici când e online.")
+        RichText::new("După ce gazda te adaugă cu codul tău, serverele ei apar aici cât timp panoul ei e deschis.")
             .small()
             .color(theme::TEXT_DIM),
     );
@@ -858,10 +868,11 @@ pub fn show_friend_guide(ui: &mut egui::Ui) -> GuideAction {
         // Step 2: add the host from Community discovery (no code from the host).
         ui.label(RichText::new("2. Adaugă gazda din Comunitate.").strong().color(theme::TEXT));
         ui.label(
-            RichText::new("Într-unul dintre serverele tale, deschide fila Comunitate și apasă „Adaugă gazda” pe serverul ei. Așa panoul tău află adresa ei.")
+            RichText::new("Apasă „Adaugă gazda” pe panoul prietenului, deschis acum. Nu ai nevoie de niciun server al tău pentru asta.")
                 .small()
                 .color(theme::TEXT_DIM),
         );
+        crate::ui::community::show_host_discovery(ui);
         ui.add_space(12.0);
 
         // Step 3: the hosts you added.

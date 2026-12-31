@@ -88,11 +88,18 @@ fn show_friend_servers(ui: &mut egui::Ui) {
             .color(theme::TEXT_DIM),
     );
     ui.add_space(8.0);
+    show_host_discovery(ui);
+}
 
+/// Panels open right now (announced since the last few seconds), each ready
+/// to be added as a host with one click. Used on server Community tabs, on
+/// the global Acces page and in the friend guide, so a panel without any
+/// server of its own can still reach discovery.
+pub fn show_host_discovery(ui: &mut egui::Ui) {
     let servers = crate::remote_directory::online_servers();
     if servers.is_empty() {
         ui.label(
-            RichText::new("Niciun server partajat nu este online acum. Un panou închis dispare din listă.")
+            RichText::new("Niciun panou deschis acum. Un panou închis dispare din listă după câteva secunde.")
                 .small()
                 .color(theme::TEXT_DIM),
         );
