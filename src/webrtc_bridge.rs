@@ -35,7 +35,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
+    net::{TcpStream, UdpSocket},
     sync::{broadcast, mpsc},
     task::JoinHandle,
 };
@@ -57,6 +57,11 @@ use crate::{nip44, remote_directory};
 const SELF_TOPIC_SEED: &str = "aetherpanel-self-v1:";
 /// The Fabric client names its data channel this way.
 const CHANNEL_LABEL: &str = "aetherpanel";
+/// Second data channel carrying voice datagrams (Simple Voice Chat style UDP),
+/// forwarded opaquely to a local UDP socket.
+const VOICE_CHANNEL_LABEL: &str = "aether-voice";
+const DEFAULT_VOICE_PORT: u16 = 24454;
+const MAX_VOICE_PACKET: usize = 8192;
 /// Frame kinds, as in `DataChannelBridge` in the Fabric client.
 const KIND_DATA: u8 = 0;
 const KIND_EOF: u8 = 1;
@@ -873,7 +878,11 @@ async fn drive(
         let activity = bridge_activity.clone();
         let tasks = bridge_tasks.clone();
         Box::pin(async move {
-            open_bridge(channel, port, end, activity, tasks).await;
+            if channel.label() == VOICE_CHANNEL_LABEL {
+                open_voice(channel, tasks).await;
+            } else {
+                open_bridge(channel, port, end, activity, tasks).await;
+            }
         })
     }));
 
@@ -955,6 +964,59 @@ async fn drive(
         }
     };
     Ok(reason)
+}
+
+fn voice_port() -> u16 {
+    voice_port_from(std::env::var("AETHER_VOICE_PORT").ok())
+}
+
+fn voice_port_from(raw: Option<String>) -> u16 {
+    raw.and_then(|value| value.trim().parse::<u16>().ok())
+        .filter(|port| *port >= 1)
+        .unwrap_or(DEFAULT_VOICE_PORT)
+}
+
+/// Forwards one voice data channel to a local UDP socket (the voice server
+/// next to the game server). Datagrams travel opaquely in both directions;
+/// the voice handshake runs end to end between the game client and the
+/// server. Tasks register in `tasks` so they end with the session.
+async fn open_voice(channel: Arc<RTCDataChannel>, tasks: Tasks) {
+    let port = voice_port();
+    let socket = match UdpSocket::bind("127.0.0.1:0").await {
+        Ok(socket) => Arc::new(socket),
+        Err(_) => return,
+    };
+    tracing::info!("webrtc voice channel open, forwarding UDP to 127.0.0.1:{port}");
+    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
+    channel.on_message(Box::new(move |message: DataChannelMessage| {
+        let tx = tx.clone();
+        Box::pin(async move {
+            let _ = tx.send(message.data.to_vec()).await;
+        })
+    }));
+    let to_server = socket.clone();
+    let to_server_task = tokio::spawn(async move {
+        while let Some(bytes) = rx.recv().await {
+            if bytes.len() <= MAX_VOICE_PACKET {
+                let _ = to_server.send_to(&bytes, ("127.0.0.1", port)).await;
+            }
+        }
+    });
+    tasks.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(to_server_task);
+    let from_server = socket.clone();
+    let replies = channel.clone();
+    let from_server_task = tokio::spawn(async move {
+        let mut buffer = vec![0u8; MAX_VOICE_PACKET];
+        loop {
+            match from_server.recv_from(&mut buffer).await {
+                Ok((count, _)) => {
+                    let _ = replies.send(&Bytes::copy_from_slice(&buffer[..count])).await;
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    tasks.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(from_server_task);
 }
 
 /// Connects the data channel to the local Minecraft port and moves frames both ways.
@@ -1138,6 +1200,15 @@ mod tests {
         assert_eq!(custom[0].credential, "p");
         // A custom URL without credentials is ignored, not half-configured.
         assert!(turn_servers_from(Some("turn:example.com:3478".to_string()), None, None).is_empty());
+    }
+
+    #[test]
+    fn voice_port_defaults_and_validates() {
+        assert_eq!(voice_port_from(None), DEFAULT_VOICE_PORT);
+        assert_eq!(voice_port_from(Some("24555".to_string())), 24555);
+        assert_eq!(voice_port_from(Some("0".to_string())), DEFAULT_VOICE_PORT);
+        assert_eq!(voice_port_from(Some("99999".to_string())), DEFAULT_VOICE_PORT);
+        assert_eq!(voice_port_from(Some("abc".to_string())), DEFAULT_VOICE_PORT);
     }
 
     #[test]

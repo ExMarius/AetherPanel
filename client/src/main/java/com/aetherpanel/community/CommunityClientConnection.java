@@ -21,6 +21,7 @@ final class CommunityClientConnection implements JoinConnection {
     private final AtomicBoolean failed = new AtomicBoolean();
     private volatile WebRtcPeer peer;
     private volatile LoopbackProxy proxy;
+    private volatile UdpVoiceForwarder voiceForwarder;
     private volatile String closeReason = "unspecified";
     private volatile boolean offerStarted;
     private volatile boolean offerSent;
@@ -41,6 +42,11 @@ final class CommunityClientConnection implements JoinConnection {
             @Override
             public void onOpen(DataChannelBridge bridge) {
                 openLoopback(bridge);
+            }
+
+            @Override
+            public void onVoiceChannel(DatagramChannel channel) {
+                openVoice(channel);
             }
 
             @Override
@@ -126,6 +132,39 @@ final class CommunityClientConnection implements JoinConnection {
         }
     }
 
+    /**
+     * Starts local UDP voice forwarding for this connection. The game client's
+     * voice mod targets 127.0.0.1 (our loopback address) with the usual voice
+     * port; the forwarder carries those datagrams to the host's voice server.
+     * Best-effort: if the port is taken, the game connection is unaffected.
+     */
+    private void openVoice(DatagramChannel channel) {
+        if (closed.get()) {
+            channel.close();
+            return;
+        }
+        int port = voicePort();
+        try {
+            UdpVoiceForwarder created = new UdpVoiceForwarder(channel, port);
+            voiceForwarder = created;
+            LOGGER.info("Voice forwarding on 127.0.0.1:" + port + " for session " + session);
+        } catch (IOException | RuntimeException e) {
+            LOGGER.warn("Voice forwarding unavailable on port " + port + ": " + e.getMessage());
+            channel.close();
+        }
+    }
+
+    private static int voicePort() {
+        try {
+            int port = Integer.parseInt(System.getProperty("aether.voice.port", "24454").trim());
+            if (port >= 1 && port <= 65535) {
+                return port;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return 24454;
+    }
+
     private void attach(DataChannelBridge bridge, Socket socket) {
         try {
             bridge.attach(socket);
@@ -202,6 +241,10 @@ final class CommunityClientConnection implements JoinConnection {
             closeReason = "local close";
         }
         LOGGER.info("Closing community connection for session {}; reason={}", session, closeReason);
+        UdpVoiceForwarder currentVoice = voiceForwarder;
+        if (currentVoice != null) {
+            currentVoice.close();
+        }
         LoopbackProxy currentProxy = proxy;
         if (currentProxy != null) {
             currentProxy.close();

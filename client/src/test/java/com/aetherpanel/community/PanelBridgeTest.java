@@ -10,7 +10,11 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -82,6 +86,76 @@ class PanelBridgeTest {
                 Thread.sleep(1000);
             }
         }
+    }
+
+    @Test
+    void voiceDatagramsRoundTripThroughThePanelHost() throws Exception {
+        String relayUrl = System.getenv("AETHER_INTEROP_RELAY");
+        String peerFile = System.getenv("AETHER_PANEL_PEER_FILE");
+        Assumptions.assumeTrue(relayUrl != null && !relayUrl.isBlank()
+                && peerFile != null && !peerFile.isBlank(), "bridge relay and panel key file are not set");
+        String panelKey = awaitPanelKey(Path.of(peerFile));
+
+        // The client's voice forwarder listens on 24554 here; the panel bridge
+        // forwards to 24555 (AETHER_VOICE_PORT in CI), where this echo stub
+        // stands in for the voice server.
+        System.setProperty("aether.voice.port", "24554");
+        try (DatagramSocket echo = new DatagramSocket(24555, InetAddress.getByName("127.0.0.1"))) {
+            Thread echoThread = new Thread(() -> {
+                byte[] buffer = new byte[4096];
+                DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
+                while (!echo.isClosed()) {
+                    try {
+                        packet.setLength(buffer.length);
+                        echo.receive(packet);
+                        echo.send(new DatagramPacket(packet.getData(), packet.getLength(),
+                                packet.getAddress(), packet.getPort()));
+                    } catch (IOException e) {
+                        return;
+                    }
+                }
+            }, "aether-voice-echo-stub");
+            echoThread.setDaemon(true);
+            echoThread.start();
+            try (Session session = new Session(relayUrl)) {
+                System.out.println("[bridge-test] voice case: echoing a datagram through the panel host");
+                CommunityClientConnection connection = session.connect(
+                        new CommunityServer(LISTED_SESSION, "CI test server", panelKey, 25565, System.currentTimeMillis()));
+                try {
+                    connection.ready().get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                    assertVoiceEchoRoundTrip();
+                } finally {
+                    connection.close();
+                    Thread.sleep(1000);
+                }
+            }
+        } finally {
+            System.clearProperty("aether.voice.port");
+        }
+    }
+
+    private static void assertVoiceEchoRoundTrip() throws IOException {
+        byte[] payload = "aether-voice-echo".getBytes(StandardCharsets.UTF_8);
+        long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(30);
+        try (DatagramSocket client = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"))) {
+            client.setSoTimeout(2000);
+            // The voice channel opens just after the game channel; resend until the
+            // forwarder is up, like a real voice client re-authenticating.
+            while (System.currentTimeMillis() < deadline) {
+                client.send(new DatagramPacket(payload, payload.length,
+                        InetAddress.getByName("127.0.0.1"), 24554));
+                byte[] buffer = new byte[4096];
+                DatagramPacket reply = new DatagramPacket(buffer, buffer.length);
+                try {
+                    client.receive(reply);
+                    String echoed = new String(reply.getData(), 0, reply.getLength(), StandardCharsets.UTF_8);
+                    assertEquals("aether-voice-echo", echoed, "voice datagram echo");
+                    return;
+                } catch (SocketTimeoutException ignored) {
+                }
+            }
+        }
+        org.junit.jupiter.api.Assertions.fail("voice datagram did not round-trip within 30 s");
     }
 
     @Test

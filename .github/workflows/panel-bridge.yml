@@ -70,7 +70,7 @@ jobs:
       - name: Start panel WebRTC host (self-test mode)
         run: |
           rm -f /tmp/bridge/panel.pub
-          AETHER_STUN_URLS=none RUST_LOG=aetherpanel=debug,warn setsid target/debug/aetherpanel --webrtc-bridge-selftest ws://127.0.0.1:7777 /tmp/bridge/panel.pub 25575 \
+          AETHER_STUN_URLS=none AETHER_VOICE_PORT=24555 RUST_LOG=aetherpanel=debug,warn setsid target/debug/aetherpanel --webrtc-bridge-selftest ws://127.0.0.1:7777 /tmp/bridge/panel.pub 25575 \
             > /tmp/bridge/panel.log 2>&1 < /dev/null &
           for i in $(seq 1 60); do
             [ -s /tmp/bridge/panel.pub ] && break
@@ -98,7 +98,7 @@ jobs:
 
       - name: Check result (no skipped tests)
         if: always()
-        run: python3 interop/check_junit.py 'client/build/test-results/test/*PanelBridgeTest*.xml' 4
+        run: python3 interop/check_junit.py 'client/build/test-results/test/*PanelBridgeTest*.xml' 5
 
       - name: Show panel, stub and relay logs
         if: always()

@@ -32,6 +32,11 @@ final class WebRtcPeer implements AutoCloseable {
 
         void onOpen(DataChannelBridge bridge);
 
+        /** The optional voice datagram channel opened. Hosts may ignore it. */
+        default void onVoiceChannel(DatagramChannel channel) {
+            channel.close();
+        }
+
         void onError(Throwable error);
     }
 
@@ -50,6 +55,7 @@ final class WebRtcPeer implements AutoCloseable {
     private final AtomicBoolean errorReported = new AtomicBoolean();
     private volatile boolean remoteDescriptionSet;
     private volatile DataChannelBridge bridge;
+    private volatile DatagramChannel voiceBridge;
 
     WebRtcPeer(String localKey, String remoteKey, String session, boolean initiator,
                Listener listener) throws IOException {
@@ -72,6 +78,12 @@ final class WebRtcPeer implements AutoCloseable {
                 init.ordered = true;
                 init.protocol = "aetherpanel-v1";
                 setChannel(created.createDataChannel("aetherpanel", init));
+                // Voice datagrams ride a second, unordered channel so a late
+                // packet never blocks the ones behind it.
+                RTCDataChannelInit voiceInit = new RTCDataChannelInit();
+                voiceInit.ordered = false;
+                voiceInit.protocol = "aetherpanel-voice-v1";
+                setVoiceChannel(created.createDataChannel("aether-voice", voiceInit));
             }
         } catch (IOException | RuntimeException e) {
             if (created != null) {
@@ -236,6 +248,36 @@ final class WebRtcPeer implements AutoCloseable {
         }));
     }
 
+    private void setVoiceChannel(RTCDataChannel channel) {
+        if (closed.get() || channel == null) {
+            return;
+        }
+        if (voiceBridge != null) {
+            channel.close();
+            return;
+        }
+        DatagramChannel createdVoice = new DatagramChannel(channel);
+        voiceBridge = createdVoice;
+        // Voice is optional: a voice channel that never opens must not fail
+        // the game connection, so errors are only logged here.
+        createdVoice.open().whenComplete((ignored, error) -> callbacks.execute(() -> {
+            if (closed.get()) {
+                createdVoice.close();
+                return;
+            }
+            if (error != null) {
+                LOGGER.warn("Voice channel could not open for session " + session + ": " + error);
+            } else {
+                try {
+                    listener.onVoiceChannel(createdVoice);
+                } catch (RuntimeException e) {
+                    LOGGER.warn("Voice channel listener failed for session " + session, e);
+                    createdVoice.close();
+                }
+            }
+        }));
+    }
+
     private void send(NostrProtocol.Message message) {
         if (closed.get()) {
             return;
@@ -267,6 +309,10 @@ final class WebRtcPeer implements AutoCloseable {
         DataChannelBridge currentBridge = bridge;
         if (currentBridge != null) {
             currentBridge.close();
+        }
+        DatagramChannel currentVoice = voiceBridge;
+        if (currentVoice != null) {
+            currentVoice.close();
         }
         synchronized (candidateLock) {
             pendingCandidates.clear();
