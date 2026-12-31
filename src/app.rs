@@ -48,6 +48,14 @@ pub struct FileBrowserState {
     pub new_folder: String,
     /// Entry being renamed inline: (relative path, new name being typed).
     pub renaming: Option<(String, String)>,
+    /// Entries ticked in the table (relative paths).
+    pub selected: std::collections::BTreeSet<String>,
+    /// Destination folder typed for moving the selection (empty = server folder).
+    pub move_to: String,
+    /// Archive name typed for zipping the selection.
+    pub archive_name: String,
+    /// Selected entries waiting for the bulk delete confirmation.
+    pub pending_bulk_delete: Option<Vec<String>>,
 }
 
 /// State of the built-in text editor window.

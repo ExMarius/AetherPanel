@@ -381,6 +381,41 @@ impl Manager {
                     }
                 });
             }
+            UiCommand::MovePaths {
+                id,
+                dir,
+                rels,
+                dest,
+            } => {
+                let events = self.events.clone();
+                tokio::spawn(async move {
+                    match files::move_paths(&dir, &rels, &dest).await {
+                        Ok(_) => events.emit(DaemonEvent::FileChanged { id }),
+                        Err(err) => events.emit(DaemonEvent::FileError {
+                            id,
+                            message: format!("{err:#}"),
+                        }),
+                    }
+                });
+            }
+            UiCommand::ArchivePaths {
+                id,
+                dir,
+                rels,
+                parent,
+                name,
+            } => {
+                let events = self.events.clone();
+                tokio::spawn(async move {
+                    match files::archive_paths(&dir, &rels, &parent, &name).await {
+                        Ok(_) => events.emit(DaemonEvent::FileChanged { id: id.clone() }),
+                        Err(err) => events.emit(DaemonEvent::FileError {
+                            id,
+                            message: format!("{err:#}"),
+                        }),
+                    }
+                });
+            }
             UiCommand::CopyIntoFolder {
                 id,
                 dir,

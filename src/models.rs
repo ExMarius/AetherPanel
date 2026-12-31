@@ -54,6 +54,8 @@ pub struct FileEntry {
     pub rel: String,
     pub is_dir: bool,
     pub size: u64,
+    /// Last change, in seconds since 1970 (UTC). None when the system does not report it.
+    pub modified: Option<u64>,
 }
 
 /// A newer GitHub release found by the auto-updater.
@@ -269,6 +271,21 @@ pub enum UiCommand {
     RenameServer {
         id: ServerId,
         dir: PathBuf,
+        name: String,
+    },
+    /// Moves entries (relative paths) into a folder of the server. Existing names are kept.
+    MovePaths {
+        id: ServerId,
+        dir: PathBuf,
+        rels: Vec<String>,
+        dest: String,
+    },
+    /// Zips entries into one archive in `parent`. The archive is never overwritten.
+    ArchivePaths {
+        id: ServerId,
+        dir: PathBuf,
+        rels: Vec<String>,
+        parent: String,
         name: String,
     },
     /// Deletes the server folder. Refused while the server runs. Backups are removed only

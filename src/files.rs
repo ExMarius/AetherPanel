@@ -117,11 +117,17 @@ pub async fn list_dir(root: &Path, rel: &str) -> Result<Vec<FileEntry>> {
         } else {
             metadata.as_ref().map(|meta| meta.len()).unwrap_or(0)
         };
+        let modified = metadata
+            .as_ref()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|age| age.as_secs());
         entries.push(FileEntry {
             rel: child_rel(rel, &name),
             name,
             is_dir,
             size,
+            modified,
         });
     }
 
@@ -311,4 +317,111 @@ mod name_checks {
         assert!(check_name("a\\b").is_err());
         assert!(check_name("bad:name").is_err());
     }
+}
+
+/// Move entries into the folder `dest_rel`. Names that already exist there are never replaced,
+/// and a folder cannot be moved into itself.
+pub async fn move_paths(root: &Path, rels: &[String], dest_rel: &str) -> Result<usize> {
+    let dest_dir = resolve_in_dir(root, dest_rel)?;
+    if !tokio::fs::metadata(&dest_dir).await.map(|m| m.is_dir()).unwrap_or(false) {
+        bail!("destination folder not found: {dest_rel}");
+    }
+    let dest_clean = dest_rel.trim().trim_matches('/').to_string();
+    let mut moved = 0;
+    for rel in rels {
+        let rel = rel.trim().trim_matches('/').to_string();
+        if rel.is_empty() {
+            bail!("refusing to move the server folder itself");
+        }
+        if dest_clean == rel || dest_clean.starts_with(&format!("{rel}/")) {
+            bail!("cannot move '{rel}' into itself");
+        }
+        let from = resolve_in_dir(root, &rel)?;
+        let name = from
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .context("invalid name")?;
+        let to = dest_dir.join(&name);
+        if tokio::fs::try_exists(&to).await.unwrap_or(false) {
+            bail!("{name} already exists in the destination");
+        }
+        tokio::fs::rename(&from, &to)
+            .await
+            .with_context(|| format!("cannot move {rel}"))?;
+        moved += 1;
+    }
+    Ok(moved)
+}
+
+/// Zip the given entries (folders recursively) into `parent_rel/zip_name`. The archive
+/// never replaces an existing file. Links are skipped, like in backups.
+pub async fn archive_paths(
+    root: &Path,
+    rels: &[String],
+    parent_rel: &str,
+    zip_name: &str,
+) -> Result<String> {
+    check_name(zip_name)?;
+    let mut name = zip_name.trim().to_string();
+    if !name.to_ascii_lowercase().ends_with(".zip") {
+        name.push_str(".zip");
+    }
+    let parent = resolve_in_dir(root, parent_rel)?;
+    let target = parent.join(&name);
+    if tokio::fs::try_exists(&target).await.unwrap_or(false) {
+        bail!("{name} already exists here");
+    }
+    let mut sources = Vec::new();
+    for rel in rels {
+        if rel.trim().trim_matches('/').is_empty() {
+            bail!("refusing to archive the server folder itself");
+        }
+        sources.push(resolve_in_dir(root, rel)?);
+    }
+    let root = root.to_path_buf();
+    let result_name = name.clone();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let file = std::fs::File::create(&target).context("cannot create the archive")?;
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for source in &sources {
+            add_to_zip(&mut zip, &root, source, options)?;
+        }
+        zip.finish().context("cannot finish the archive")?;
+        Ok(())
+    })
+    .await
+    .context("archive task stopped")??;
+    Ok(result_name)
+}
+
+fn add_to_zip<W: std::io::Write + std::io::Seek>(
+    zip: &mut zip::ZipWriter<W>,
+    root: &Path,
+    path: &Path,
+    options: zip::write::SimpleFileOptions,
+) -> Result<()> {
+    let metadata = std::fs::symlink_metadata(path)
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    // Links are skipped so the archive cannot pull in files from outside the folder.
+    if metadata.file_type().is_symlink() {
+        return Ok(());
+    }
+    let rel = path
+        .strip_prefix(root)
+        .context("path outside the server folder")?
+        .to_string_lossy()
+        .replace('\\', "/");
+    if metadata.is_dir() {
+        zip.add_directory(format!("{rel}/"), options)?;
+        for entry in std::fs::read_dir(path).with_context(|| format!("cannot read {rel}"))? {
+            add_to_zip(zip, root, &entry?.path(), options)?;
+        }
+    } else if metadata.is_file() {
+        zip.start_file(rel, options)?;
+        let mut input = std::fs::File::open(path).with_context(|| format!("cannot open {rel}"))?;
+        std::io::copy(&mut input, zip)?;
+    }
+    Ok(())
 }
