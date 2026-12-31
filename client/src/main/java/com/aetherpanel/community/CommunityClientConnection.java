@@ -146,7 +146,11 @@ final class CommunityClientConnection implements JoinConnection {
      * Best-effort: if the port is taken, the game connection is unaffected.
      */
     private void openVoice(DatagramChannel channel) {
-        if (closed.get() || voiceForwarder != null) {
+        // Already forwarding (started at construction): keep the channel open.
+        if (voiceForwarder != null) {
+            return;
+        }
+        if (closed.get()) {
             channel.close();
             return;
         }
