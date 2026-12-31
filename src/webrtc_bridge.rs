@@ -33,8 +33,6 @@ use base64::{
 };
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
-use hmac::{Hmac, Mac};
-use sha1::Sha1;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{
@@ -92,22 +90,17 @@ const CHANNEL_QUEUE: usize = 256;
 /// Public STUN servers, used when `AETHER_STUN_URLS` is not set.
 const DEFAULT_STUN_URLS: &str = "stun:stun.l.google.com:19302,stun:stun.cloudflare.com:3478";
 
-/// Public demo TURN relays used when no TURN is configured. The old
-/// `openrelay.metered.ca` endpoint now resolves to a TEST-NET address and
-/// never answers, so the defaults are Metered's published static-auth relay
-/// (time-limited HMAC credentials minted per session, see
-/// `metered_demo_credentials`) plus the freeturn.net demo relay. Without a
-/// relay, two peers behind restrictive NATs often have no direct path at
-/// all. Relayed traffic stays DTLS-encrypted end to end, so a relay cannot
-/// read the game stream; demo relays can still be slow or unavailable, so a
-/// configured TURN always wins.
-const DEMO_METERED_TURN_URLS: &[&str] = &[
-    "turn:staticauth.openrelay.metered.ca:80",
-    "turns:staticauth.openrelay.metered.ca:443",
-];
-const DEMO_METERED_SECRET: &str = "openrelayprojectsecret";
-const DEMO_FREETURN_URL: &str = "turn:freeturn.net:3478";
-const DEMO_FREETURN_CREDENTIALS: (&str, &str) = ("free", "free");
+/// Public demo TURN relay used when no TURN is configured: the donated
+/// Masquerade relay its author runs for public testing (published
+/// guest/password credentials). The better-known demo relays no longer
+/// answer Allocate at all (Metered's static-auth and freeturn were both
+/// verified dead by `interop/turn_probe.py`), while this one allocates.
+/// Without a relay, two peers behind restrictive NATs often have no
+/// direct path at all. Relayed traffic stays DTLS-encrypted end to end,
+/// so the relay cannot read the game stream; a demo relay can still be
+/// slow or unavailable, so a configured TURN always wins.
+const DEMO_TURN_URLS: &[&str] = &["turn:turn.evan-brass.net:3478"];
+const DEMO_TURN_CREDENTIALS: (&str, &str) = ("guest", "password");
 /// Reason sent to the player when no direct path could be built.
 const REASON_DIRECT_FAILED: &str = "direct_connection_failed";
 const OUTBOX_QUEUE: usize = 512;
@@ -799,45 +792,18 @@ fn turn_entry(url: String, username: String, credential: String) -> RTCIceServer
     .unwrap_or_default()
 }
 
-/// Time-limited credentials for Metered's static-auth demo relay: the
-/// username is `<expiry>:aetherpanel` and the credential is the base64
-/// HMAC-SHA1 of the username under the published shared secret (the TURN
-/// REST API scheme that coturn's `use-auth-secret` verifies). Minted fresh
-/// for every session, valid 24 hours.
-fn metered_demo_credentials() -> (String, String) {
-    let expiry = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() + 24 * 60 * 60)
-        .unwrap_or(0);
-    let username = format!("{expiry}:aetherpanel");
-    let credential = hmac_sha1_base64(DEMO_METERED_SECRET, &username);
-    (username, credential)
-}
-
-fn hmac_sha1_base64(secret: &str, message: &str) -> String {
-    match Hmac::<Sha1>::new_from_slice(secret.as_bytes()) {
-        Ok(mut mac) => {
-            mac.update(message.as_bytes());
-            BASE64_STANDARD.encode(mac.finalize().into_bytes())
-        }
-        Err(_) => String::new(),
-    }
-}
-
-/// The default demo TURN entries: both Metered static-auth transports with
-/// one minted credential pair, then the freeturn.net demo relay.
+/// The default demo TURN entries (see `DEMO_TURN_URLS`).
 fn demo_turn_servers() -> Vec<RTCIceServer> {
-    let (username, credential) = metered_demo_credentials();
-    let mut servers: Vec<RTCIceServer> = DEMO_METERED_TURN_URLS
+    DEMO_TURN_URLS
         .iter()
-        .map(|url| turn_entry((*url).to_string(), username.clone(), credential.clone()))
-        .collect();
-    servers.push(turn_entry(
-        DEMO_FREETURN_URL.to_string(),
-        DEMO_FREETURN_CREDENTIALS.0.to_string(),
-        DEMO_FREETURN_CREDENTIALS.1.to_string(),
-    ));
-    servers
+        .map(|url| {
+            turn_entry(
+                (*url).to_string(),
+                DEMO_TURN_CREDENTIALS.0.to_string(),
+                DEMO_TURN_CREDENTIALS.1.to_string(),
+            )
+        })
+        .collect()
 }
 
 fn turn_servers_from(
@@ -1101,10 +1067,7 @@ fn spawn_turn_probe(server_id: String) {
         return;
     }
     tokio::spawn(async move {
-        for (label, addr) in [
-            ("metered UDP 80", "staticauth.openrelay.metered.ca:80"),
-            ("freeturn UDP 3478", "freeturn.net:3478"),
-        ] {
+        for (label, addr) in [("evanbrass UDP 3478", "turn.evan-brass.net:3478")] {
             match stun_binding_probe(addr).await {
                 Ok(true) => console_log(
                     &server_id,
@@ -1124,17 +1087,17 @@ fn spawn_turn_probe(server_id: String) {
         }
         match tokio::time::timeout(
             Duration::from_secs(5),
-            TcpStream::connect("staticauth.openrelay.metered.ca:443"),
+            TcpStream::connect("turn.evan-brass.net:443"),
         )
         .await
         {
             Ok(Ok(_)) => console_log(
                 &server_id,
-                "[Community] TURN check: metered TCP 443 reachable.",
+                "[Community] TURN check: evanbrass TCP 443 reachable.",
             ),
             _ => console_log(
                 &server_id,
-                "[Community] TURN check: metered TCP 443 unreachable.",
+                "[Community] TURN check: evanbrass TCP 443 unreachable.",
             ),
         }
     });
@@ -1381,41 +1344,14 @@ mod tests {
     #[test]
     fn turn_fallback_defaults_to_the_public_demo_relay() {
         let servers = turn_servers_from(None, None, None);
-        assert_eq!(servers.len(), 3);
+        assert_eq!(servers.len(), DEMO_TURN_URLS.len());
         assert!(servers.iter().all(|server| server.urls.len() == 1));
-        assert_eq!(
-            servers[0].urls,
-            vec!["turn:staticauth.openrelay.metered.ca:80".to_string()]
-        );
-        assert_eq!(
-            servers[1].urls,
-            vec!["turns:staticauth.openrelay.metered.ca:443".to_string()]
-        );
-        // One minted HMAC credential pair shared by both Metered transports.
-        assert_eq!(servers[0].username, servers[1].username);
-        assert!(servers[0].username.ends_with(":aetherpanel"));
-        assert_eq!(servers[0].credential, servers[1].credential);
-        assert_eq!(
-            servers[0].credential.len(),
-            28,
-            "base64 of a 20-byte HMAC-SHA1 has 28 chars"
-        );
-        assert!(servers[0].credential.ends_with('='));
+        assert_eq!(servers[0].urls, vec!["turn:turn.evan-brass.net:3478".to_string()]);
+        assert_eq!(servers[0].username, DEMO_TURN_CREDENTIALS.0);
+        assert_eq!(servers[0].credential, DEMO_TURN_CREDENTIALS.1);
         assert_eq!(
             serde_json::to_value(&servers[0]).unwrap()["credential_type"],
             "Password"
-        );
-        assert_eq!(servers[2].urls, vec![DEMO_FREETURN_URL.to_string()]);
-        assert_eq!(servers[2].username, DEMO_FREETURN_CREDENTIALS.0);
-        assert_eq!(servers[2].credential, DEMO_FREETURN_CREDENTIALS.1);
-    }
-
-    #[test]
-    fn hmac_sha1_matches_rfc2202() {
-        // RFC 2202 test case 2: key "Jefe".
-        assert_eq!(
-            hmac_sha1_base64("Jefe", "what do ya want for nothing?"),
-            "7/zfauXrL6LSdBbV8YTfnCWafHk="
         );
     }
 

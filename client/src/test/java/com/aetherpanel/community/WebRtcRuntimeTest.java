@@ -5,37 +5,19 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.util.Base64;
-
 class WebRtcRuntimeTest {
     @Test
-    void turnFallsBackToThePublicDemoRelaysByDefault() throws IOException {
+    void turnFallsBackToThePublicDemoRelayByDefault() throws IOException {
         var servers = WebRtcRuntime.turnServers(null, null, null);
-        assertEquals(3, servers.size());
-        assertEquals(WebRtcRuntime.DEMO_METERED_TURN_URL, servers.get(0).urls.get(0));
-        assertEquals(WebRtcRuntime.DEMO_METERED_TLS_TURN_URL, servers.get(1).urls.get(0));
-        // One minted HMAC credential pair shared by both Metered transports.
-        assertEquals(servers.get(0).username, servers.get(1).username);
-        assertTrue(servers.get(0).username.endsWith(":aetherpanel"));
-        assertEquals(servers.get(0).password, servers.get(1).password);
-        assertEquals(20, Base64.getDecoder().decode(servers.get(0).password).length,
-                "HMAC-SHA1 output is 20 bytes");
-        assertEquals(WebRtcRuntime.DEMO_FREETURN_TURN_URL, servers.get(2).urls.get(0));
-        assertEquals("free", servers.get(2).username);
-        assertEquals("free", servers.get(2).password);
-        // Several demo relays: no single url to bind serverUrl-less candidates to.
-        assertNull(WebRtcRuntime.effectiveTurnUrl());
-    }
-
-    @Test
-    void hmacSha1MatchesRfc2202() {
-        // RFC 2202 test case 2: key "Jefe".
-        assertEquals("7/zfauXrL6LSdBbV8YTfnCWafHk=",
-                WebRtcRuntime.hmacSha1Base64("Jefe", "what do ya want for nothing?"));
+        assertEquals(1, servers.size());
+        assertEquals(WebRtcRuntime.DEFAULT_TURN_URL, servers.get(0).urls.get(0));
+        assertEquals(1, servers.get(0).urls.size(), "exactly one default TURN url");
+        assertEquals(WebRtcRuntime.DEFAULT_TURN_URL, WebRtcRuntime.effectiveTurnUrl());
+        assertEquals(WebRtcRuntime.DEFAULT_TURN_USERNAME, servers.get(0).username);
+        assertEquals(WebRtcRuntime.DEFAULT_TURN_PASSWORD, servers.get(0).password);
     }
 
     @Test

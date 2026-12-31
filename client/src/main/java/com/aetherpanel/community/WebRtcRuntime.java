@@ -16,11 +16,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
 import java.util.function.Supplier;
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
-import java.nio.charset.StandardCharsets;
-import java.time.Instant;
-import java.util.Base64;
 
 /** Owns the single JNI factory used by all in-mod WebRTC connections. */
 public final class WebRtcRuntime {
@@ -152,55 +147,35 @@ public final class WebRtcRuntime {
         return configuration;
     }
 
-    // Default demo TURN relays (see turnServers). The old openrelay.metered.ca
-    // endpoint now resolves to a TEST-NET address and never answers, so the
-    // defaults are Metered's published static-auth relay (time-limited HMAC
-    // credentials minted per session) plus the freeturn.net demo relay.
-    static final String DEMO_METERED_TURN_URL = "turn:staticauth.openrelay.metered.ca:80";
-    static final String DEMO_METERED_TLS_TURN_URL = "turns:staticauth.openrelay.metered.ca:443";
-    static final String DEMO_FREETURN_TURN_URL = "turn:freeturn.net:3478";
-    private static final String DEMO_METERED_SECRET = "openrelayprojectsecret";
+    // Default demo TURN relay (see turnServers): the donated Masquerade
+    // relay its author runs for public testing, with published credentials.
+    // The better-known demo relays (Metered static-auth, freeturn) no
+    // longer answer Allocate at all; this one was verified allocating by
+    // interop/turn_probe.py. Exactly one url on purpose: relay candidates
+    // arriving from the Rust bridge carry no serverUrl (its candidate type
+    // has none), so libwebrtc can bind them to the only allocation
+    // unambiguously. See WebRtcPeer.addCandidateNow.
+    static final String DEFAULT_TURN_URL = "turn:turn.evan-brass.net:3478";
+    static final String DEFAULT_TURN_USERNAME = "guest";
+    static final String DEFAULT_TURN_PASSWORD = "password";
 
-    /**
-     * The TURN url a relay candidate without a serverUrl should bind to.
-     * Only a configured custom TURN has exactly one url, so only then is the
-     * binding unambiguous; with several demo relays (or TURN off) there is
-     * nothing sound to synthesize and the candidate is checked by address.
-     */
+    /** The TURN url a relay candidate without a serverUrl should bind to, or null when TURN is off. */
     static String effectiveTurnUrl() {
         String url = setting("aether.turn.url", "AETHER_TURN_URL");
-        if (url == null || url.isBlank() || url.equalsIgnoreCase("none")) {
-            return null;
+        if (url == null || url.isBlank()) {
+            return DEFAULT_TURN_URL;
         }
-        return url;
-    }
-
-    /** Time-limited credentials for Metered's static-auth demo relay: username
-     * {@code <expiry>:aetherpanel}, credential the base64 HMAC-SHA1 of the
-     * username under the published shared secret, valid 24 hours. */
-    static String[] meteredDemoCredentials() {
-        String username = (Instant.now().getEpochSecond() + 24 * 60 * 60) + ":aetherpanel";
-        return new String[]{username, hmacSha1Base64(DEMO_METERED_SECRET, username)};
-    }
-
-    static String hmacSha1Base64(String secret, String message) {
-        try {
-            Mac mac = Mac.getInstance("HmacSHA1");
-            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA1"));
-            return Base64.getEncoder()
-                    .encodeToString(mac.doFinal(message.getBytes(StandardCharsets.UTF_8)));
-        } catch (java.security.GeneralSecurityException e) {
-            return "";
-        }
+        return url.equalsIgnoreCase("none") ? null : url;
     }
 
     /**
      * TURN servers to offer. A fully configured custom server wins; otherwise
-     * the public demo relays (Metered static-auth plus freeturn.net) are the
-     * default fallback so cross-network joins work out of the box; the url
-     * "none" disables the relay entirely. A partial custom configuration is an
-     * error, never silently ignored. Relayed traffic stays DTLS-encrypted end
-     * to end, so a relay operator cannot read the game stream.
+     * the public demo relay (a donated Masquerade instance, see
+     * DEFAULT_TURN_URL) is the default fallback so cross-network joins work
+     * out of the box; the url "none" disables the relay entirely. A partial
+     * custom configuration is an error, never silently ignored. Relayed
+     * traffic stays DTLS-encrypted end to end, so a relay operator cannot
+     * read the game stream.
      */
     static java.util.List<RTCIceServer> turnServers(String url, String username, String password)
             throws IOException {
@@ -212,10 +187,7 @@ public final class WebRtcRuntime {
             return servers;
         }
         if (trimmedUrl.isEmpty() && trimmedUser.isEmpty() && trimmedPass.isEmpty()) {
-            String[] credentials = meteredDemoCredentials();
-            servers.add(turnServer(DEMO_METERED_TURN_URL, credentials[0], credentials[1]));
-            servers.add(turnServer(DEMO_METERED_TLS_TURN_URL, credentials[0], credentials[1]));
-            servers.add(turnServer(DEMO_FREETURN_TURN_URL, "free", "free"));
+            servers.add(turnServer(DEFAULT_TURN_URL, DEFAULT_TURN_USERNAME, DEFAULT_TURN_PASSWORD));
             return servers;
         }
         if (trimmedUrl.isEmpty() || trimmedUser.isEmpty() || trimmedPass.isEmpty()) {
