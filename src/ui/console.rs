@@ -341,6 +341,11 @@ pub fn show(
             // Many lines: long lines scroll sideways instead of being cut off.
             // A stable id keeps the scroll state (stuck to the bottom) reliable
             // from frame to frame.
+            // show_rows adds this Ui's item_spacing.y (8px in our theme) to every
+            // row, but the labels below are drawn with 0 spacing, so the rows
+            // would be compressed and stop short of the bottom by ~8px per
+            // visible line. Zero the spacing here too, before show_rows reads it.
+            ui.spacing_mut().item_spacing.y = 0.0;
             egui::ScrollArea::both()
                 .id_salt("console_logs")
                 .stick_to_bottom(true)
