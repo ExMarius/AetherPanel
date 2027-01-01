@@ -178,6 +178,13 @@ final class FallbackJoinConnection implements JoinConnection {
         }, STREAM_ANSWER_TIMEOUT_MS, TimeUnit.MILLISECONDS);
     }
 
+    /** The e4mc relay leg can be turned off with {@code -Daether.e4mc=off}
+     *  (the CI bridge test does this to exercise the relay-stream leg). */
+    static boolean e4mcEnabled() {
+        String value = System.getProperty("aether.e4mc", "true").trim();
+        return !value.equalsIgnoreCase("off") && !value.equalsIgnoreCase("false") && !value.equals("0");
+    }
+
     private void closeStreamQuietly() {
         RelayStreamConnection current = stream;
         if (current != null) {
