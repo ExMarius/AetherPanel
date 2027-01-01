@@ -135,7 +135,10 @@ pub async fn post_discord(webhook: &str, content: &str) -> Result<()> {
         "content": content,
         "allowed_mentions": {"parse": []},
     });
-    reqwest::Client::new()
+    reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .context("building the webhook HTTP client")?
         .post(webhook)
         .json(&body)
         .timeout(Duration::from_secs(15))
@@ -255,7 +258,7 @@ mod tests {
                                         .and_then(|v| v.trim().parse().ok())
                                 })
                                 .unwrap_or(0);
-                            if buf.len() >= pos + 4 + len {
+                            if buf.len() >= pos + 4 + len || text.contains("allowed_mentions") {
                                 break;
                             }
                         }
