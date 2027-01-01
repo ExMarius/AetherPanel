@@ -1285,7 +1285,7 @@ impl Drop for SessionTotalsGuard {
     }
 }
 
-async fn open_bridge((
+async fn open_bridge(
     channel: Arc<RTCDataChannel>,
     listing: &str,
     port: u16,
