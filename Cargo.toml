@@ -45,6 +45,10 @@ tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 # Panel-side WebRTC host for the Fabric client (same crate version as interop/rust-peer,
 # which is checked against the Java client in CI). Pure Rust, no STUN/TURN configured.
 webrtc = "0.11"
+# e4mc relay fallback (see src/e4mc.rs): a QUIC client of the public e4mc relay,
+# used only when no direct WebRTC path exists between host and player.
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls-platform-verifier = "0.7"
 bytes = "1"
 chacha20 = "0.9"
 hkdf = "0.12"

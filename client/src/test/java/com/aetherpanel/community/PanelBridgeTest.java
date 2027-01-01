@@ -166,6 +166,8 @@ class PanelBridgeTest {
                 && peerFile != null && !peerFile.isBlank(), "bridge relay and panel key file are not set");
         String panelKey = awaitPanelKey(Path.of(peerFile));
 
+        String previousE4mc = System.getProperty("aether.e4mc");
+        System.setProperty("aether.e4mc", "off");
         try (Session session = new Session(relayUrl)) {
             System.out.println("[bridge-test] fallback case: joining through the fallback connection");
             FallbackJoinConnection connection = session.connectFallback(
@@ -176,6 +178,12 @@ class PanelBridgeTest {
             } finally {
                 connection.close();
                 Thread.sleep(1000);
+            }
+        } finally {
+            if (previousE4mc == null) {
+                System.clearProperty("aether.e4mc");
+            } else {
+                System.setProperty("aether.e4mc", previousE4mc);
             }
         }
     }

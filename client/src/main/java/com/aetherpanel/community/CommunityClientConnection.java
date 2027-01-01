@@ -216,6 +216,7 @@ final class CommunityClientConnection implements JoinConnection {
             case "server_unreachable" -> "the host could not reach its Minecraft server";
             case "stream_closed" -> "the host closed the connection";
             case "rate_limited" -> "too many requests, try again in a minute";
+            case "e4mc_unavailable" -> "the host has the e4mc relay turned off or could not reach it";
             default -> "host closed the connection";
         };
     }

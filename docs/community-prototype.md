@@ -47,6 +47,21 @@ and Fabric API.
   `none` disables). There is no TURN relay by default. A custom TURN server can be
   supplied with `aether.turn.url`, `aether.turn.username` and `aether.turn.password`
   (or the `AETHER_TURN_*` environment variables). No TURN credential is embedded.
+- Join order: direct WebRTC first. When no direct path exists between the
+  two networks, the game falls back to the public
+  [e4mc](https://minecrafthub.io/mods/e4mc) relay network: the panel opens an
+  outbound QUIC tunnel to a volunteer-run e4mc relay, and the joining mod
+  connects through the domain the relay assigns. That domain is handed to the
+  joining player only, over the encrypted signaling channel, and is a
+  capability (anyone holding it can try to connect; the game's own
+  online-mode authentication and whitelist still apply), so treat it like a
+  password and do not share it further. The relay is a third party with no
+  uptime guarantee and may rate-limit; it only forwards the game's own
+  encrypted traffic. If the e4mc leg fails, the previous relay-stream
+  transport over the Nostr relays is tried last. Voice is unaffected: it
+  still rides the WebRTC leg (direct or TURN) whenever that connects.
+  `AETHER_E4MC=off` on the host (or `-Daether.e4mc=off` on the client)
+  disables the e4mc leg.
 - Relay URLs can be replaced with `AETHER_NOSTR_RELAYS` or `-Daether.nostr.relays`
   (comma-separated `ws://` / `wss://` URLs).
 - Public relays can refuse, rate-limit or lose events. NAT traversal, relay

@@ -16,6 +16,11 @@
 //! so two peers behind restrictive NATs still meet; a configured TURN wins.
 //! When no path works the session fails with `direct_connection_failed`.
 //! `AETHER_STUN_URLS=none` disables STUN.
+//!
+//! The player has one more fallback after the direct leg: an `e4mc_open`
+//! request is answered with the domain of a public e4mc relay tunnel (see
+//! `crate::e4mc`), so the game can ride the relay instead of the slow
+//! byte stream over the Nostr relays. `AETHER_E4MC=off` disables it.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -376,6 +381,7 @@ fn handle_frame(text: &str, identity: &Arc<Identity>) {
         "offer" => accept_offer(identity, from, session, key, signal),
         "candidate" => deliver(&key, signal),
         "stream_open" => accept_stream(identity, from, session, key, signal),
+        "e4mc_open" => accept_e4mc(identity, from, session, signal),
         "data" | "ack" => {
             route_stream(&key, &message);
         }
@@ -528,6 +534,60 @@ fn accept_stream(identity: &Arc<Identity>, from: &str, session: &str, key: Strin
         let result = run_stream(&identity, &peer, &session, port, &mut rx).await;
         state().streams.remove(&key);
         tracing::info!("webrtc stream ended: {result}");
+    });
+}
+
+/// Answers an e4mc-relay request: starts (or reuses) the tunnel for the
+/// named server and hands the assigned domain to this player only, over the
+/// same encrypted channel as every other signal. The domain is a capability
+/// (anyone holding it can try to join; the game still authenticates), so it
+/// is never broadcast and never logged. Admission uses the same limits as
+/// offers and streams.
+fn accept_e4mc(identity: &Arc<Identity>, from: &str, session: &str, signal: Signal) {
+    if !crate::e4mc::enabled() {
+        send_bye(identity, from, session, "e4mc_unavailable");
+        return;
+    }
+    let server = signal.value["server"].as_str().unwrap_or_default().to_string();
+    {
+        let mut st = state();
+        if let Err(reason) = admit(&mut st, from, &server) {
+            tracing::info!("e4mc request refused: {reason}");
+            send_bye(identity, from, session, reason);
+            return;
+        }
+    }
+    let identity = identity.clone();
+    let peer = from.to_string();
+    let session = session.to_string();
+    let listing = server;
+    tokio::spawn(async move {
+        let lookup_listing = listing.clone();
+        let lookup: crate::e4mc::PortLookup = Arc::new(move || {
+            state()
+                .targets
+                .get(&lookup_listing)
+                .map(|(port, _)| *port)
+        });
+        let server_id = server_id_for(&listing);
+        let log: crate::e4mc::LogSink = Arc::new(move |line: &str| console_log(&server_id, line));
+        match crate::e4mc::domain_for(&listing, lookup, log).await {
+            Some(domain) => {
+                let _ = publish(
+                    &identity,
+                    &peer,
+                    &json!({
+                        "v": 1, "type": "e4mc_domain", "from": identity.pubkey, "to": peer,
+                        "session": session, "name": domain,
+                    }),
+                );
+                console_log(
+                    &server_id_for(&listing),
+                    "[Community] Player connected via e4mc relay (direct path unavailable).",
+                );
+            }
+            None => send_bye(&identity, &peer, &session, "e4mc_unavailable"),
+        }
     });
 }
 

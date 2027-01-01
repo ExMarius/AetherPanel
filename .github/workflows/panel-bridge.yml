@@ -70,7 +70,7 @@ jobs:
       - name: Start panel WebRTC host (self-test mode)
         run: |
           rm -f /tmp/bridge/panel.pub
-          AETHER_STUN_URLS=none AETHER_VOICE_PORT=24555 RUST_LOG=aetherpanel=debug,warn setsid target/debug/aetherpanel --webrtc-bridge-selftest ws://127.0.0.1:7777 /tmp/bridge/panel.pub 25575 \
+          AETHER_STUN_URLS=none AETHER_E4MC=off AETHER_VOICE_PORT=24555 RUST_LOG=aetherpanel=debug,warn setsid target/debug/aetherpanel --webrtc-bridge-selftest ws://127.0.0.1:7777 /tmp/bridge/panel.pub 25575 \
             > /tmp/bridge/panel.log 2>&1 < /dev/null &
           for i in $(seq 1 60); do
             [ -s /tmp/bridge/panel.pub ] && break

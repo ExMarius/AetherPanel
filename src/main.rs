@@ -6,6 +6,7 @@ mod auth;
 mod backups;
 mod config;
 mod disk_usage;
+mod e4mc;
 mod files;
 mod java;
 mod models;
