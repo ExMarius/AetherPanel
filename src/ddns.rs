@@ -86,12 +86,17 @@ pub struct FileSettings<'a> {
 /// persisted panel settings; a complete Cloudflare setup wins over
 /// DuckDNS.
 pub fn resolve(file: FileSettings) -> Option<ResolvedDdns> {
+    let duck_token = std::env::var("AETHER_DUCKDNS_TOKEN").ok();
+    let duck_domains = std::env::var("AETHER_DUCKDNS_DOMAINS").ok();
+    let cf_token = std::env::var("AETHER_CLOUDFLARE_TOKEN").ok();
+    let cf_zone = std::env::var("AETHER_CLOUDFLARE_ZONE_ID").ok();
+    let cf_domain = std::env::var("AETHER_DDNS_DOMAIN").ok();
     let env = FileSettings {
-        duck_token: std::env::var("AETHER_DUCKDNS_TOKEN").ok().as_deref(),
-        duck_domains: std::env::var("AETHER_DUCKDNS_DOMAINS").ok().as_deref(),
-        cf_token: std::env::var("AETHER_CLOUDFLARE_TOKEN").ok().as_deref(),
-        cf_zone: std::env::var("AETHER_CLOUDFLARE_ZONE_ID").ok().as_deref(),
-        cf_domain: std::env::var("AETHER_DDNS_DOMAIN").ok().as_deref(),
+        duck_token: duck_token.as_deref(),
+        duck_domains: duck_domains.as_deref(),
+        cf_token: cf_token.as_deref(),
+        cf_zone: cf_zone.as_deref(),
+        cf_domain: cf_domain.as_deref(),
     };
     resolve_parts(env, file)
 }
