@@ -388,6 +388,9 @@ pub(crate) fn sign_event_pow(identity: &Identity, created_at: u64, kind: u32, ta
             break digest;
         }
         counter += 1;
+        if counter > 100_000_000 {
+            bail!("proof-of-work mining exceeded iteration cap");
+        }
     };
     if let Some(array) = tags.as_array_mut() {
         for tag in array.iter_mut() {

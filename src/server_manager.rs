@@ -190,6 +190,9 @@ impl Manager {
         resource_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut panel_tick = tokio::time::interval(NOSTR_ANNOUNCE_INTERVAL);
         panel_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        // Panel announcements run in their own task (see panel_tick below):
+        // awaiting relays/mining inline here would starve command handling.
+        let panel_announcing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
 
         loop {
             tokio::select! {
@@ -261,8 +264,18 @@ impl Manager {
                         servers.sort_by(|first, second| {
                             first.0.to_lowercase().cmp(&second.0.to_lowercase())
                         });
-                        if let Err(err) = announcer.announce_panel(&name, &servers).await {
-                            tracing::debug!("panel announcement failed: {err:#}");
+                        // Fire-and-forget: relay timeouts and PoW mining must
+                        // never stall this loop (it also handles Start).
+                        let busy = panel_announcing.swap(true, std::sync::atomic::Ordering::SeqCst);
+                        if !busy {
+                            let announcer = announcer.clone();
+                            let guard = panel_announcing.clone();
+                            tokio::spawn(async move {
+                                if let Err(err) = announcer.announce_panel(&name, &servers).await {
+                                    tracing::debug!("panel announcement failed: {err:#}");
+                                }
+                                guard.store(false, std::sync::atomic::Ordering::SeqCst);
+                            });
                         }
                     }
                 }
