@@ -18,6 +18,10 @@ pub fn show(
     cf_token: &mut String,
     cf_zone: &mut String,
     cf_domain: &mut String,
+    relay_host: &mut String,
+    relay_token: &mut String,
+    relay_tunnel: &mut String,
+    relay_public: &mut String,
     app_config: &mut crate::config::AppConfig,
     config_path: &std::path::Path,
 ) {
@@ -156,6 +160,83 @@ pub fn show(
             }
             Err(err) => {
                 *ddns_status = Some(format!("Salvarea a eșuat: {err}"));
+            }
+        }
+    }
+    ui.label(
+        RichText::new("Relay static (VPS-ul proprietarului — înlocuiește e4mc cu o adresă fixă care nu se schimbă niciodată): proprietarul rulează relay-ul pe serverul lui o dată și dă fiecărui membru adresa relay-ului, portul de tunel, tokenul propriu și portul public propriu.")
+            .small()
+            .color(theme::TEXT_DIM),
+    );
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Adresă relay:").color(theme::TEXT));
+        ui.add(egui::TextEdit::singleline(relay_host).desired_width(220.0));
+        ui.label(
+            RichText::new("(IP sau domeniu al VPS-ului)")
+                .small()
+                .color(theme::TEXT_DIM),
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Port tunel:").color(theme::TEXT));
+        ui.add(egui::TextEdit::singleline(relay_tunnel).desired_width(70.0));
+        ui.label(RichText::new("Port public (de la proprietar):").color(theme::TEXT));
+        ui.add(egui::TextEdit::singleline(relay_public).desired_width(80.0));
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Token relay:").color(theme::TEXT));
+        ui.add(egui::TextEdit::singleline(relay_token).desired_width(260.0));
+    });
+    if theme::small_primary_button(ui, RichText::new("Salvează setările relay"), true).clicked() {
+        let host = relay_host.trim();
+        let token = relay_token.trim();
+        let tunnel_raw = relay_tunnel.trim();
+        let public_raw = relay_public.trim();
+        let tunnel_port: Option<u16> = if tunnel_raw.is_empty() {
+            None
+        } else {
+            tunnel_raw.parse::<u16>().ok().filter(|port| *port != 0)
+        };
+        let public_port: Option<u16> = if public_raw.is_empty() {
+            None
+        } else {
+            public_raw.parse::<u16>().ok().filter(|port| *port != 0)
+        };
+        if (!tunnel_raw.is_empty() && tunnel_port.is_none())
+            || (!public_raw.is_empty() && public_port.is_none())
+        {
+            *ddns_status =
+                Some("Salvarea a eșuat: porturile relay trebuie să fie numere între 1 și 65535.".to_string());
+        } else {
+            app_config.relay_host = if host.is_empty() {
+                None
+            } else {
+                Some(host.to_string())
+            };
+            app_config.relay_token = if token.is_empty() {
+                None
+            } else {
+                Some(token.to_string())
+            };
+            app_config.relay_tunnel_port = tunnel_port;
+            app_config.relay_public_port = public_port;
+            match app_config.save(config_path) {
+                Ok(()) => {
+                    *ddns_status = Some(
+                        if host.is_empty() && token.is_empty() && public_port.is_none() {
+                            "Relay static dezactivat (setările au fost șterse).".to_string()
+                        } else if host.is_empty() || token.is_empty() || public_port.is_none() {
+                            "Salvat, dar configurația relay e incompletă (adresă + token + port public sunt toate necesare)."
+                                .to_string()
+                        } else {
+                            "Salvat. Panoul se conectează la relay automat; adresa fixă apare în adresele publicate ale serverului, etichetată \"static relay\"."
+                                .to_string()
+                        },
+                    );
+                }
+                Err(err) => {
+                    *ddns_status = Some(format!("Salvarea a eșuat: {err}"));
+                }
             }
         }
     }

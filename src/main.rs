@@ -15,6 +15,7 @@ mod models;
 mod nip44;
 mod portmap;
 mod relay;
+mod static_relay;
 mod paper;
 mod players;
 mod minecraft_status;
@@ -66,6 +67,19 @@ fn main() -> anyhow::Result<()> {
             .build()
             .context("cannot start the async runtime")?;
         return runtime.block_on(relay::run_server(addr, token));
+    }
+
+    // Static-address relay (see static_relay.rs): run this on a VPS with
+    // a fixed public address; member panels connect outbound to it and
+    // players always join the same <host>:<public-port> address.
+    if args.get(1).map(String::as_str) == Some("--static-relay-server") {
+        let config_path = args.get(2).cloned().unwrap_or_else(|| "relay.toml".to_string());
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .context("cannot start the async runtime")?;
+        return runtime
+            .block_on(static_relay::run_server(std::path::Path::new(&config_path)));
     }
 
     // All blocking I/O (Java processes, logs, downloads, sysinfo) runs here,

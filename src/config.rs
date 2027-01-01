@@ -78,6 +78,16 @@ pub struct AppConfig {
     pub cf_zone_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cf_domain: Option<String>,
+    /// Static relay on the owner's VPS (fixed player address that
+    /// replaces the rotating e4mc domain). Env vars override these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_tunnel_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_public_port: Option<u16>,
 }
 
 impl AppConfig {

@@ -489,6 +489,11 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                 std::collections::HashMap::new();
             let mut e4mc_ensured: std::collections::HashSet<String> = std::collections::HashSet::new();
             let mut last_ddns: Option<(Option<String>, Option<String>, u16)> = None;
+            let mut relay_task: Option<(
+                String,
+                tokio::task::AbortHandle,
+                std::sync::Arc<std::sync::atomic::AtomicUsize>,
+            )> = None;
             loop {
                 // Re-read the persisted panel settings every cycle so edits
                 // saved in the Community tab apply without a restart.
@@ -556,12 +561,87 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                         .map(|(port, _)| *port)
                         .unwrap_or(25565)
                 };
+                let target_ports: std::collections::HashMap<String, u16> = {
+                    let st = state();
+                    st.targets
+                        .iter()
+                        .map(|(session, (port, _))| (session.clone(), *port))
+                        .collect()
+                };
+                // Static relay on the owner's VPS (fixed address that
+                // replaces the rotating e4mc domain): keep the member
+                // tunnel pool running while complete settings exist.
+                // Re-read every cycle so Community-tab edits apply
+                // without a restart.
+                let relay_settings = {
+                    let config_path = crate::config::AppPaths::discover().config_file;
+                    let persisted = crate::config::AppConfig::load(&config_path);
+                    let tunnel_text = persisted.relay_tunnel_port.map(|p| p.to_string());
+                    let public_text = persisted.relay_public_port.map(|p| p.to_string());
+                    crate::static_relay::resolve(crate::static_relay::FileSettings {
+                        host: persisted.relay_host.as_deref(),
+                        token: persisted.relay_token.as_deref(),
+                        tunnel_port: tunnel_text.as_deref(),
+                        public_port: public_text.as_deref(),
+                    })
+                };
+                let relay_addr: Option<String> = match &relay_settings {
+                    Some(settings) => {
+                        let key = format!(
+                            "{}|{}|{}|{}|{}",
+                            settings.host, settings.tunnel_port, settings.public_port, settings.token,
+                            ddns_port
+                        );
+                        let restart = relay_task
+                            .as_ref()
+                            .map(|(current_key, _, _)| current_key != &key)
+                            .unwrap_or(true);
+                        if restart {
+                            if let Some((_, handle, _)) = relay_task.take() {
+                                handle.abort();
+                            }
+                            let established =
+                                std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                            let client = crate::static_relay::ClientConfig {
+                                host: settings.host.clone(),
+                                tunnel_port: settings.tunnel_port,
+                                token: settings.token.clone(),
+                                public_port: settings.public_port,
+                                local_port: ddns_port,
+                            };
+                            let counter = established.clone();
+                            let handle =
+                                tokio::spawn(crate::static_relay::run_client(client, counter));
+                            relay_task = Some((key, handle.abort_handle(), established));
+                        }
+                        let established = &relay_task.as_ref().unwrap().2;
+                        if established.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+                            Some(crate::static_relay::display_address(
+                                &settings.host,
+                                settings.public_port,
+                            ))
+                        } else {
+                            None
+                        }
+                    }
+                    None => {
+                        if let Some((_, handle, _)) = relay_task.take() {
+                            handle.abort();
+                        }
+                        None
+                    }
+                };
                 let curr: std::collections::HashMap<String, crate::vanilla_announce::ServerAddresses> = base
                     .into_iter()
                     .map(|(session, label, mut addresses)| {
                         if let Some(domain) = crate::e4mc::peek_domain(&session) {
                             if !addresses.iter().any(|(existing, _)| existing == &domain) {
                                 addresses.push((domain, "e4mc relay".to_string()));
+                            }
+                        }
+                        if let Some(addr) = &relay_addr {
+                            if target_ports.get(&session).copied() == Some(ddns_port) {
+                                addresses.insert(0, (addr.clone(), "static relay".to_string()));
                             }
                         }
                         if let Some(resolved) = &ddns {

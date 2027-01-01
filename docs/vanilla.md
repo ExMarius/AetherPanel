@@ -74,6 +74,55 @@ Environment variables (`AETHER_CLOUDFLARE_TOKEN`,
 `AETHER_DUCKDNS_TOKEN`, `AETHER_DUCKDNS_DOMAINS`) override the saved
 panel settings when set.
 
+## Static relay on your own VPS (replaces e4mc with a fixed address)
+
+e4mc's domain rotates on every tunnel restart. If the community owner
+runs this relay on a server with a fixed public address, players
+always join the same `<relay-host>:<public-port>` — forever, no
+accounts for members, works behind CGNAT (member panels connect
+outbound).
+
+**Owner, once, on the VPS** (any cheap box with a static IPv4):
+
+1. Put this panel's Linux binary and a `relay.toml` on the VPS:
+
+   ```toml
+   listen = "0.0.0.0:7000"   # tunnel port member panels connect to
+   bind = "0.0.0.0"          # interface for the public player ports
+
+   [[members]]
+   id = "server1"
+   token = "a-long-random-secret-1"
+   port = 30001              # this member's fixed public port
+
+   [[members]]
+   id = "server2"
+   token = "a-long-random-secret-2"
+   port = 30002
+   ```
+
+2. Open the tunnel port and every member port in the firewall, then
+   run `./aetherpanel --static-relay-server relay.toml` (under systemd
+   or tmux; one entry per member scales to 100+ lines trivially).
+3. Hand each member four values: relay host (the VPS IP, or your own
+   DDNS name pointing at it), tunnel port, their token, their public
+   port.
+
+**Each member:** panel → **Comunitate** tab → "Relay static" section:
+fill in Adresă relay / Port tunel / Port public / Token relay →
+**Salvează setările relay**. The fixed address appears in the
+published addresses labelled `static relay` within seconds (no
+restart). Environment equivalents: `AETHER_STATIC_RELAY_HOST`,
+`AETHER_STATIC_RELAY_PORT` (tunnel), `AETHER_STATIC_RELAY_TOKEN`,
+`AETHER_STATIC_RELAY_PUBLIC_PORT`.
+
+Notes: one tunnel forwards to one local server port (the panel's
+first listed server); other servers keep their own direct/e4mc
+addresses. e4mc stays on as an automatic fallback. Player traffic
+passes through the VPS, so size its bandwidth for your peak player
+count. The tunnel speaks plain TCP with a per-member token — use
+long random tokens and keep the relay config private.
+
 ## What vanilla players give up vs. the old mod
 
 Structural, not bugs — vanilla Minecraft only speaks plain TCP to an

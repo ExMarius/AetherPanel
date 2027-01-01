@@ -224,6 +224,10 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
                 &mut app.cf_token_text,
                 &mut app.cf_zone_text,
                 &mut app.cf_domain_text,
+                &mut app.relay_host_text,
+                &mut app.relay_token_text,
+                &mut app.relay_tunnel_text,
+                &mut app.relay_public_text,
                 &mut app.app_config,
                 &app.paths.config_file,
             );

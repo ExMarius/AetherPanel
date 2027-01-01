@@ -258,6 +258,11 @@ pub struct AetherApp {
     pub cf_token_text: String,
     pub cf_zone_text: String,
     pub cf_domain_text: String,
+    /// Static-relay form buffers (Community tab).
+    pub relay_host_text: String,
+    pub relay_token_text: String,
+    pub relay_tunnel_text: String,
+    pub relay_public_text: String,
 }
 
 impl AetherApp {
@@ -296,6 +301,16 @@ impl AetherApp {
         let cf_token_text = app_config.cf_token.clone().unwrap_or_default();
         let cf_zone_text = app_config.cf_zone_id.clone().unwrap_or_default();
         let cf_domain_text = app_config.cf_domain.clone().unwrap_or_default();
+        let relay_host_text = app_config.relay_host.clone().unwrap_or_default();
+        let relay_token_text = app_config.relay_token.clone().unwrap_or_default();
+        let relay_tunnel_text = app_config
+            .relay_tunnel_port
+            .map(|port| port.to_string())
+            .unwrap_or_else(|| crate::static_relay::DEFAULT_TUNNEL_PORT.to_string());
+        let relay_public_text = app_config
+            .relay_public_port
+            .map(|port| port.to_string())
+            .unwrap_or_default();
 
         Self {
             paths,
@@ -334,6 +349,10 @@ impl AetherApp {
             cf_token_text,
             cf_zone_text,
             cf_domain_text,
+            relay_host_text,
+            relay_token_text,
+            relay_tunnel_text,
+            relay_public_text,
         }
     }
 
