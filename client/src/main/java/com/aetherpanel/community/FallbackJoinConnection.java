@@ -124,10 +124,10 @@ final class FallbackJoinConnection implements JoinConnection {
                     // The host refused this join outright; the stream leg
                     // would get the same refusal. Fail now with the host's
                     // reason instead of burning another round-trip.
-                    IOException error = new IOException(reason);
-                    ready.completeExceptionally(error);
+                    IOException failure = new IOException(reason);
+                    ready.completeExceptionally(failure);
                     if (errorListener != null) {
-                        errorListener.accept(error);
+                        errorListener.accept(failure);
                     }
                 } else {
                     startStreamFallback();
