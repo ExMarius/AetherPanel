@@ -10,14 +10,23 @@ import com.google.gson.JsonPrimitive;
 import nostr.crypto.nip44.EncryptedPayloads;
 import nostr.crypto.schnorr.Schnorr;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.time.Duration;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Nostr events used by the community prototype.
@@ -36,6 +45,10 @@ public final class NostrProtocol {
     private static final HexFormat HEX = HexFormat.of();
     private static final Base64.Encoder BASE64_URL = Base64.getUrlEncoder().withoutPadding();
     private static final String ROOT_TOPIC = topic("aetherpanel-community-servers-v1");
+    private static final Logger LOGGER = LoggerFactory.getLogger(NostrProtocol.class);
+    /** Seconds this machine's clock is ahead of relay time (negative = behind). */
+    private static volatile long clockOffsetSeconds;
+    private static volatile long clockCheckedAtMillis;
 
     private NostrProtocol() {
     }
@@ -98,53 +111,72 @@ public final class NostrProtocol {
                           String name, Integer port, String sdpType, String sdp,
                           String candidate, String sdpMid, Integer sdpMLineIndex,
                           String serverUrl, String server, String reason,
-                          Long seq, String b64) {
+                          Long seq, String b64, List<IceCandidate> candidates) {
+
+        /** One ICE candidate inside a batched {@code candidates} message. */
+        public record IceCandidate(String candidate, String sdpMid, Integer sdpMLineIndex,
+                                   String serverUrl) {
+        }
         public static Message announce(String from, String instance, String name, int port) {
             return new Message("announce", from, null, instance, name, port,
-                    null, null, null, null, null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null, null, null, null);
         }
 
         public static Message description(String type, String from, String to, String session,
                                           String sdpType, String sdp) {
             return new Message(type, from, to, session, null, null, sdpType, sdp,
-                    null, null, null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null, null);
         }
 
         public static Message ice(String type, String from, String to, String session,
                                   String candidate, String sdpMid, int sdpMLineIndex,
                                   String serverUrl) {
             return new Message(type, from, to, session, null, null, null, null,
-                    candidate, sdpMid, sdpMLineIndex, serverUrl, null, null, null, null);
+                    candidate, sdpMid, sdpMLineIndex, serverUrl, null, null, null, null, null);
+        }
+
+        /**
+         * Many ICE candidates in ONE event. Relays rate-limit and then ban
+         * the burst of single-candidate events a trickle-ICE exchange used
+         * to produce (observed in the field: "banned: too many rate-limit
+         * violations", after which no signaling got through at all).
+         */
+        public static Message iceBatch(String from, String to, String session,
+                                       List<IceCandidate> candidates) {
+            return new Message("candidates", from, to, session, null, null, null, null,
+                    null, null, null, null, null, null, null, null, List.copyOf(candidates));
         }
 
         public static Message control(String type, String from, String to, String session) {
             return new Message(type, from, to, session, null, null, null, null,
-                    null, null, null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null, null);
         }
 
         /** One chunk of the relay-stream fallback transport (raw bytes, base64). */
         public static Message streamData(String from, String to, String session,
                                          long seq, String b64) {
             return new Message("data", from, to, session, null, null, null, null,
-                    null, null, null, null, null, null, seq, b64);
+                    null, null, null, null, null, null, seq, b64, null);
         }
 
         /** Acknowledgement for the relay stream: highest contiguous seq received. */
         public static Message streamAck(String from, String to, String session, long ack) {
             return new Message("ack", from, to, session, null, null, null, null,
-                    null, null, null, null, null, null, ack, null);
+                    null, null, null, null, null, null, ack, null, null);
         }
 
         /** Copy of this message that names the public server the player wants to join. */
         public Message withServer(String serverSession) {
             return new Message(type, from, to, session, name, port, sdpType, sdp,
-                    candidate, sdpMid, sdpMLineIndex, serverUrl, serverSession, reason, seq, b64);
+                    candidate, sdpMid, sdpMLineIndex, serverUrl, serverSession, reason, seq, b64,
+                    candidates);
         }
 
         /** Copy of this message with a short machine-readable reason, used by {@code bye}. */
         public Message withReason(String value) {
             return new Message(type, from, to, session, name, port, sdpType, sdp,
-                    candidate, sdpMid, sdpMLineIndex, serverUrl, server, value, seq, b64);
+                    candidate, sdpMid, sdpMLineIndex, serverUrl, server, value, seq, b64,
+                    candidates);
         }
 
         public JsonObject toJson() {
@@ -166,6 +198,20 @@ public final class NostrProtocol {
             if (reason != null) object.addProperty("reason", reason);
             if (seq != null) object.addProperty("seq", seq);
             if (b64 != null) object.addProperty("b64", b64);
+            if (candidates != null && !candidates.isEmpty()) {
+                JsonArray batch = new JsonArray();
+                for (IceCandidate entry : candidates) {
+                    JsonObject item = new JsonObject();
+                    if (entry.candidate() != null) item.addProperty("candidate", entry.candidate());
+                    if (entry.sdpMid() != null) item.addProperty("sdpMid", entry.sdpMid());
+                    if (entry.sdpMLineIndex() != null) {
+                        item.addProperty("sdpMLineIndex", entry.sdpMLineIndex());
+                    }
+                    if (entry.serverUrl() != null) item.addProperty("serverUrl", entry.serverUrl());
+                    batch.add(item);
+                }
+                object.add("candidates", batch);
+            }
             return object;
         }
 
@@ -180,7 +226,7 @@ public final class NostrProtocol {
                 throw new IllegalArgumentException("Unsupported community message");
             }
             String type = requiredString(object, "type");
-            if (!type.matches("announce|offer|answer|candidate|bye|ping|stream_open|stream_ok|data|ack|e4mc_open|e4mc_domain")) {
+            if (!type.matches("announce|offer|answer|candidate|candidates|bye|ping|stream_open|stream_ok|data|ack|e4mc_open|e4mc_domain")) {
                 throw new IllegalArgumentException("Unknown community message type");
             }
             Message message = new Message(type, requiredString(object, "from"),
@@ -190,9 +236,29 @@ public final class NostrProtocol {
                     optionalString(object, "candidate"), optionalString(object, "sdpMid"),
                     optionalInteger(object, "sdpMLineIndex"), optionalString(object, "serverUrl"),
                     optionalString(object, "server"), optionalString(object, "reason"),
-                    optionalLong(object, "seq"), optionalString(object, "b64"));
+                    optionalLong(object, "seq"), optionalString(object, "b64"),
+                    parseCandidates(object));
             message.validate();
             return message;
+        }
+
+        private static List<IceCandidate> parseCandidates(JsonObject object) {
+            JsonElement value = object.get("candidates");
+            if (value == null || value.isJsonNull()) {
+                return null;
+            }
+            if (!value.isJsonArray() || value.getAsJsonArray().size() > 64) {
+                throw new IllegalArgumentException("Invalid batched candidates");
+            }
+            List<IceCandidate> parsed = new ArrayList<>();
+            for (JsonElement element : value.getAsJsonArray()) {
+                JsonObject entry = element.getAsJsonObject();
+                parsed.add(new IceCandidate(optionalString(entry, "candidate"),
+                        optionalString(entry, "sdpMid"),
+                        optionalInteger(entry, "sdpMLineIndex"),
+                        optionalString(entry, "serverUrl")));
+            }
+            return List.copyOf(parsed);
         }
 
         private void validate() {
@@ -214,6 +280,16 @@ public final class NostrProtocol {
             }
             if (candidate != null && candidate.length() > 4096) {
                 throw new IllegalArgumentException("ICE candidate is too large");
+            }
+            if (candidates != null) {
+                if (candidates.size() > 64) {
+                    throw new IllegalArgumentException("Too many batched candidates");
+                }
+                for (IceCandidate entry : candidates) {
+                    if (entry.candidate() == null || entry.candidate().length() > 4096) {
+                        throw new IllegalArgumentException("Invalid batched candidate");
+                    }
+                }
             }
             if (seq != null && seq < 0) {
                 throw new IllegalArgumentException("Invalid stream sequence");
@@ -430,9 +506,86 @@ public final class NostrProtocol {
         }
     }
 
+    /**
+     * Relay-corrected unix time. This machine's clock can run minutes or
+     * hours off (unsynced OS time) and relays reject events whose created_at
+     * is too far in the future ("invalid: created_at too late") — in the
+     * field that silently killed every signaling publish from a skewed PC,
+     * leaving the host with zero remote candidates and joins hanging.
+     */
+    public static long nowSeconds() {
+        return System.currentTimeMillis() / 1000L + clockOffsetSeconds;
+    }
+
+    /**
+     * Estimates the offset between this machine's clock and relay time from
+     * the Date header of a plain HTTPS request to a configured relay, and
+     * stores it for {@link #nowSeconds()}. Best-effort; quiet on failure.
+     * Skipped when the powDifficulty override marks a test run (no network
+     * in unit tests, timestamps stay on the raw system clock there).
+     */
+    public static void refreshClockOffset(List<String> relayUrls) {
+        if (System.getProperty("aether.nostr.powDifficulty") != null || relayUrls == null) {
+            return;
+        }
+        HttpClient client = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(3))
+                .build();
+        for (String relay : relayUrls) {
+            String https = relay.trim()
+                    .replaceFirst("^wss://", "https://")
+                    .replaceFirst("^ws://", "http://");
+            try {
+                URI parsed = URI.create(https);
+                if (parsed.getHost() == null) {
+                    continue;
+                }
+                URI uri = URI.create(parsed.getScheme() + "://" + parsed.getHost()
+                        + (parsed.getPort() > 0 ? ":" + parsed.getPort() : "") + "/");
+                HttpRequest request = HttpRequest.newBuilder(uri)
+                        .timeout(Duration.ofSeconds(3))
+                        .GET()
+                        .build();
+                long before = System.currentTimeMillis();
+                HttpResponse<Void> response =
+                        client.send(request, HttpResponse.BodyHandlers.discarding());
+                long after = System.currentTimeMillis();
+                String date = response.headers().firstValue("date").orElse(null);
+                if (date == null) {
+                    continue;
+                }
+                long serverMillis = ZonedDateTime.parse(date,
+                        DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli();
+                long offset = Math.round((serverMillis - (before + after) / 2.0) / 1000.0);
+                if (Math.abs(offset) > 7L * 24 * 3600) {
+                    continue; // Implausible reading; keep the previous offset.
+                }
+                long previous = clockOffsetSeconds;
+                clockOffsetSeconds = offset;
+                clockCheckedAtMillis = System.currentTimeMillis();
+                if (Math.abs(offset) >= 2) {
+                    LOGGER.info("Clock correction: this machine's clock is {}s {} relay time; "
+                                    + "Nostr timestamps adjusted by {}s",
+                            Math.abs(offset), offset > 0 ? "ahead of" : "behind", -offset);
+                } else if (previous != 0) {
+                    LOGGER.info("Clock correction cleared (offset now {}s)", offset);
+                }
+                return;
+            } catch (Exception ignored) {
+                // Try the next relay.
+            }
+        }
+    }
+
+    /** Whether a clock measurement is recent enough to trust without re-checking. */
+    static boolean clockOffsetFresh() {
+        return clockCheckedAtMillis > 0
+                && System.currentTimeMillis() - clockCheckedAtMillis < 10 * 60 * 1000L;
+    }
+
     private static Event signEvent(Identity identity, String topic, String content,
                                    List<List<String>> tags, int powDifficulty) {
-        long createdAt = System.currentTimeMillis() / 1000L;
+        long createdAt = nowSeconds();
         int kind = kindForTopic(topic);
         // Parameterized-replaceable kinds (30000..40000) need a "d" tag to be
         // stored correctly; give each event its own address.

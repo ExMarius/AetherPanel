@@ -7,7 +7,10 @@
 //!
 //! Announcements are public: anyone who reads the relay can see the address.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
@@ -26,6 +29,199 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const ACK_TIMEOUT: Duration = Duration::from_secs(5);
 /// The client validates names to at most 80 characters.
 const MAX_NAME_CHARS: usize = 80;
+
+/// Seconds the system clock is ahead of relay time (negative = behind),
+/// measured from a relay's HTTP Date header. Relays reject events whose
+/// created_at is too far in the future, so every timestamp we sign goes
+/// through [`corrected_now_secs`].
+static CLOCK_OFFSET_SECS: AtomicI64 = AtomicI64::new(0);
+static CLOCK_LAST_ATTEMPT: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Relay-corrected unix time (see [`CLOCK_OFFSET_SECS`]).
+pub(crate) fn corrected_now_secs() -> u64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    (now + CLOCK_OFFSET_SECS.load(Ordering::Relaxed)).max(0) as u64
+}
+
+/// Starts a clock-offset measurement when the last one is over a minute old.
+pub(crate) fn refresh_clock_offset_soon() {
+    let due = {
+        let mut last = CLOCK_LAST_ATTEMPT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = Instant::now();
+        let due = last.is_none_or(|at| now.duration_since(at) >= Duration::from_secs(60));
+        if due {
+            *last = Some(now);
+        }
+        due
+    };
+    if due {
+        tokio::spawn(async move {
+            refresh_clock_offset().await;
+        });
+    }
+}
+
+async fn refresh_clock_offset() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(4))
+        .build()
+    {
+        Ok(client) => client,
+        Err(_) => return,
+    };
+    for relay in relays_from_env() {
+        let Some(host) = relay
+            .strip_prefix("wss://")
+            .or_else(|| relay.strip_prefix("ws://"))
+        else {
+            continue;
+        };
+        let host = host.split('/').next().unwrap_or(host);
+        let url = format!("https://{host}/");
+        let before_ms = unix_millis(SystemTime::now());
+        let Ok(response) = client.get(&url).send().await else {
+            continue;
+        };
+        let after_ms = unix_millis(SystemTime::now());
+        let Some(date) = response.headers().get(reqwest::header::DATE) else {
+            continue;
+        };
+        let Ok(date) = date.to_str() else {
+            continue;
+        };
+        let Some(server_ms) = parse_http_date(date).map(|secs| secs * 1000) else {
+            continue;
+        };
+        let offset = ((server_ms - (before_ms + after_ms) / 2) / 1000) as i64;
+        if offset.abs() > 7 * 24 * 3600 {
+            continue;
+        }
+        let previous = CLOCK_OFFSET_SECS.swap(offset, Ordering::Relaxed);
+        if offset.abs() >= 2 {
+            tracing::info!(
+                "clock correction: this machine's clock is {}s {} relay time; Nostr timestamps adjusted by {}s",
+                offset.abs(),
+                if offset > 0 { "ahead of" } else { "behind" },
+                -offset
+            );
+        } else if previous != 0 {
+            tracing::info!("clock correction cleared (offset now {offset}s)");
+        }
+        return;
+    }
+}
+
+fn unix_millis(time: SystemTime) -> i64 {
+    time.duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Parses an HTTP `Date` header ("Wed, 01 Jan 2027 10:37:55 GMT") to unix seconds.
+fn parse_http_date(text: &str) -> Option<i64> {
+    let mut parts = text.split_whitespace();
+    let _weekday = parts.next()?;
+    let day: i64 = parts.next()?.parse().ok()?;
+    let month = match parts.next()? {
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = parts.next()?.parse().ok()?;
+    let mut time = parts.next()?.split(':');
+    let hour: i64 = time.next()?.parse().ok()?;
+    let minute: i64 = time.next()?.parse().ok()?;
+    let second: i64 = time.next()?.parse().ok()?;
+    let days = days_from_civil(year, month, day);
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
+}
+
+/// Days since 1970-01-01 for a proleptic Gregorian date (Hinnant's algorithm).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let yoe = year - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn relay_cooldowns() -> &'static Mutex<HashMap<String, Instant>> {
+    static COOLDOWNS: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    COOLDOWNS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// How long this relay asked us to stop publishing, if it did.
+pub(crate) fn relay_cooldown_remaining(relay: &str) -> Option<Duration> {
+    let mut map = relay_cooldowns()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let until = *map.get(relay)?;
+    let now = Instant::now();
+    if until > now {
+        Some(until - now)
+    } else {
+        map.remove(relay);
+        None
+    }
+}
+
+/// Learns from a relay rejection: rate-limit/ban replies start a cooldown
+/// (honoring the relay's "retry in Ns" when given) instead of being
+/// retried instantly into a longer ban; created_at replies trigger a
+/// clock-offset re-measurement.
+pub(crate) fn note_relay_rejection(relay: &str, reason: &str) {
+    let lower = reason.to_lowercase();
+    if lower.contains("created_at") {
+        refresh_clock_offset_soon();
+    }
+    if !(lower.contains("rate-limit") || lower.contains("banned") || lower.contains("slow down")) {
+        return;
+    }
+    let seconds = parse_retry_after(reason)
+        .unwrap_or(if lower.contains("banned") { 120 } else { 30 })
+        .clamp(5, 600);
+    let now = Instant::now();
+    let until = now + Duration::from_secs(seconds);
+    let mut map = relay_cooldowns()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let was_cooling = map.get(relay).is_some_and(|previous| *previous > now);
+    if !was_cooling {
+        tracing::warn!("nostr relay {relay} paused our publishes for {seconds}s: {reason}");
+    }
+    let entry = map.entry(relay.to_string()).or_insert(until);
+    if until > *entry {
+        *entry = until;
+    }
+}
+
+fn parse_retry_after(reason: &str) -> Option<u64> {
+    let at = reason.find("retry in")? + "retry in".len();
+    let digits: String = reason[at..]
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse().ok()
+}
 
 /// Base64url (no padding) SHA-256 of the root seed, as in the Fabric client.
 pub fn root_topic() -> String {
@@ -258,12 +454,10 @@ impl Announcer {
     /// Acceptance differs per relay (auth, PoW and rate-limit policies);
     /// a bare count hid which relays were refusing announcements.
     async fn publish_detailed(&self, content: &str) -> Result<(usize, String)> {
+        refresh_clock_offset_soon();
         let topic = root_topic();
         let tags = json!([["x", topic]]);
-        let created_at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .context("system clock is before 1970")?
-            .as_secs();
+        let created_at = corrected_now_secs();
         // Proof-of-work mining is seconds of pure CPU. The panel-presence
         // announcement runs inline in the server manager loop, so mining
         // there stalled command handling (including Start) for seconds
@@ -277,7 +471,17 @@ impl Announcer {
         })
         .await
         .context("announcement signing task failed")??;
-        let results = join_all(self.relays.iter().map(|relay| send_to_relay(relay, &event))).await;
+        let results = join_all(self.relays.iter().map(|relay| async move {
+            match relay_cooldown_remaining(relay) {
+                // The relay asked us to stop; don't re-connect and hammer it.
+                Some(remaining) => Err(anyhow!(
+                    "cooling down after rate limit (retry in {}s)",
+                    remaining.as_secs() + 1
+                )),
+                None => send_to_relay(relay, &event).await,
+            }
+        }))
+        .await;
         let mut accepted_urls: Vec<String> = Vec::new();
         let mut failures: Vec<String> = Vec::new();
         for (relay, result) in self.relays.iter().zip(results) {
@@ -469,6 +673,7 @@ pub(crate) async fn send_to_relay(relay: &str, event: &Value) -> Result<()> {
     } else if rejection.is_empty() {
         bail!("{relay} did not accept the event (no reply)")
     } else {
+        note_relay_rejection(relay, &rejection);
         bail!("{relay} did not accept the event: {rejection}")
     }
 }
@@ -481,6 +686,15 @@ fn hex(bytes: &[u8]) -> String {
 mod tests {
     use super::{sign_event_pow, Identity, kind_for_topic, root_topic, sign_event};
     use serde_json::json;
+
+    #[test]
+    fn http_date_parses_to_unix_seconds() {
+        // 2027-01-01T10:37:55Z
+        assert_eq!(super::parse_http_date("Fri, 01 Jan 2027 10:37:55 GMT"), Some(1_798_799_875));
+        // 1970-01-01T00:00:00Z
+        assert_eq!(super::parse_http_date("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
+        assert_eq!(super::parse_http_date("not a date"), None);
+    }
 
     #[test]
     fn announcement_has_no_address_or_port() {

@@ -127,6 +127,13 @@ final class CommunityClientConnection implements JoinConnection {
         switch (message.type()) {
             case "answer" -> current.setRemoteDescription("answer", message.sdp());
             case "candidate" -> current.addCandidate(message);
+            case "candidates" -> {
+                if (message.candidates() != null) {
+                    for (NostrProtocol.Message.IceCandidate entry : message.candidates()) {
+                        current.addCandidate(iceMessage(message, entry));
+                    }
+                }
+            }
             case "bye" -> {
                 closeReason = describeHostReason(message.reason());
                 close();
@@ -135,6 +142,13 @@ final class CommunityClientConnection implements JoinConnection {
                 // Ignore unrelated messages.
             }
         }
+    }
+
+    private static NostrProtocol.Message iceMessage(NostrProtocol.Message batch,
+                                                    NostrProtocol.Message.IceCandidate entry) {
+        return NostrProtocol.Message.ice("candidate", batch.from(), batch.to(), batch.session(),
+                entry.candidate(), entry.sdpMid(),
+                entry.sdpMLineIndex() == null ? 0 : entry.sdpMLineIndex(), entry.serverUrl());
     }
 
     private void openLoopback(DataChannelBridge bridge) {
@@ -186,7 +200,7 @@ final class CommunityClientConnection implements JoinConnection {
         }
         int port = voicePort();
         try {
-            UdpVoiceForwarder created = new UdpVoiceForwarder(channel, port);
+            UdpVoiceForwarder created = acquireVoiceForwarder(channel, port, false);
             voiceForwarder = created;
             activeVoiceTransport = channel;
             LOGGER.info("Voice forwarding on 127.0.0.1:" + port + " for session " + session);
@@ -236,7 +250,7 @@ final class CommunityClientConnection implements JoinConnection {
         }
         int port = voicePort();
         try {
-            UdpVoiceForwarder created = new UdpVoiceForwarder(transport, port);
+            UdpVoiceForwarder created = acquireVoiceForwarder(transport, port, false);
             voiceForwarder = created;
             activeVoiceTransport = transport;
             LOGGER.info("Voice forwarding on 127.0.0.1:" + port + " via the e4mc relay");
@@ -245,6 +259,81 @@ final class CommunityClientConnection implements JoinConnection {
             transport.close();
         }
     }
+
+    // One UDP voice forwarder per process, shared by every connection leg
+    // and handed over via setChannel. Fallback legs churn connections faster
+    // than the previous leg released 127.0.0.1:24454, so per-connection
+    // forwards kept failing their bind ("Address already in use") and voice
+    // died on every retry cycle. Refcounted: the socket closes only when
+    // the last user releases it.
+    private static final Object SHARED_VOICE_LOCK = new Object();
+    private static UdpVoiceForwarder sharedVoiceForwarder;
+    private static int sharedVoicePort = -1;
+    private static int sharedVoiceUsers;
+
+    private static UdpVoiceForwarder acquireVoiceForwarder(DatagramTransport channel, int port,
+                                                           boolean closePrevious) throws IOException {
+        synchronized (SHARED_VOICE_LOCK) {
+            UdpVoiceForwarder shared = sharedVoiceForwarder;
+            if (shared != null && !shared.isClosed() && sharedVoicePort == port) {
+                shared.setChannel(channel, closePrevious);
+                sharedVoiceUsers++;
+                return shared;
+            }
+            UdpVoiceForwarder created = new UdpVoiceForwarder(channel, port);
+            sharedVoiceForwarder = created;
+            sharedVoicePort = port;
+            sharedVoiceUsers = 1;
+            return created;
+        }
+    }
+
+    private static void releaseVoiceForwarder(UdpVoiceForwarder forwarder,
+                                              DatagramTransport releasedTransport) {
+        if (forwarder == null) {
+            return;
+        }
+        synchronized (SHARED_VOICE_LOCK) {
+            if (forwarder != sharedVoiceForwarder) {
+                forwarder.close();
+                return;
+            }
+            if (--sharedVoiceUsers > 0) {
+                // Another leg still uses it; park it on the sink so packets
+                // stop flowing into this closed connection's transport. (If
+                // this leg was already superseded, leave the channel alone.)
+                if (forwarder.currentChannel() == releasedTransport) {
+                    forwarder.setChannel(NOOP_VOICE_TRANSPORT, false);
+                }
+                return;
+            }
+            sharedVoiceForwarder = null;
+            sharedVoicePort = -1;
+            forwarder.close();
+        }
+    }
+
+    /** Sink that parks the shared voice forwarder between connections. */
+    private static final DatagramTransport NOOP_VOICE_TRANSPORT = new DatagramTransport() {
+        @Override
+        public boolean send(byte[] data) {
+            return false;
+        }
+
+        @Override
+        public void setIncomingHandler(Consumer<byte[]> handler) {
+            // Packets arriving while no connection owns voice go nowhere.
+        }
+
+        @Override
+        public CompletableFuture<Void> open() {
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public void close() {
+        }
+    };
 
     private static int voicePort() {
         try {
@@ -336,7 +425,7 @@ final class CommunityClientConnection implements JoinConnection {
         LOGGER.info("Closing community connection for session {}; reason={}", session, closeReason);
         UdpVoiceForwarder currentVoice = voiceForwarder;
         if (currentVoice != null) {
-            currentVoice.close();
+            releaseVoiceForwarder(currentVoice, activeVoiceTransport);
         }
         if (activeVoiceTransport instanceof E4mcVoiceChannel) {
             activeVoiceTransport.close();

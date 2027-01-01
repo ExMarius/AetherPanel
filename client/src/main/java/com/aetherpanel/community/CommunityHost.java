@@ -91,6 +91,17 @@ final class CommunityHost implements AutoCloseable {
         switch (message.type()) {
             case "offer" -> handleOffer(message, key);
             case "candidate" -> handleCandidate(message, key);
+            case "candidates" -> {
+                if (message.candidates() != null) {
+                    for (NostrProtocol.Message.IceCandidate entry : message.candidates()) {
+                        handleCandidate(NostrProtocol.Message.ice("candidate",
+                                message.from(), message.to(), message.session(), entry.candidate(),
+                                entry.sdpMid(),
+                                entry.sdpMLineIndex() == null ? 0 : entry.sdpMLineIndex(),
+                                entry.serverUrl()), key);
+                    }
+                }
+            }
             case "bye" -> removePeer(key);
             default -> {
                 // Discovery and other message types are handled elsewhere.

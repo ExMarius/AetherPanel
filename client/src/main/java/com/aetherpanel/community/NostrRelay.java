@@ -21,7 +21,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.function.Consumer;
 
 /** A small Nostr relay pool. No account, API key or external signaling service is required. */
@@ -34,6 +38,7 @@ public final class NostrRelay implements AutoCloseable {
             "wss://nos.lol", "wss://relay.damus.io", "wss://relay.primal.net",
             "wss://relay.snort.social", "wss://relay.nostr.net", "wss://nostr-pub.wellorder.net",
             "wss://offchain.pub", "wss://nostr.bitcoiner.social");
+    private static final Pattern RETRY_IN = Pattern.compile("retry in\\s+(\\d+)\\s*s");
     private static final int MAX_PENDING_EVENTS = 256;
     private static final int MAX_EVENTS_IN_MEMORY = 16 * 1024;
 
@@ -42,7 +47,9 @@ public final class NostrRelay implements AutoCloseable {
     private final Consumer<String> errorListener;
     private final Set<String> seen = ConcurrentHashMap.newKeySet();
     private final ScheduledExecutorService scheduler;
+    private final List<String> relayUrls;
     private final List<RelayConnection> connections;
+    private final AtomicLong lastClockRefreshAttempt = new AtomicLong();
     private volatile boolean closed;
     private final CompletableFuture<Void> selfSubscribed = new CompletableFuture<>();
 
@@ -56,11 +63,17 @@ public final class NostrRelay implements AutoCloseable {
         this.identity = identity;
         this.eventListener = eventListener;
         this.errorListener = errorListener;
+        this.relayUrls = List.copyOf(relayUrls);
         this.scheduler = Executors.newSingleThreadScheduledExecutor(new DaemonThreadFactory());
         this.connections = relayUrls.stream().map(RelayConnection::new).toList();
         for (RelayConnection connection : connections) {
             connection.connect();
         }
+        // Measure this machine's clock skew once at startup (async, off the
+        // calling thread): a skewed clock makes relays reject every event
+        // we sign with "created_at too late".
+        lastClockRefreshAttempt.set(System.currentTimeMillis());
+        CompletableFuture.runAsync(() -> NostrProtocol.refreshClockOffset(this.relayUrls));
     }
 
     /** Parses a comma-separated list of WebSocket relay URLs. */
@@ -131,20 +144,18 @@ public final class NostrRelay implements AutoCloseable {
         return text.toString().trim();
     }
 
-    private void accept(String json) {
-        if (closed) {
+    /** A relay rejected an event's timestamp: re-measure the clock offset. */
+    void maybeRefreshClock() {
+        long now = System.currentTimeMillis();
+        if (now - lastClockRefreshAttempt.get() < 30_000L) {
             return;
         }
-        if (json.startsWith("[\"OK\"")) {
-            try {
-                JsonArray ok = JsonParser.parseString(json).getAsJsonArray();
-                if (ok.size() >= 3 && !ok.get(2).getAsBoolean()) {
-                    LOGGER.warn("Nostr relay rejected a published event: {}",
-                            ok.size() >= 4 ? ok.get(3).getAsString() : json);
-                }
-            } catch (RuntimeException ignored) {
-                // Not a well-formed OK frame; nothing to log.
-            }
+        lastClockRefreshAttempt.set(now);
+        CompletableFuture.runAsync(() -> NostrProtocol.refreshClockOffset(relayUrls));
+    }
+
+    private void accept(String json) {
+        if (closed) {
             return;
         }
         if (isSelfEndOfStoredEvents(json)) {
@@ -236,6 +247,10 @@ public final class NostrRelay implements AutoCloseable {
         private volatile boolean connectionClosed;
         private StringBuilder fragmented = new StringBuilder();
         private long generation;
+        /** Publishes are dropped while this is in the future (relay asked us to slow down). */
+        private volatile long cooldownUntilMillis;
+        private String lastLoggedRejection = "";
+        private long lastRejectionLogMillis;
 
         private RelayConnection(String url) {
             this.url = url;
@@ -299,9 +314,73 @@ public final class NostrRelay implements AutoCloseable {
         }
 
         private void publish(String json) {
+            if (System.currentTimeMillis() < cooldownUntilMillis) {
+                // This relay rate-limited/banned us: drop rather than queue.
+                // Queued signaling would arrive stale after the ban anyway.
+                return;
+            }
             if (outbox.size() < MAX_PENDING_EVENTS) {
                 enqueue(json);
             }
+        }
+
+        /**
+         * Handles a relay ["OK", id, accepted, reason] reply to one of our
+         * publishes. Rate-limit/ban replies pause publishes to this relay
+         * (honoring the relay's own "retry in Ns" when given) instead of
+         * hammering it into a longer ban; created_at replies trigger a
+         * clock-offset re-measurement. Other rejections are logged at most
+         * once per reason per 30s.
+         */
+        private void handleOk(String json) {
+            try {
+                JsonArray ok = JsonParser.parseString(json).getAsJsonArray();
+                if (ok.size() < 3 || ok.get(2).getAsBoolean()) {
+                    return;
+                }
+                String reason = ok.size() >= 4 && ok.get(3).isJsonPrimitive()
+                        ? ok.get(3).getAsString() : json;
+                String lower = reason.toLowerCase(Locale.ROOT);
+                if (lower.contains("created_at")) {
+                    maybeRefreshClock();
+                }
+                if (lower.contains("rate-limit") || lower.contains("banned")
+                        || lower.contains("slow down")) {
+                    long seconds = retrySeconds(reason, lower);
+                    long now = System.currentTimeMillis();
+                    long until = now + seconds * 1000L;
+                    boolean wasCooling = now < cooldownUntilMillis;
+                    if (until > cooldownUntilMillis) {
+                        cooldownUntilMillis = until;
+                    }
+                    if (!wasCooling) {
+                        LOGGER.warn("Nostr relay {} paused our publishes for {}s: {}",
+                                url, seconds, reason);
+                    }
+                    return;
+                }
+                long now = System.currentTimeMillis();
+                if (!reason.equals(lastLoggedRejection)
+                        || now - lastRejectionLogMillis > 30_000L) {
+                    lastLoggedRejection = reason;
+                    lastRejectionLogMillis = now;
+                    LOGGER.warn("Nostr relay {} rejected a published event: {}", url, reason);
+                }
+            } catch (RuntimeException ignored) {
+                // Not a well-formed OK frame; nothing to do.
+            }
+        }
+
+        private long retrySeconds(String reason, String lower) {
+            Matcher matcher = RETRY_IN.matcher(reason);
+            if (matcher.find()) {
+                try {
+                    return Math.min(600L, Math.max(5L, Long.parseLong(matcher.group(1))));
+                } catch (NumberFormatException ignored) {
+                    // Fall through to the defaults below.
+                }
+            }
+            return lower.contains("banned") ? 120L : 30L;
         }
 
         private void enqueue(String json) {
@@ -350,7 +429,11 @@ public final class NostrRelay implements AutoCloseable {
                 if (last) {
                     String json = fragmented.toString();
                     fragmented.setLength(0);
-                    accept(json);
+                    if (json.startsWith("[\"OK\"")) {
+                        handleOk(json);
+                    } else {
+                        accept(json);
+                    }
                 }
             }
             webSocket.request(1);
@@ -382,9 +465,11 @@ public final class NostrRelay implements AutoCloseable {
         }
 
         private String diagnostics() {
+            long coolingMillis = cooldownUntilMillis - System.currentTimeMillis();
             return "[" + url + " socketOpen=" + (socket != null) + " generation=" + generation
                     + " reconnectScheduled=" + reconnectScheduled.get() + " connectionClosed=" + connectionClosed
-                    + " queued=" + outbox.size() + " selfSubscribedOnRelay=" + selfSubscribed.isDone() + "]";
+                    + " queued=" + outbox.size() + " selfSubscribedOnRelay=" + selfSubscribed.isDone()
+                    + (coolingMillis > 0 ? " cooldown=" + (coolingMillis / 1000 + 1) + "s" : "") + "]";
         }
 
         private void scheduleReconnect() {

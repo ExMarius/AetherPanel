@@ -28,7 +28,7 @@ use std::{
         Arc, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
@@ -270,10 +270,9 @@ fn self_topic(pubkey: &str) -> String {
 }
 
 fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0)
+    // Relay-corrected clock: a skewed system clock makes relays reject
+    // every signed event with "created_at too late" (seen in the field).
+    nostr_publish::corrected_now_secs()
 }
 
 fn is_hex_key(value: &str) -> bool {
@@ -281,6 +280,7 @@ fn is_hex_key(value: &str) -> bool {
 }
 
 async fn listen(relay: &str, identity: &Arc<Identity>) -> Result<()> {
+    nostr_publish::refresh_clock_offset_soon();
     let connected = tokio::time::timeout(RELAY_CONNECT_TIMEOUT, connect_async(relay))
         .await
         .context("relay connection timed out")?;
@@ -302,14 +302,36 @@ async fn listen(relay: &str, identity: &Arc<Identity>) -> Result<()> {
                     bail!("relay closed the connection");
                 };
                 if let WsMessage::Text(text) = frame.context("relay read failed")? {
+                    handle_relay_reply(text.as_str(), relay);
                     handle_frame(text.as_str(), identity);
                 }
             }
             out = outgoing.recv() => match out {
-                Ok(text) => socket.send(WsMessage::Text(text.into())).await?,
+                Ok(text) => {
+                    // Obey the relay's rate-limit cooldown: drop the event
+                    // instead of sending into a ban.
+                    if nostr_publish::relay_cooldown_remaining(relay).is_none() {
+                        socket.send(WsMessage::Text(text.into())).await?;
+                    }
+                }
                 Err(broadcast::error::RecvError::Lagged(_)) => {}
                 Err(broadcast::error::RecvError::Closed) => return Ok(()),
             },
+        }
+    }
+}
+
+/// Learns rate-limit cooldowns and clock skew from relay ["OK", ...] replies.
+fn handle_relay_reply(text: &str, relay: &str) {
+    let Ok(Value::Array(parts)) = serde_json::from_str::<Value>(text) else {
+        return;
+    };
+    if parts.first().and_then(Value::as_str) != Some("OK") {
+        return;
+    }
+    if parts.get(2).and_then(Value::as_bool) == Some(false) {
+        if let Some(reason) = parts.get(3).and_then(Value::as_str) {
+            nostr_publish::note_relay_rejection(relay, reason);
         }
     }
 }
@@ -384,6 +406,7 @@ fn handle_frame(text: &str, identity: &Arc<Identity>) {
     match kind.as_str() {
         "offer" => accept_offer(identity, from, session, key, signal),
         "candidate" => deliver(&key, signal),
+        "candidates" => deliver(&key, signal),
         "stream_open" => accept_stream(identity, from, session, key, signal),
         "e4mc_open" => accept_e4mc(identity, from, session, signal),
         "data" | "ack" => {
@@ -1032,17 +1055,42 @@ async fn drive(
     let mut relay_candidates = 0usize;
     let reason = loop {
         tokio::select! {
-            Some(init) = ice_rx.recv() => {
-                match candidate_type(&init.candidate) {
-                    "host" => host_candidates += 1,
-                    "srflx" => srflx_candidates += 1,
-                    "relay" => relay_candidates += 1,
-                    _ => {}
+            Some(first) = ice_rx.recv() => {
+                // Batch the burst: ONE event with every candidate instead of
+                // one event per candidate. Per-candidate publishes flooded
+                // relays into rate-limit bans in the field, after which no
+                // signaling got through at all.
+                let mut batch = vec![first];
+                let deadline = Instant::now() + Duration::from_millis(300);
+                while batch.len() < 32 {
+                    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                        break;
+                    };
+                    match tokio::time::timeout(remaining, ice_rx.recv()).await {
+                        Ok(Some(next)) => batch.push(next),
+                        _ => break,
+                    }
+                }
+                let mut candidates = Vec::with_capacity(batch.len());
+                for init in batch {
+                    match candidate_type(&init.candidate) {
+                        "host" => host_candidates += 1,
+                        "srflx" => srflx_candidates += 1,
+                        "relay" => relay_candidates += 1,
+                        _ => {}
+                    }
+                    let mut entry = json!({ "candidate": init.candidate });
+                    if let Some(mid) = &init.sdp_mid {
+                        entry["sdpMid"] = json!(mid);
+                    }
+                    if let Some(index) = init.sdp_mline_index {
+                        entry["sdpMLineIndex"] = json!(index);
+                    }
+                    candidates.push(entry);
                 }
                 let _ = publish(identity, peer, &json!({
-                    "v": 1, "type": "candidate", "from": identity.pubkey, "to": peer,
-                    "session": session, "candidate": init.candidate,
-                    "sdpMid": init.sdp_mid, "sdpMLineIndex": init.sdp_mline_index,
+                    "v": 1, "type": "candidates", "from": identity.pubkey, "to": peer,
+                    "session": session, "candidates": candidates,
                 }));
             }
             Some(signal) = signals.recv() => match signal.kind.as_str() {
@@ -1057,6 +1105,25 @@ async fn drive(
                         };
                         if pc.add_ice_candidate(init).await.is_err() {
                             tracing::warn!("webrtc remote candidate rejected");
+                        }
+                    }
+                }
+                "candidates" => {
+                    if let Some(entries) = signal.value["candidates"].as_array() {
+                        for entry in entries {
+                            let Some(candidate) = entry["candidate"].as_str() else {
+                                continue;
+                            };
+                            tracing::info!("webrtc remote candidate: {}", candidate_type(candidate));
+                            let init = RTCIceCandidateInit {
+                                candidate: candidate.to_string(),
+                                sdp_mid: entry["sdpMid"].as_str().map(str::to_string),
+                                sdp_mline_index: entry["sdpMLineIndex"].as_u64().map(|i| i as u16),
+                                username_fragment: None,
+                            };
+                            if pc.add_ice_candidate(init).await.is_err() {
+                                tracing::warn!("webrtc remote candidate rejected");
+                            }
                         }
                     }
                 }

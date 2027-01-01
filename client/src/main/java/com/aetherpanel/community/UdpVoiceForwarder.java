@@ -54,6 +54,14 @@ final class UdpVoiceForwarder implements AutoCloseable {
         }
     }
 
+    boolean isClosed() {
+        return closed.get();
+    }
+
+    DatagramTransport currentChannel() {
+        return channel;
+    }
+
     /** Local voice client -> data channel. Runs on its own thread. */
     private void pump() {
         byte[] buffer = new byte[MAX_PACKET];

@@ -16,7 +16,9 @@ import dev.kastle.webrtc.SetSessionDescriptionObserver;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -65,6 +67,14 @@ final class WebRtcPeer implements AutoCloseable {
     private volatile RTCIceConnectionState iceState;
     private final Object candidateLock = new Object();
     private final List<NostrProtocol.Message> pendingCandidates = new ArrayList<>();
+    /** Outgoing ICE candidates are published batched (one event per burst):
+     *  per-candidate events flooded relays into rate-limit bans in the field. */
+    private static final long CANDIDATE_BATCH_MS = 400;
+    private static final int CANDIDATE_BATCH_MAX = 16;
+    private final Object outgoingCandidateLock = new Object();
+    private final List<NostrProtocol.Message.IceCandidate> outgoingCandidates = new ArrayList<>();
+    private final Set<String> outgoingCandidateKeys = new HashSet<>();
+    private final AtomicBoolean candidateFlushScheduled = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean errorReported = new AtomicBoolean();
     private volatile boolean remoteDescriptionSet;
@@ -330,6 +340,45 @@ final class WebRtcPeer implements AutoCloseable {
         }));
     }
 
+    private void bufferOutgoingCandidate(NostrProtocol.Message message) {
+        boolean scheduleFlush = false;
+        boolean flushNow = false;
+        synchronized (outgoingCandidateLock) {
+            String key = message.candidate() + "|" + message.sdpMid() + "|" + message.sdpMLineIndex();
+            if (!outgoingCandidateKeys.add(key)) {
+                return;
+            }
+            outgoingCandidates.add(new NostrProtocol.Message.IceCandidate(message.candidate(),
+                    message.sdpMid(), message.sdpMLineIndex(), message.serverUrl()));
+            scheduleFlush = outgoingCandidates.size() == 1;
+            flushNow = outgoingCandidates.size() >= CANDIDATE_BATCH_MAX;
+        }
+        if (flushNow) {
+            flushOutgoingCandidates();
+            return;
+        }
+        if (scheduleFlush && candidateFlushScheduled.compareAndSet(false, true)) {
+            java.util.concurrent.CompletableFuture.delayedExecutor(CANDIDATE_BATCH_MS,
+                    java.util.concurrent.TimeUnit.MILLISECONDS).execute(() -> {
+                candidateFlushScheduled.set(false);
+                flushOutgoingCandidates();
+            });
+        }
+    }
+
+    private void flushOutgoingCandidates() {
+        List<NostrProtocol.Message.IceCandidate> batch;
+        synchronized (outgoingCandidateLock) {
+            if (outgoingCandidates.isEmpty()) {
+                return;
+            }
+            batch = List.copyOf(outgoingCandidates);
+            outgoingCandidates.clear();
+            outgoingCandidateKeys.clear();
+        }
+        send(NostrProtocol.Message.iceBatch(localKey, remoteKey, session, batch));
+    }
+
     private void send(NostrProtocol.Message message) {
         if (closed.get()) {
             return;
@@ -369,6 +418,10 @@ final class WebRtcPeer implements AutoCloseable {
         synchronized (candidateLock) {
             pendingCandidates.clear();
         }
+        synchronized (outgoingCandidateLock) {
+            outgoingCandidates.clear();
+            outgoingCandidateKeys.clear();
+        }
         // RTCPeerConnection.close() must not run on a libwebrtc observer thread.
         Thread.ofVirtual().name("aether-webrtc-close").start(() -> {
             try {
@@ -400,20 +453,26 @@ final class WebRtcPeer implements AutoCloseable {
             if (candidate != null) {
                 LOGGER.info("WebRTC local candidate: {}", candidateType(candidate.sdp));
             }
-            if (!closed.get() && candidate != null) {
-                NostrProtocol.Message outgoing = NostrProtocol.Message.ice("candidate", localKey, remoteKey, session,
-                        candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex, candidate.serverUrl);
-                if (candidate.sdp != null && candidate.sdp.contains("typ relay")) {
-                    // Delayed propagation: see RELAY_CANDIDATE_DELAY_MS.
-                    java.util.concurrent.CompletableFuture.delayedExecutor(RELAY_CANDIDATE_DELAY_MS,
-                            java.util.concurrent.TimeUnit.MILLISECONDS).execute(() -> {
-                        if (!closed.get()) {
-                            send(outgoing);
-                        }
-                    });
-                } else {
-                    send(outgoing);
-                }
+            if (closed.get()) {
+                return;
+            }
+            if (candidate == null) {
+                // End of candidates: publish the buffered burst right away.
+                flushOutgoingCandidates();
+                return;
+            }
+            NostrProtocol.Message outgoing = NostrProtocol.Message.ice("candidate", localKey, remoteKey, session,
+                    candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex, candidate.serverUrl);
+            if (candidate.sdp != null && candidate.sdp.contains("typ relay")) {
+                // Delayed propagation: see RELAY_CANDIDATE_DELAY_MS.
+                java.util.concurrent.CompletableFuture.delayedExecutor(RELAY_CANDIDATE_DELAY_MS,
+                        java.util.concurrent.TimeUnit.MILLISECONDS).execute(() -> {
+                    if (!closed.get()) {
+                        bufferOutgoingCandidate(outgoing);
+                    }
+                });
+            } else {
+                bufferOutgoingCandidate(outgoing);
             }
         }
 
