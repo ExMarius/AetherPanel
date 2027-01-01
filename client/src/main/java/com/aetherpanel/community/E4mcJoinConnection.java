@@ -1,7 +1,6 @@
 package com.aetherpanel.community;
 
 import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -23,8 +22,6 @@ import org.slf4j.LoggerFactory;
  */
 final class E4mcJoinConnection implements JoinConnection {
     private static final Logger LOGGER = LoggerFactory.getLogger(E4mcJoinConnection.class);
-    private static final int RELAY_PROBE_TIMEOUT_MS = 5_000;
-
     private final NostrProtocol.Identity identity;
     private final NostrRelay relay;
     private final CommunityServer server;
@@ -110,9 +107,8 @@ final class E4mcJoinConnection implements JoinConnection {
                 // join ready: if it does not, readiness must fail here so the
                 // caller can fall through to the relay-stream transport
                 // instead of handing the game a dead loopback port.
-                try (Socket probe = new Socket()) {
-                    probe.connect(new InetSocketAddress(domain, E4mcProxy.RELAY_PORT),
-                            RELAY_PROBE_TIMEOUT_MS);
+                try (Socket probe = E4mcProxy.connectRelay(domain)) {
+                    // Reachable: fall through and open the real proxy below.
                 }
                 E4mcProxy created = new E4mcProxy(domain);
                 proxy = created;

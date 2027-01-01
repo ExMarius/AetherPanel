@@ -4,10 +4,18 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.UnknownHostException;
+import java.util.ArrayList;
+import java.util.Hashtable;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import javax.naming.directory.Attribute;
+import javax.naming.directory.Attributes;
+import javax.naming.directory.InitialDirContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -24,7 +32,7 @@ final class E4mcProxy implements AutoCloseable {
     /** Public guest port of the e4mc relays (the mod's domains resolve here). */
     static final int RELAY_PORT = 25575;
     private static final int MAX_HANDSHAKE_BYTES = 8192;
-    private static final int RELAY_CONNECT_TIMEOUT_MS = 10_000;
+    private static final int RELAY_CONNECT_TIMEOUT_MS = 4_000;
 
     private final ServerSocket server;
     private final int port;
@@ -78,9 +86,7 @@ final class E4mcProxy implements AutoCloseable {
             if (framed == null) {
                 return;
             }
-            relaySocket = new Socket();
-            relaySocket.connect(new InetSocketAddress(domain, RELAY_PORT), RELAY_CONNECT_TIMEOUT_MS);
-            relaySocket.setTcpNoDelay(true);
+            relaySocket = connectRelay(domain);
             relay = relaySocket;
             OutputStream relayOut = relaySocket.getOutputStream();
             relayOut.write(framed);
@@ -96,6 +102,83 @@ final class E4mcProxy implements AutoCloseable {
             closeQuietly(gameSocket);
             closeQuietly(relaySocket);
         }
+    }
+
+    /**
+     * Connects to the relay's guest port the way the vanilla client would:
+     * SRV first ({@code _minecraft._tcp.<domain>}), then every resolved
+     * address of the domain itself, IPv4 before IPv6. Trying a single
+     * resolved address is not enough: a name that picks an unreachable IPv6
+     * (or a relay whose guest port comes from SRV) times out forever, while
+     * the next address would have answered immediately.
+     */
+    static Socket connectRelay(String domain) throws IOException {
+        List<InetSocketAddress> candidates = relayCandidates(domain);
+        IOException last = null;
+        for (InetSocketAddress candidate : candidates) {
+            Socket socket = new Socket();
+            try {
+                socket.connect(candidate, RELAY_CONNECT_TIMEOUT_MS);
+                socket.setTcpNoDelay(true);
+                return socket;
+            } catch (IOException e) {
+                last = e;
+                closeQuietly(socket);
+            }
+        }
+        throw last != null ? last : new UnknownHostException(domain);
+    }
+
+    private static List<InetSocketAddress> relayCandidates(String domain) {
+        List<InetSocketAddress> candidates = new ArrayList<>();
+        candidates.addAll(srvCandidates(domain));
+        try {
+            for (InetAddress address : InetAddress.getAllByName(domain)) {
+                candidates.add(new InetSocketAddress(address, RELAY_PORT));
+            }
+        } catch (RuntimeException | UnknownHostException ignored) {
+            // SRV candidates (if any) still stand; the caller reports the failure.
+        }
+        // IPv4 first: broken-IPv6 networks are common, and a 25575 listener
+        // on the relay is reachable over v4 in every known deployment.
+        candidates.sort((a, b) -> Boolean.compare(a.getAddress() instanceof java.net.Inet6Address,
+                b.getAddress() instanceof java.net.Inet6Address));
+        return candidates;
+    }
+
+    /** SRV answers for {@code _minecraft._tcp.<domain>}, in resolver order. */
+    private static List<InetSocketAddress> srvCandidates(String domain) {
+        List<InetSocketAddress> out = new ArrayList<>();
+        try {
+            Hashtable<String, String> env = new Hashtable<>();
+            env.put("java.naming.factory.initial", "com.sun.jndi.dns.DnsContextFactory");
+            InitialDirContext context = new InitialDirContext(env);
+            Attributes attributes = context.getAttributes("dns:/_minecraft._tcp." + domain,
+                    new String[]{"SRV"});
+            Attribute srv = attributes.get("SRV");
+            if (srv == null) {
+                return out;
+            }
+            for (int i = 0; i < srv.size(); i++) {
+                // SRV record: priority weight port target.
+                String[] parts = String.valueOf(srv.get(i)).trim().split("\\s+");
+                if (parts.length != 4) {
+                    continue;
+                }
+                int port = Integer.parseInt(parts[2]);
+                String target = parts[3].endsWith(".")
+                        ? parts[3].substring(0, parts[3].length() - 1) : parts[3];
+                if (port < 1 || port > 65535 || target.isEmpty() || target.equals(".")) {
+                    continue;
+                }
+                for (InetAddress address : InetAddress.getAllByName(target)) {
+                    out.add(new InetSocketAddress(address, port));
+                }
+            }
+        } catch (Exception ignored) {
+            // No SRV (or no JNDI DNS here): the direct candidates apply.
+        }
+        return out;
     }
 
     /** Reads one framed packet (or a legacy ping byte) and rewrites its handshake. */

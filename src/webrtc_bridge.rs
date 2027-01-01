@@ -87,7 +87,7 @@ const MAX_SEEN_EVENTS: usize = 2048;
 /// fallback streams, so they sit well above what one panel host serves.
 const MAX_SESSIONS: usize = 64;
 const MAX_SESSIONS_PER_SERVER: usize = 16;
-const MAX_OFFERS_PER_MINUTE: u32 = 6;
+const MAX_OFFERS_PER_MINUTE: u32 = 20;
 const MAX_TRACKED_SENDERS: usize = 1024;
 /// Candidates may reach the panel before their offer. Only this many are kept.
 const MAX_PENDING_KEYS: usize = 64;
