@@ -627,14 +627,13 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                                 auto_identity: None,
                             };
                             let counter = established.clone();
-                            let handle =
-                                let assigned_slot =
-                                    std::sync::Arc::new(std::sync::Mutex::new(None));
-                                tokio::spawn(crate::static_relay::run_client(
-                                    client,
-                                    counter,
-                                    assigned_slot,
-                                ));
+                            let assigned_slot =
+                                std::sync::Arc::new(std::sync::Mutex::new(None));
+                            let handle = tokio::spawn(crate::static_relay::run_client(
+                                client,
+                                counter,
+                                assigned_slot,
+                            ));
                             relay_task = Some((key, handle.abort_handle(), established));
                         }
                         let established = &relay_task.as_ref().unwrap().2;
