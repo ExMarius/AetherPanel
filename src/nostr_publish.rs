@@ -471,14 +471,19 @@ impl Announcer {
         })
         .await
         .context("announcement signing task failed")??;
-        let results = join_all(self.relays.iter().map(|relay| async move {
-            match relay_cooldown_remaining(relay) {
-                // The relay asked us to stop; don't re-connect and hammer it.
-                Some(remaining) => Err(anyhow!(
-                    "cooling down after rate limit (retry in {}s)",
-                    remaining.as_secs() + 1
-                )),
-                None => send_to_relay(relay, &event).await,
+        let results = join_all(self.relays.iter().map(|relay| {
+            // Copy the reference into each future: moving `event` itself out
+            // of the FnMut map closure does not compile.
+            let event = &event;
+            async move {
+                match relay_cooldown_remaining(relay) {
+                    // The relay asked us to stop; don't re-connect and hammer it.
+                    Some(remaining) => Err(anyhow!(
+                        "cooling down after rate limit (retry in {}s)",
+                        remaining.as_secs() + 1
+                    )),
+                    None => send_to_relay(relay, event).await,
+                }
             }
         }))
         .await;
