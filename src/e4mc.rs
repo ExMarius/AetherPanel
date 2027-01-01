@@ -149,6 +149,19 @@ pub async fn domain_for(
     }
 }
 
+/// The currently assigned domain for `listing`, if its tunnel is already
+/// up. Never starts anything — used by the mod-free address publisher,
+/// which only advertises addresses that already exist.
+pub fn peek_domain(listing: &str) -> Option<String> {
+    let map = tunnels().lock().unwrap_or_else(|p| p.into_inner());
+    let tunnel = map.get(listing)?;
+    tunnel
+        .domain
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+}
+
 /// Keeps one relay session up: connect, serve guests, retry with backoff.
 async fn run_tunnel(tunnel: Arc<Tunnel>, lookup: PortLookup, log: LogSink) {
     let mut backoff = RETRY_FIRST;

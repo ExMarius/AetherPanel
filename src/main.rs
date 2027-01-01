@@ -23,6 +23,7 @@ mod remote_access;
 mod server_manager;
 mod ui;
 mod update;
+mod vanilla_announce;
 mod webrtc_bridge;
 
 use std::time::Duration;

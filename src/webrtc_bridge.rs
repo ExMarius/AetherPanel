@@ -477,6 +477,105 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
             }
         });
     }
+    // Mod-free publishing: track each listed server's vanilla-connectable
+    // addresses (mapped IPv4, public IPv6, relay port, e4mc domain) and
+    // announce changes — always into the panel console, and to Discord
+    // when AETHER_DISCORD_WEBHOOK is set. Stock Minecraft clients can use
+    // these addresses directly; the mod remains the enhanced path.
+    {
+        let webhook = crate::vanilla_announce::webhook_from_env();
+        tokio::spawn(async move {
+            let mut prev: std::collections::HashMap<String, crate::vanilla_announce::ServerAddresses> =
+                std::collections::HashMap::new();
+            let mut e4mc_ensured: std::collections::HashSet<String> = std::collections::HashSet::new();
+            loop {
+                let base: Vec<(String, String, Vec<String>)> = {
+                    let st = state();
+                    st.targets
+                        .iter()
+                        .map(|(session, (_, server_id))| {
+                            let mut addresses = Vec::new();
+                            if let Some((host, port)) = st.mapped_endpoints.get(session) {
+                                addresses.push(format!("{host}:{port}"));
+                            }
+                            if let Some((host, port)) = st.ipv6_endpoints.get(session) {
+                                addresses.push(format!("[{host}]:{port}"));
+                            }
+                            if let Some((host, port)) = st.relay_endpoints.get(session) {
+                                addresses.push(format!("{host}:{port}"));
+                            }
+                            (session.clone(), server_id.clone(), addresses)
+                        })
+                        .collect()
+                };
+                let curr: std::collections::HashMap<String, crate::vanilla_announce::ServerAddresses> = base
+                    .into_iter()
+                    .map(|(session, label, mut addresses)| {
+                        if let Some(domain) = crate::e4mc::peek_domain(&session) {
+                            if !addresses.contains(&domain) {
+                                addresses.push(domain);
+                            }
+                        }
+                        let entry = crate::vanilla_announce::ServerAddresses {
+                            key: session.clone(),
+                            label,
+                            addresses,
+                        };
+                        (session, entry)
+                    })
+                    .collect();
+                // With a public webhook, make sure each listed server has an
+                // e4mc tunnel (and thus a mod-free address) even before the
+                // first mod player joins through it.
+                e4mc_ensured.retain(|session| curr.contains_key(session));
+                if webhook.is_some() && crate::e4mc::enabled() {
+                    for session in curr.keys() {
+                        if !e4mc_ensured.insert(session.clone()) {
+                            continue;
+                        }
+                        let listing = session.clone();
+                        tokio::spawn(async move {
+                            let lookup_listing = listing.clone();
+                            let lookup: crate::e4mc::PortLookup = Arc::new(move || {
+                                state()
+                                    .targets
+                                    .get(&lookup_listing)
+                                    .map(|(port, _)| *port)
+                            });
+                            let server_id = server_id_for(&listing);
+                            let log: crate::e4mc::LogSink =
+                                Arc::new(move |line: &str| console_log(&server_id, line));
+                            let _ = crate::e4mc::domain_for(&listing, lookup, log, voice_port()).await;
+                        });
+                    }
+                }
+                for announcement in crate::vanilla_announce::diff(&prev, &curr) {
+                    if announcement.online {
+                        console_log(
+                            &announcement.label,
+                            &format!(
+                                "[Community] Vanilla join address(es): {}",
+                                announcement.addresses.join(", ")
+                            ),
+                        );
+                    } else {
+                        console_log(
+                            &announcement.label,
+                            "[Community] Server offline (no vanilla join address).",
+                        );
+                    }
+                    if let Some(hook) = &webhook {
+                        let content = crate::vanilla_announce::format_message(&announcement);
+                        if let Err(err) = crate::vanilla_announce::post_discord(hook, &content).await {
+                            tracing::warn!("[vanilla] Discord announcement failed: {err:#}");
+                        }
+                    }
+                }
+                prev = curr;
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        });
+    }
     for relay in relays {
         let identity = identity.clone();
         tokio::spawn(async move {
