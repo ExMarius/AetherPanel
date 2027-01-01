@@ -49,6 +49,20 @@ final class WebRtcPeer implements AutoCloseable {
     private final Listener listener;
     private final RTCPeerConnection connection;
     private final ExecutorService callbacks;
+    /** TURN relay candidates are held back this long (both directions) so
+     *  ICE nominates a direct host/srflx pair whenever one works. Relay
+     *  pairs add a geographic detour (high ping) and a hard dependency on a
+     *  free public TURN server staying alive; direct pairs feel like a
+     *  normal server connection. Relay still connects after the delay when
+     *  no direct pair exists. */
+    private static final long RELAY_CANDIDATE_DELAY_MS = 2_500;
+    /** How long ICE may stay DISCONNECTED before the leg is declared dead:
+     *  transient disconnects during pair switching recover in well under
+     *  this; sustained ones mean the selected pair (often a dying TURN
+     *  allocation) is gone and the join should restart instead of hanging. */
+    private static final long ICE_DISCONNECTED_GRACE_MS = 6_000;
+    private final java.util.concurrent.atomic.AtomicInteger iceGeneration = new java.util.concurrent.atomic.AtomicInteger();
+    private volatile RTCIceConnectionState iceState;
     private final Object candidateLock = new Object();
     private final List<NostrProtocol.Message> pendingCandidates = new ArrayList<>();
     private final AtomicBoolean closed = new AtomicBoolean();
@@ -180,7 +194,17 @@ final class WebRtcPeer implements AutoCloseable {
     }
 
     private void addCandidateNow(NostrProtocol.Message message) {
+        addCandidateNow(message, true);
+    }
+
+    private void addCandidateNow(NostrProtocol.Message message, boolean applyRelayDelay) {
         if (closed.get()) {
+            return;
+        }
+        if (applyRelayDelay && message.candidate() != null && message.candidate().contains("typ relay")) {
+            // Delayed propagation: see RELAY_CANDIDATE_DELAY_MS.
+            java.util.concurrent.CompletableFuture.delayedExecutor(RELAY_CANDIDATE_DELAY_MS,
+                    java.util.concurrent.TimeUnit.MILLISECONDS).execute(() -> addCandidateNow(message, false));
             return;
         }
         try {
@@ -377,8 +401,19 @@ final class WebRtcPeer implements AutoCloseable {
                 LOGGER.info("WebRTC local candidate: {}", candidateType(candidate.sdp));
             }
             if (!closed.get() && candidate != null) {
-                send(NostrProtocol.Message.ice("candidate", localKey, remoteKey, session,
-                        candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex, candidate.serverUrl));
+                NostrProtocol.Message outgoing = NostrProtocol.Message.ice("candidate", localKey, remoteKey, session,
+                        candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex, candidate.serverUrl);
+                if (candidate.sdp != null && candidate.sdp.contains("typ relay")) {
+                    // Delayed propagation: see RELAY_CANDIDATE_DELAY_MS.
+                    java.util.concurrent.CompletableFuture.delayedExecutor(RELAY_CANDIDATE_DELAY_MS,
+                            java.util.concurrent.TimeUnit.MILLISECONDS).execute(() -> {
+                        if (!closed.get()) {
+                            send(outgoing);
+                        }
+                    });
+                } else {
+                    send(outgoing);
+                }
             }
         }
 
@@ -403,11 +438,21 @@ final class WebRtcPeer implements AutoCloseable {
         @Override
         public void onIceConnectionChange(RTCIceConnectionState state) {
             LOGGER.info("WebRTC ICE {}", state.name().toLowerCase());
+            iceState = state;
+            int generation = iceGeneration.incrementAndGet();
             if (state == RTCIceConnectionState.FAILED) {
                 reportError(new IOException("Direct connection failed: the two networks could not reach "
                         + "each other (direct and relay both failed)"));
             } else if (state == RTCIceConnectionState.CLOSED) {
                 reportError(new IOException("WebRTC ICE closed"));
+            } else if (state == RTCIceConnectionState.DISCONNECTED) {
+                java.util.concurrent.CompletableFuture.delayedExecutor(ICE_DISCONNECTED_GRACE_MS,
+                        java.util.concurrent.TimeUnit.MILLISECONDS).execute(() -> {
+                    if (!closed.get() && iceState == RTCIceConnectionState.DISCONNECTED
+                            && iceGeneration.get() == generation) {
+                        reportError(new IOException("WebRTC ICE disconnected"));
+                    }
+                });
             }
         }
     }
