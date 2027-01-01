@@ -155,6 +155,9 @@ struct State {
     /// Public server session -> router-mapped public endpoint (host, port),
     /// offered to joining players over the encrypted signaling channel.
     mapped_endpoints: HashMap<String, (String, u16)>,
+    /// Public server session -> (host IPv6, local Minecraft port). A routed
+    /// IPv6 address needs no mapping and bypasses IPv4 CGNAT entirely.
+    ipv6_endpoints: HashMap<String, (String, u16)>,
     /// "sender/session" -> running session.
     sessions: HashMap<String, ActiveSession>,
     /// "sender/session" -> relay-stream sender (the no-direct-path fallback).
@@ -236,6 +239,7 @@ pub fn remove_target(session: &str) {
     let mut st = state();
     st.targets.remove(session);
     st.mapped_endpoints.remove(session);
+    st.ipv6_endpoints.remove(session);
 }
 
 /// Starts one signaling listener per relay. Calling it again has no effect.
@@ -257,6 +261,7 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                     .map(|(session, (port, _))| (session.clone(), *port))
                     .collect()
             };
+            let host_ipv6 = crate::portmap::host_ipv6().await;
             for (session, port) in targets {
                 match crate::portmap::map_tcp_port(port).await {
                     Some(endpoint) => {
@@ -283,6 +288,33 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                     }
                     None => {
                         state().mapped_endpoints.remove(&session);
+                    }
+                }
+                match host_ipv6 {
+                    Some(ipv6) => {
+                        let value = (ipv6.to_string(), port);
+                        let changed = {
+                            let mut st = state();
+                            let previous = st.ipv6_endpoints.insert(session.clone(), value.clone());
+                            previous.as_ref() != Some(&value)
+                        };
+                        if changed {
+                            tracing::info!(
+                                "[portmap] server {session} reachable over public IPv6 [{}]:{}",
+                                value.0,
+                                value.1
+                            );
+                            console_log(
+                                &server_id_for(&session),
+                                &format!(
+                                    "[Community] Public IPv6 found ([{}]:{}): players connect directly, bypassing CGNAT.",
+                                    value.0, value.1
+                                ),
+                            );
+                        }
+                    }
+                    None => {
+                        state().ipv6_endpoints.remove(&session);
                     }
                 }
             }
@@ -485,6 +517,15 @@ fn handle_frame(text: &str, identity: &Arc<Identity>) {
                     "session": session, "name": host, "port": port, "server": server,
                 });
                 tracing::info!("webrtc tcp endpoint offered for {server}: {host}:{port}");
+                let _ = publish(identity, from, &reply);
+            }
+            let ipv6 = state().ipv6_endpoints.get(&server).cloned();
+            if let Some((host, port)) = ipv6 {
+                let reply = json!({
+                    "v": 1, "type": "tcp_endpoint", "from": identity.pubkey, "to": from,
+                    "session": session, "name": host, "port": port, "server": server,
+                });
+                tracing::info!("webrtc tcp6 endpoint offered for {server}: [{host}]:{port}");
                 let _ = publish(identity, from, &reply);
             }
         }

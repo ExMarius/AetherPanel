@@ -3,7 +3,11 @@ package com.aetherpanel.community;
 import java.io.IOException;
 import java.net.Socket;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,6 +36,8 @@ final class E4mcJoinConnection implements JoinConnection {
     private final AtomicBoolean failed = new AtomicBoolean();
     private volatile E4mcProxy proxy;
     private volatile String domain;
+    private volatile ScheduledExecutorService openRetryScheduler;
+    private final AtomicInteger openAttempts = new AtomicInteger();
     private volatile String closeReason = "unspecified";
 
     E4mcJoinConnection(NostrProtocol.Identity identity, NostrRelay relay,
@@ -47,12 +53,8 @@ final class E4mcJoinConnection implements JoinConnection {
             if (closed.get()) {
                 return;
             }
-            try {
-                send(NostrProtocol.Message.control("e4mc_open", identity.publicKey(),
-                        server.hostKey(), session).withServer(server.id()));
-            } catch (RuntimeException e) {
-                fail(e);
-            }
+            sendOpen();
+            startOpenRetries();
         });
     }
 
@@ -80,6 +82,52 @@ final class E4mcJoinConnection implements JoinConnection {
         return closed.get();
     }
 
+    private void sendOpen() {
+        if (closed.get() || failed.get()) {
+            return;
+        }
+        try {
+            send(NostrProtocol.Message.control("e4mc_open", identity.publicKey(),
+                    server.hostKey(), session).withServer(server.id()));
+        } catch (RuntimeException e) {
+            fail(e);
+        }
+    }
+
+    /**
+     * A single open request can be lost between relays (the host subscribes
+     * per relay and any hop can drop it), which used to leave this leg dead
+     * and silent: the join then burned the whole answer timeout. Re-ask
+     * every few seconds until the host answers; the host coalesces repeat
+     * opens onto its single cached tunnel.
+     */
+    private void startOpenRetries() {
+        if (closed.get()) {
+            return;
+        }
+        ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "aether-e4mc-retry");
+            thread.setDaemon(true);
+            return thread;
+        });
+        openRetryScheduler = scheduler;
+        scheduler.scheduleWithFixedDelay(() -> {
+            if (closed.get() || failed.get() || proxy != null || domain != null
+                    || openAttempts.incrementAndGet() >= 8) {
+                stopOpenRetries();
+                return;
+            }
+            sendOpen();
+        }, 2_500, 2_500, TimeUnit.MILLISECONDS);
+    }
+
+    private void stopOpenRetries() {
+        ScheduledExecutorService scheduler = openRetryScheduler;
+        if (scheduler != null) {
+            scheduler.shutdownNow();
+        }
+    }
+
     @Override
     public void handleSignal(NostrProtocol.Message message) {
         if (closed.get() || message == null || !server.hostKey().equals(message.from())
@@ -103,6 +151,7 @@ final class E4mcJoinConnection implements JoinConnection {
         if (closed.get() || proxy != null) {
             return;
         }
+        stopOpenRetries();
         if (domain == null || domain.isBlank()) {
             fail(new IOException("The host sent no e4mc relay domain"));
             return;
@@ -154,6 +203,7 @@ final class E4mcJoinConnection implements JoinConnection {
 
     @Override
     public void close() {
+        stopOpenRetries();
         if (closed.get()) {
             return;
         }

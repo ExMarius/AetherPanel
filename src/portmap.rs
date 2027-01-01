@@ -517,6 +517,99 @@ async fn upnp_external_ip(
     xml_value(&xml, "NewExternalIPAddress")?.parse().ok()
 }
 
+// ---------------------------------------------------------------------------
+// Public IPv6 discovery. IPv6 has no NAT: on ISPs that pair IPv4 CGNAT
+// with a routed IPv6 prefix this address is directly dialable from
+// anywhere, which bypasses the carrier NAT entirely.
+// ---------------------------------------------------------------------------
+
+/// This host's public IPv6 address, learned from a STUN binding response
+/// over IPv6 (the reflexive address is the address peers will see).
+pub async fn host_ipv6() -> Option<std::net::Ipv6Addr> {
+    for server in ["stun.l.google.com:19302", "stun.cloudflare.com:3478"] {
+        let Ok(addrs) = tokio::net::lookup_host(server).await else {
+            continue;
+        };
+        for addr in addrs.filter(|a| a.is_ipv6()) {
+            if let Some(ip) = stun_ipv6_reflexive(addr).await {
+                tracing::info!("[portmap] public IPv6 via STUN: {ip}");
+                return Some(ip);
+            }
+        }
+    }
+    None
+}
+
+async fn stun_ipv6_reflexive(server: SocketAddr) -> Option<std::net::Ipv6Addr> {
+    let socket = UdpSocket::bind("[::]:0").await.ok()?;
+    socket.connect(server).await.ok()?;
+    let nonce = random_nonce();
+    let mut request = Vec::with_capacity(20);
+    request.extend_from_slice(&0x0001u16.to_be_bytes()); // Binding Request
+    request.extend_from_slice(&0u16.to_be_bytes()); // no attributes
+    request.extend_from_slice(&0x2112_a442u32.to_be_bytes()); // magic cookie
+    request.extend_from_slice(&nonce);
+    socket.send(&request).await.ok()?;
+    let mut buffer = [0u8; 2048];
+    let (size, _) = tokio::time::timeout(Duration::from_secs(2), socket.recv_from(&mut buffer))
+        .await
+        .ok()?
+        .ok()?;
+    parse_stun_ipv6_reflexive(&buffer[..size], &nonce)
+}
+
+fn parse_stun_ipv6_reflexive(bytes: &[u8], txid: &[u8]) -> Option<std::net::Ipv6Addr> {
+    if bytes.len() < 20 || bytes[0] != 0x01 || bytes[1] != 0x01 {
+        return None;
+    }
+    if &bytes[4..8] != &0x2112_a442u32.to_be_bytes() || &bytes[8..20] != txid {
+        return None;
+    }
+    let total = usize::from(u16::from_be_bytes([bytes[2], bytes[3]])) + 20;
+    let limit = total.min(bytes.len());
+    let mut offset = 20;
+    while offset + 4 <= limit {
+        let attr_type = u16::from_be_bytes([bytes[offset], bytes[offset + 1]]);
+        let attr_len = usize::from(u16::from_be_bytes([bytes[offset + 2], bytes[offset + 3]]));
+        let value_start = offset + 4;
+        let value_end = value_start + attr_len;
+        if value_end > limit {
+            return None;
+        }
+        if attr_type == 0x0020 && attr_len == 20 && bytes[value_start + 1] == 2 {
+            // XOR-MAPPED-ADDRESS (IPv6): address XOR (cookie || txid).
+            let mut mask = [0u8; 16];
+            mask[..4].copy_from_slice(&bytes[4..8]);
+            mask[4..].copy_from_slice(&bytes[8..20]);
+            let mut raw = [0u8; 16];
+            for i in 0..16 {
+                raw[i] = bytes[value_start + 4 + i] ^ mask[i];
+            }
+            let ip = std::net::Ipv6Addr::from(raw);
+            if is_global_ipv6(ip) {
+                return Some(ip);
+            }
+            return None;
+        }
+        offset = value_end + (4 - attr_len % 4) % 4;
+    }
+    None
+}
+
+fn is_global_ipv6(ip: std::net::Ipv6Addr) -> bool {
+    if ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() {
+        return false;
+    }
+    let first = ip.segments()[0];
+    if first & 0xffc0 == 0xfe80 {
+        return false; // link-local
+    }
+    if first & 0xfe00 == 0xfc00 {
+        return false; // unique-local
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -594,6 +687,35 @@ mod tests {
         let hostile = "<service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:2</serviceType>\
                        <controlURL>http://203.0.113.9/evil</controlURL></service>";
         assert!(upnp_find_service(hostile, &device).is_none());
+    }
+
+    #[test]
+    fn stun_ipv6_reflexive_parses_xor_mapped() {
+        let txid = [3u8; 12];
+        let real = std::net::Ipv6Addr::from([0x26, 0x07, 0xf8, 0xb0, 0x40, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        let mut mask = [0u8; 16];
+        mask[..4].copy_from_slice(&0x2112_a442u32.to_be_bytes());
+        mask[4..].copy_from_slice(&txid);
+        let mut xored = [0u8; 16];
+        for i in 0..16 {
+            xored[i] = real.octets()[i] ^ mask[i];
+        }
+        let mut response = Vec::new();
+        response.extend_from_slice(&0x0101u16.to_be_bytes());
+        response.extend_from_slice(&24u16.to_be_bytes()); // one attribute: header 4 + value 20
+        response.extend_from_slice(&0x2112_a442u32.to_be_bytes());
+        response.extend_from_slice(&txid);
+        response.extend_from_slice(&0x0020u16.to_be_bytes());
+        response.extend_from_slice(&20u16.to_be_bytes());
+        response.push(0);
+        response.push(2); // IPv6 family
+        response.extend_from_slice(&0u16.to_be_bytes());
+        response.extend_from_slice(&xored);
+        assert_eq!(parse_stun_ipv6_reflexive(&response, &txid), Some(real));
+        // Wrong transaction id: not our answer.
+        assert!(parse_stun_ipv6_reflexive(&response, &[9u8; 12]).is_none());
+        // Link-local reflexive (unroutable) is rejected.
+        assert!(!is_global_ipv6(std::net::Ipv6Addr::LOCAL_LINK_LOCAL));
     }
 
     #[test]

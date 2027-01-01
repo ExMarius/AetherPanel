@@ -1,7 +1,9 @@
 package com.aetherpanel.community;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -39,7 +41,7 @@ final class FallbackJoinConnection implements JoinConnection {
      *  direct leg). Direct ICE on an easy NAT connects well inside this; a
      *  doomed direct attempt must not stall the join for half a minute, so
      *  the well-trodden e4mc tunnel starts racing almost immediately. */
-    private static final long E4MC_START_DELAY_MS = 2_500;
+    private static final long E4MC_START_DELAY_MS = 1_500;
     /** Delay before the relay-stream leg also starts (in parallel). */
     private static final long STREAM_START_DELAY_MS = 7_000;
     /** How long the e4mc leg may stay unanswered before the stream leg starts. */
@@ -72,8 +74,9 @@ final class FallbackJoinConnection implements JoinConnection {
     private volatile E4mcJoinConnection e4mc;
     private volatile RelayStreamConnection stream;
     private final String tcpSession = NostrProtocol.newSession();
-    private final AtomicBoolean tcpStarted = new AtomicBoolean();
-    private volatile DirectTcpJoinConnection tcp;
+    /** All direct-TCP attempts (router-mapped IPv4 and public IPv6 are both
+     *  offered as separate endpoints); the first to connect wins. */
+    private final List<DirectTcpJoinConnection> tcpLegs = new CopyOnWriteArrayList<>();
 
     FallbackJoinConnection(NostrProtocol.Identity identity, NostrRelay relay,
                            CommunityServer server, Consumer<Throwable> errorListener) throws IOException {
@@ -150,7 +153,7 @@ final class FallbackJoinConnection implements JoinConnection {
     }
 
     private void startTcpLeg(NostrProtocol.Message message) {
-        if (closed.get() || ready.isDone() || !tcpStarted.compareAndSet(false, true)) {
+        if (closed.get() || ready.isDone() || tcpLegs.size() >= 4) {
             return;
         }
         String host = message.name();
@@ -159,17 +162,18 @@ final class FallbackJoinConnection implements JoinConnection {
             LOGGER.warn("Ignoring malformed tcp_endpoint (host/port missing)");
             return;
         }
-        LOGGER.info("Host offered a router-mapped direct TCP endpoint; trying it in parallel");
+        LOGGER.info("Host offered a direct TCP endpoint ({}:{}); trying it in parallel", host, port);
         DirectTcpJoinConnection created = new DirectTcpJoinConnection(host, port);
-        tcp = created;
+        tcpLegs.add(created);
         created.ready().whenComplete((tcpPort, error) -> {
             if (closed.get()) {
                 return;
             }
             if (error == null) {
                 if (ready.complete(tcpPort)) {
-                    LOGGER.info("Direct TCP leg connected; game now rides a plain forwarded port");
+                    LOGGER.info("Direct TCP leg connected; game now rides a plain TCP connection");
                     closeStreamQuietly();
+                    closeTcpLegsExcept(created);
                     // The e4mc leg, if it connects later, is reaped by its own
                     // completion (voice grab + close); the WebRTC leg stays
                     // for voice. Nothing else to tear down here.
@@ -365,9 +369,17 @@ final class FallbackJoinConnection implements JoinConnection {
     }
 
     private void closeTcpQuietly() {
-        DirectTcpJoinConnection current = tcp;
-        if (current != null) {
-            current.close();
+        for (DirectTcpJoinConnection leg : tcpLegs) {
+            leg.close();
+        }
+        tcpLegs.clear();
+    }
+
+    private void closeTcpLegsExcept(DirectTcpJoinConnection winner) {
+        for (DirectTcpJoinConnection leg : tcpLegs) {
+            if (leg != winner) {
+                leg.close();
+            }
         }
     }
 
