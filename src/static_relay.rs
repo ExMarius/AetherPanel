@@ -393,6 +393,7 @@ async fn ensure_identity_listener(
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum Hello {
     Member(String),
     Auto(String),
