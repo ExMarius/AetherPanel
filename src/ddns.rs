@@ -709,8 +709,8 @@ mod tests {
         let mut map = records.lock().unwrap();
         match method {
             "GET" => {
-                let ty = query_value(path, "type").unwrap_or_default();
-                let name = query_value(path, "name").unwrap_or_default();
+                let ty = query_value(path, "type").unwrap_or_default().to_string();
+                let name = query_value(path, "name").unwrap_or_default().to_string();
                 match map.get(&(ty, name)) {
                     Some(id) => {
                         format!(r#"{{"success":true,"errors":[],"result":[{{"id":"{id}"}}]}}"#)
