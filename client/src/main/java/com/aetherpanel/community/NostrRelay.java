@@ -274,7 +274,10 @@ public final class NostrRelay implements AutoCloseable {
             JsonArray topics = new JsonArray();
             topics.add(topic);
             filter.add("#x", topics);
-            filter.addProperty("since", Math.max(0, System.currentTimeMillis() / 1000L - 120));
+            // No "since" filter on purpose: it compares event times against
+            // THIS machine's clock. A client whose clock runs ahead (unsynced
+            // laptop time) puts every real announcement before the window and
+            // relays filter them all out. The limit below + entry TTL cope.
             filter.addProperty("limit", 100);
             JsonArray request = new JsonArray();
             request.add("REQ");

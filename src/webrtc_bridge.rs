@@ -77,7 +77,7 @@ const KIND_CLOSE: u8 = 2;
 const RELAY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const RELAY_RECONNECT_DELAY: Duration = Duration::from_secs(30);
 /// Offers older than this are not replayed when the panel reconnects.
-const LOOKBACK_SECS: u64 = 120;
+const LOOKBACK_SECS: u64 = 3600;
 const MAX_CONTENT_BYTES: usize = 96 * 1024;
 const MAX_SEEN_EVENTS: usize = 2048;
 

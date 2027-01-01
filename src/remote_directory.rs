@@ -106,10 +106,13 @@ pub fn start(relays: Vec<String>) {
 async fn listen(relay: &str) -> Result<()> {
     let (mut socket, _) = tokio::time::timeout(CONNECT_TIMEOUT, connect_async(relay)).await??;
     let topic = root_topic();
+    // No "since" filter: it compares against this machine's clock, and a
+    // skewed clock silently filters out every real announcement (seen in
+    // the field). The limit + entry TTL bound stale history instead.
     let filter = json!({
         "kinds": [kind_for_topic(&topic)],
         "#x": [topic],
-        "since": now_secs().saturating_sub(120),
+        "limit": 100,
     });
     socket
         .send(Message::Text(json!(["REQ", "aether-presence", filter]).to_string().into()))
