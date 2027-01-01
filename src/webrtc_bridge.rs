@@ -488,9 +488,18 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
             let mut prev: std::collections::HashMap<String, crate::vanilla_announce::ServerAddresses> =
                 std::collections::HashMap::new();
             let mut e4mc_ensured: std::collections::HashSet<String> = std::collections::HashSet::new();
-            let ddns = crate::ddns::config_from_env();
             let mut last_ddns: Option<(Option<String>, Option<String>)> = None;
             loop {
+                // Re-read the persisted panel settings every cycle so edits
+                // saved in the Community tab apply without a restart.
+                let ddns = {
+                    let config_path = crate::config::AppPaths::discover().config_file;
+                    let persisted = crate::config::AppConfig::load(&config_path);
+                    crate::ddns::effective_config(
+                        persisted.ddns_token.as_deref(),
+                        persisted.ddns_domains.as_deref(),
+                    )
+                };
                 let base: Vec<(String, String, Vec<(String, String)>)> = {
                     let st = state();
                     st.targets
@@ -631,8 +640,27 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                                     current.1
                                 );
                                 last_ddns = Some(current);
+                                if let Some(key) = curr.keys().next() {
+                                    console_log(
+                                        &server_id_for(key),
+                                        &format!(
+                                            "[Community] DDNS actualizat: {}",
+                                            cfg.domains
+                                                .iter()
+                                                .map(|(_, host)| host.as_str())
+                                                .collect::<Vec<_>>()
+                                                .join(", ")
+                                        ),
+                                    );
+                                }
                             }
                             Err(err) => {
+                                if let Some(key) = curr.keys().next() {
+                                    console_log(
+                                        &server_id_for(key),
+                                        &format!("[Community] DDNS DuckDNS a eșuat: {err:#}"),
+                                    );
+                                }
                                 tracing::warn!("[ddns] DuckDNS update failed: {err:#}");
                             }
                         }

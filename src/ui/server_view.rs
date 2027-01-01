@@ -214,7 +214,16 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
             crate::ui::server_pages::activity(ui, server);
         }
         ServerTab::Community => {
-            crate::ui::community::show(ui, server, &cmd_tx);
+            crate::ui::community::show(
+                ui,
+                server,
+                &cmd_tx,
+                &mut app.ddns_token_text,
+                &mut app.ddns_domains_text,
+                &mut app.ddns_status,
+                &mut app.app_config,
+                &app.paths.config_file,
+            );
         }
     }
 }

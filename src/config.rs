@@ -60,6 +60,15 @@ pub struct AppConfig {
     /// Folders of all known servers. Each folder contains a `server.toml`.
     #[serde(default)]
     pub servers: Vec<PathBuf>,
+    /// DuckDNS token for the stable DDNS hostname (see ddns.rs). The
+    /// `AETHER_DUCKDNS_TOKEN` environment variable overrides this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ddns_token: Option<String>,
+    /// DuckDNS subdomain label(s), comma-separated, as entered in the
+    /// panel UI. The `AETHER_DUCKDNS_DOMAINS` environment variable
+    /// overrides this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ddns_domains: Option<String>,
 }
 
 impl AppConfig {

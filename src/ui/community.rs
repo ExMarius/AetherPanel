@@ -12,6 +12,11 @@ pub fn show(
     ui: &mut egui::Ui,
     server: &mut ServerUi,
     cmd_tx: &tokio::sync::mpsc::UnboundedSender<UiCommand>,
+    ddns_token: &mut String,
+    ddns_domains: &mut String,
+    ddns_status: &mut Option<String>,
+    app_config: &mut crate::config::AppConfig,
+    config_path: &std::path::Path,
 ) {
     theme::tab_toolbar(
         ui,
@@ -32,6 +37,71 @@ pub fn show(
             dir: server.dir.clone(),
             enabled: publish,
         });
+    }
+    ui.add_space(8.0);
+
+    // DDNS: stable DuckDNS hostname kept current by the panel itself
+    // (persisted in config.toml; env vars still override when set).
+    ui.label(
+        RichText::new("Subdomeniu DDNS (DuckDNS) — adresă stabilă pentru jucători")
+            .strong()
+            .color(theme::TEXT),
+    );
+    ui.label(
+        RichText::new("Cont gratuit pe duckdns.org (fără expirare, spre deosebire de No-IP): creează un subdomeniu, copiază tokenul aici. Panoul actualizează automat adresa publică (IPv6 + IPv4 mapat); jucătorii salvează numele o dată.")
+            .small()
+            .color(theme::TEXT_DIM),
+    );
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Token DuckDNS:").color(theme::TEXT));
+        ui.add(egui::TextEdit::singleline(ddns_token).desired_width(260.0));
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Subdomeniu:").color(theme::TEXT));
+        ui.add(egui::TextEdit::singleline(ddns_domains).desired_width(180.0));
+        ui.label(
+            RichText::new(".duckdns.org")
+                .small()
+                .color(theme::TEXT_DIM),
+        );
+    });
+    if theme::small_primary_button(ui, RichText::new("Salvează setările DDNS"), true).clicked() {
+        let token = ddns_token.trim();
+        let domains = ddns_domains.trim();
+        app_config.ddns_token = if token.is_empty() {
+            None
+        } else {
+            Some(token.to_string())
+        };
+        app_config.ddns_domains = if domains.is_empty() {
+            None
+        } else {
+            Some(domains.to_string())
+        };
+        let parsed_ok = !domains.is_empty() && !crate::ddns::parse_domains(domains).is_empty();
+        match app_config.save(config_path) {
+            Ok(()) => {
+                *ddns_status = Some(
+                    if token.is_empty() && domains.is_empty() {
+                        "DDNS dezactivat (setările au fost șterse).".to_string()
+                    } else if !parsed_ok {
+                        "Salvat, dar subdomeniul e invalid — verifică numele (doar litere, cifre, \"-\", \"_\")."
+                            .to_string()
+                    } else if token.is_empty() {
+                        "Salvat, dar lipsește tokenul DuckDNS.".to_string()
+                    } else {
+                        "Salvat. Panoul actualizează DuckDNS automat; confirmarea apare în consola serverului ([Community] DDNS actualizat)."
+                            .to_string()
+                    },
+                );
+            }
+            Err(err) => {
+                *ddns_status = Some(format!("Salvarea a eșuat: {err}"));
+            }
+        }
+    }
+    if let Some(status) = ddns_status.as_deref() {
+        ui.label(RichText::new(status).small().color(theme::TEXT_DIM));
     }
     ui.add_space(8.0);
 

@@ -37,12 +37,12 @@ keeps one stable hostname current for you — players save it once:
    (DuckDNS is free forever with no periodic confirmation. No-IP's
    free tier deletes hostnames not confirmed every 30 days — IP
    updates do not count as confirmation — so it is not recommended.)
-2. On the host panel set before launching:
-
-   ```sh
-   export AETHER_DUCKDNS_TOKEN=<your token>
-   export AETHER_DUCKDNS_DOMAINS=gameserver
-   ```
+2. In the panel, open a server's **Comunitate** tab, fill in the
+   DuckDNS token + subdomain under "Subdomeniu DDNS (DuckDNS)", then
+   **Salvează setările DDNS** (persisted in `config.toml`, applied
+   within seconds, no restart). Setting the environment variables
+   `AETHER_DUCKDNS_TOKEN` / `AETHER_DUCKDNS_DOMAINS` before launching
+   the panel works too and overrides the saved values.
 
 The panel then auto-updates the AAAA record with its public IPv6 and
 the A record with the router-mapped IPv4 when one exists (when

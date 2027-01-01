@@ -30,12 +30,38 @@ pub struct DdnsConfig {
 
 /// The DuckDNS config from the environment, when both variables are set.
 pub fn config_from_env() -> Option<DdnsConfig> {
-    let token = std::env::var("AETHER_DUCKDNS_TOKEN").ok()?.trim().to_string();
-    if token.is_empty() {
-        return None;
-    }
-    let raw = std::env::var("AETHER_DUCKDNS_DOMAINS").ok()?;
-    let domains = parse_domains(&raw);
+    config_from_parts(
+        std::env::var("AETHER_DUCKDNS_TOKEN").ok().as_deref(),
+        std::env::var("AETHER_DUCKDNS_DOMAINS").ok().as_deref(),
+        None,
+        None,
+    )
+}
+
+/// The effective DuckDNS config: environment variables win, then the
+/// persisted panel settings (`config.toml`, edited in the Community tab).
+pub fn effective_config(
+    file_token: Option<&str>,
+    file_domains: Option<&str>,
+) -> Option<DdnsConfig> {
+    config_from_parts(
+        std::env::var("AETHER_DUCKDNS_TOKEN").ok().as_deref(),
+        std::env::var("AETHER_DUCKDNS_DOMAINS").ok().as_deref(),
+        file_token,
+        file_domains,
+    )
+}
+
+fn config_from_parts(
+    env_token: Option<&str>,
+    env_domains: Option<&str>,
+    file_token: Option<&str>,
+    file_domains: Option<&str>,
+) -> Option<DdnsConfig> {
+    let present = |value: Option<&str>| value.map(str::trim).filter(|v| !v.is_empty());
+    let token = present(env_token).or_else(|| present(file_token))?.to_string();
+    let raw = present(env_domains).or_else(|| present(file_domains))?;
+    let domains = parse_domains(raw);
     if domains.is_empty() {
         return None;
     }
@@ -160,6 +186,26 @@ mod tests {
         );
         assert!(parse_domains("").is_empty());
         assert!(parse_domains("duckdns.org").is_empty());
+    }
+
+    #[test]
+    fn env_wins_over_persisted_settings() {
+        // Persisted only.
+        let from_file = config_from_parts(None, None, Some("filetok"), Some("filesrv")).unwrap();
+        assert_eq!(from_file.token, "filetok");
+        assert_eq!(from_file.domains[0].1, "filesrv.duckdns.org");
+        // Environment overrides each half independently.
+        let mixed = config_from_parts(Some("envtok"), None, Some("filetok"), Some("filesrv"))
+            .unwrap();
+        assert_eq!(mixed.token, "envtok");
+        assert_eq!(mixed.domains[0].1, "filesrv.duckdns.org");
+        // Empty env values fall back to the persisted ones.
+        let fallback =
+            config_from_parts(Some("  "), Some(""), Some("filetok"), Some("filesrv")).unwrap();
+        assert_eq!(fallback.token, "filetok");
+        // Nothing anywhere: no config.
+        assert_eq!(config_from_parts(None, None, None, None), None);
+        assert_eq!(config_from_parts(Some("tok"), None, None, None), None);
     }
 
     #[test]

@@ -250,6 +250,10 @@ pub struct AetherApp {
     pub update_error: Option<String>,
     /// New binary installed: the app restarts on the next logic pass.
     update_ready: Option<String>,
+    /// DuckDNS form buffers (Community tab), persisted in config.toml.
+    pub ddns_token_text: String,
+    pub ddns_domains_text: String,
+    pub ddns_status: Option<String>,
 }
 
 impl AetherApp {
@@ -283,6 +287,9 @@ impl AetherApp {
         }
         let selected = servers.first().map(|server| server.id.clone());
 
+        let ddns_token_text = app_config.ddns_token.clone().unwrap_or_default();
+        let ddns_domains_text = app_config.ddns_domains.clone().unwrap_or_default();
+
         Self {
             paths,
             app_config,
@@ -314,6 +321,9 @@ impl AetherApp {
             update_progress: None,
             update_error: None,
             update_ready: None,
+            ddns_token_text,
+            ddns_domains_text,
+            ddns_status: None,
         }
     }
 
