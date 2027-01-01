@@ -24,6 +24,8 @@ pub fn show(
     relay_public: &mut String,
     playit_secret: &mut String,
     playit_address: &mut String,
+    tunnel_enabled: &mut bool,
+    tunnel_relays: &mut String,
     app_config: &mut crate::config::AppConfig,
     config_path: &std::path::Path,
 ) {
@@ -296,6 +298,44 @@ pub fn show(
                 Err(err) => {
                     *ddns_status = Some(format!("Salvarea a eșuat: {err}"));
                 }
+            }
+        }
+    }
+    ui.label(
+        RichText::new("Tunnel gratuit AetherPanel (implicit pornit): panoul se conectează singur la relay-urile oficiale ale proiectului și primește o adresă fixă proprie, fără cont și fără configurare. Debifează dacă nu-l dorești.")
+            .small()
+            .color(theme::TEXT_DIM),
+    );
+    ui.checkbox(tunnel_enabled, RichText::new("Tunnel gratuit AetherPanel pornit").color(theme::TEXT));
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Relay-uri proprii (opțional, separate prin virgulă):").color(theme::TEXT));
+        ui.add(egui::TextEdit::singleline(tunnel_relays).desired_width(340.0));
+        ui.label(
+            RichText::new("(host:port-tunel, ex. relay.domeniul-tău.ro:7000 — gol înseamnă relay-urile implicite)")
+                .small()
+                .color(theme::TEXT_DIM),
+        );
+    });
+    if theme::small_primary_button(ui, RichText::new("Salvează setările tunnel"), true).clicked() {
+        app_config.tunnel_enabled = Some(*tunnel_enabled);
+        app_config.tunnel_relays = tunnel_relays
+            .split(',')
+            .map(|part| part.trim().to_string())
+            .filter(|part| !part.is_empty())
+            .collect();
+        match app_config.save(config_path) {
+            Ok(()) => {
+                *ddns_status = Some(
+                    if *tunnel_enabled {
+                        "Salvat. Panoul se conectează singur la tunnelul gratuit; adresa fixă proprie apare în adresele publicate ale serverului, etichetată \"panel tunnel\"."
+                            .to_string()
+                    } else {
+                        "Salvat. Tunnelul gratuit AetherPanel este dezactivat.".to_string()
+                    },
+                );
+            }
+            Err(err) => {
+                *ddns_status = Some(format!("Salvarea a eșuat: {err}"));
             }
         }
     }

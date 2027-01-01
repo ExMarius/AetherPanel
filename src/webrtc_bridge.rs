@@ -255,6 +255,9 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
     if STARTED.set(()).is_err() {
         return;
     }
+    // Stable per-install identity used by the free panel tunnel
+    // service to allocate this panel's fixed public port.
+    let tunnel_identity = identity.pubkey.clone();
     // Background router port mapping: asks the home router (PCP, then
     // NAT-PMP, then UPnP) to forward each listed server's Minecraft port,
     // so players connect directly like a port-forwarded server instead of
@@ -499,6 +502,14 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                 tokio::task::AbortHandle,
                 std::sync::Arc<std::sync::Mutex<Vec<String>>>,
             )> = None;
+            let mut tunnel_task: Option<(
+                String,
+                tokio::task::AbortHandle,
+                std::sync::Arc<std::sync::atomic::AtomicUsize>,
+                std::sync::Arc<std::sync::Mutex<Option<u16>>>,
+            )> = None;
+            let mut tunnel_idx: usize = 0;
+            let mut tunnel_wait: u32 = 0;
             loop {
                 // Re-read the persisted panel settings every cycle so edits
                 // saved in the Community tab apply without a restart.
@@ -613,10 +624,17 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                                 token: settings.token.clone(),
                                 public_port: settings.public_port,
                                 local_port: ddns_port,
+                                auto_identity: None,
                             };
                             let counter = established.clone();
                             let handle =
-                                tokio::spawn(crate::static_relay::run_client(client, counter));
+                                let assigned_slot =
+                                    std::sync::Arc::new(std::sync::Mutex::new(None));
+                                tokio::spawn(crate::static_relay::run_client(
+                                    client,
+                                    counter,
+                                    assigned_slot,
+                                ));
                             relay_task = Some((key, handle.abort_handle(), established));
                         }
                         let established = &relay_task.as_ref().unwrap().2;
@@ -690,6 +708,107 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                         Vec::new()
                     }
                 };
+                // Free AetherPanel tunnel service (owner-operated
+                // relays, zero configuration): the relay allocates
+                // this panel identity a stable public port. Enabled
+                // by default; rotates through the configured relay
+                // endpoints when one stays unreachable.
+                let tunnel_addr: Option<String> = {
+                    let config_path = crate::config::AppPaths::discover().config_file;
+                    let persisted = crate::config::AppConfig::load(&config_path);
+                    let enabled = persisted.tunnel_enabled.unwrap_or(true);
+                    let endpoints: Vec<String> = if persisted.tunnel_relays.is_empty() {
+                        crate::static_relay::DEFAULT_RELAYS
+                            .iter()
+                            .map(|endpoint| endpoint.to_string())
+                            .collect()
+                    } else {
+                        persisted.tunnel_relays.clone()
+                    };
+                    if !enabled || endpoints.is_empty() {
+                        if let Some((_, handle, _, _)) = tunnel_task.take() {
+                            handle.abort();
+                        }
+                        tunnel_idx = 0;
+                        tunnel_wait = 0;
+                        None
+                    } else {
+                        if tunnel_idx >= endpoints.len() {
+                            tunnel_idx = 0;
+                        }
+                        let endpoint = endpoints[tunnel_idx].clone();
+                        match crate::static_relay::parse_endpoint(&endpoint) {
+                            None => {
+                                if let Some((_, handle, _, _)) = tunnel_task.take() {
+                                    handle.abort();
+                                }
+                                if endpoints.len() > 1 {
+                                    tunnel_idx = (tunnel_idx + 1) % endpoints.len();
+                                }
+                                None
+                            }
+                            Some((host, tunnel_port)) => {
+                                let key = format!(
+                                    "paneltunnel|{host}|{tunnel_port}|{tunnel_identity}|{ddns_port}"
+                                );
+                                let needs_spawn = tunnel_task
+                                    .as_ref()
+                                    .map(|(current_key, _, _, _)| current_key != &key)
+                                    .unwrap_or(true);
+                                if needs_spawn {
+                                    if let Some((_, handle, _, _)) = tunnel_task.take() {
+                                        handle.abort();
+                                    }
+                                    tunnel_wait = 0;
+                                    let established = std::sync::Arc::new(
+                                        std::sync::atomic::AtomicUsize::new(0),
+                                    );
+                                    let assigned =
+                                        std::sync::Arc::new(std::sync::Mutex::new(None));
+                                    let client = crate::static_relay::ClientConfig {
+                                        host: host.clone(),
+                                        tunnel_port,
+                                        token: String::new(),
+                                        public_port: 0,
+                                        local_port: ddns_port,
+                                        auto_identity: Some(tunnel_identity.clone()),
+                                    };
+                                    let counter = established.clone();
+                                    let assigned2 = assigned.clone();
+                                    let handle = tokio::spawn(
+                                        crate::static_relay::run_client(client, counter, assigned2),
+                                    );
+                                    tunnel_task =
+                                        Some((key, handle.abort_handle(), established, assigned));
+                                }
+                                let established_now = tunnel_task
+                                    .as_ref()
+                                    .map(|(_, _, established, _)| {
+                                        established.load(std::sync::atomic::Ordering::Relaxed)
+                                    })
+                                    .unwrap_or(0);
+                                let assigned_now = tunnel_task
+                                    .as_ref()
+                                    .and_then(|(_, _, _, assigned)| *assigned.lock().unwrap());
+                                if established_now > 0 {
+                                    tunnel_wait = 0;
+                                    assigned_now
+                                        .map(|port| crate::static_relay::display_address(&host, port))
+                                } else {
+                                    tunnel_wait += 1;
+                                    if tunnel_wait > 6 && endpoints.len() > 1 {
+                                        tunnel_idx = (tunnel_idx + 1) % endpoints.len();
+                                        tunnel_wait = 0;
+                                        if let Some((_, handle, _, _)) = tunnel_task.take() {
+                                            handle.abort();
+                                        }
+                                    }
+                                    None
+                                }
+                            }
+                        }
+                    }
+                };
                 let curr: std::collections::HashMap<String, crate::vanilla_announce::ServerAddresses> = base
                     .into_iter()
                     .map(|(session, label, mut addresses)| {
@@ -706,6 +825,11 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                         if target_ports.get(&session).copied() == Some(ddns_port) {
                             for addr in playit_addrs.iter().rev() {
                                 addresses.insert(0, (addr.clone(), "playit relay".to_string()));
+                            }
+                        }
+                        if let Some(addr) = &tunnel_addr {
+                            if target_ports.get(&session).copied() == Some(ddns_port) {
+                                addresses.insert(0, (addr.clone(), "panel tunnel".to_string()));
                             }
                         }
                         if let Some(resolved) = &ddns {

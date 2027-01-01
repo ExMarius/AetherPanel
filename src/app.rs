@@ -266,6 +266,9 @@ pub struct AetherApp {
     /// playit.gg form buffers (Community tab).
     pub playit_secret_text: String,
     pub playit_address_text: String,
+    /// Free panel-tunnel service form buffers (Community tab).
+    pub tunnel_enabled: bool,
+    pub tunnel_relays_text: String,
 }
 
 impl AetherApp {
@@ -316,6 +319,8 @@ impl AetherApp {
             .unwrap_or_default();
         let playit_secret_text = app_config.playit_secret_key.clone().unwrap_or_default();
         let playit_address_text = app_config.playit_address.clone().unwrap_or_default();
+        let tunnel_enabled = app_config.tunnel_enabled.unwrap_or(true);
+        let tunnel_relays_text = app_config.tunnel_relays.join(", ");
 
         Self {
             paths,
@@ -360,6 +365,8 @@ impl AetherApp {
             relay_public_text,
             playit_secret_text,
             playit_address_text,
+            tunnel_enabled,
+            tunnel_relays_text,
         }
     }
 

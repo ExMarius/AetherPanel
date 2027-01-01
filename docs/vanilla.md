@@ -149,6 +149,53 @@ owner-VPS relay above. Environment equivalents:
 `AETHER_PLAYIT_AGENT` to use an agent binary you installed yourself
 instead of the panel-downloaded one.
 
+## AetherPanel tunnel service (free for every panel user)
+
+The panel ships with a free tunnel service so anyone using
+AetherPanel gets a fixed player address with zero configuration —
+no account, no VPS, no domain on the user's side. The project owner
+operates the relay servers; member panels connect outbound (CGNAT
+proof) presenting their stable panel identity, and the relay
+allocates each identity a stable public port from a configured
+range. The address (`<relay-host>:<allocated-port>`) is published
+automatically, labelled `panel tunnel`, and survives restarts on
+both sides.
+
+**Owner setup:**
+
+1. Run the relay on any cheap VPS with a static IP (or a DDNS name
+   pointing at it), with a `[service]` section in `relay.toml`
+   (`listen`/`bind` as usual, `members` may be empty):
+
+   ```toml
+   listen = "0.0.0.0:7000"
+   bind = "0.0.0.0"
+   members = []
+
+   [service]
+   enabled = true
+   start = 40000
+   count = 1000
+   ```
+
+   Open the tunnel port and the whole public range in the firewall,
+   then `./aetherpanel --static-relay-server relay.toml`.
+2. Point the shipped panels at your relays: set `DEFAULT_RELAYS` in
+   `src/static_relay.rs` to your relay endpoints (`host:7000`, one
+   per line in the array) before building releases. Users can
+   override the list any time in the Comunitate tab (`tunnel_relays`
+   in `config.toml`); multiple endpoints rotate automatically when
+   one is unreachable.
+
+**Users:** nothing to do — the service is on by default. The
+Comunitate tab can turn it off or point it at different relays.
+One tunnel forwards to the panel's first listed server port, like
+the member relay. Abuse note: the service accepts any panel
+identity by design (it is a free community service); the owner
+controls exposure via the range size and can disable `[service]`
+without affecting static members. e4mc remains the automatic
+fallback when no relay is reachable.
+
 ## What vanilla players give up vs. the old mod
 
 Structural, not bugs — vanilla Minecraft only speaks plain TCP to an

@@ -94,6 +94,13 @@ pub struct AppConfig {
     pub playit_secret_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playit_address: Option<String>,
+    /// Free AetherPanel tunnel service (owner-operated relays):
+    /// enabled by default; `tunnel_relays` overrides the compiled-in
+    /// relay endpoints (`host:tunnel-port` entries).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tunnel_relays: Vec<String>,
 }
 
 impl AppConfig {
