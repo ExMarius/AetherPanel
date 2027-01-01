@@ -26,7 +26,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex, MutexGuard, OnceLock,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -1273,6 +1273,21 @@ async fn open_bridge(
         let _ = end.send("unexpected data channel".to_string());
         return;
     }
+    // The message handler MUST be registered before anything else here.
+    // webrtc-rs drops data-channel messages that arrive while no handler is
+    // set (its do_message simply discards them), and the player starts
+    // sending the moment the channel opens — on a loaded Windows host the
+    // local TCP connect below routinely took longer than that, so the
+    // player's handshake was silently discarded and the login timed out
+    // after 30 s, every time. Registering first queues the early frames in
+    // the bounded channel until the writer task below starts.
+    let (inbound_tx, mut inbound_rx) = mpsc::channel::<Vec<u8>>(CHANNEL_QUEUE);
+    channel.on_message(Box::new(move |message: DataChannelMessage| {
+        let tx = inbound_tx.clone();
+        Box::pin(async move {
+            let _ = tx.send(message.data.to_vec()).await;
+        })
+    }));
     let tcp = match tokio::time::timeout(LOCAL_CONNECT_TIMEOUT, TcpStream::connect(("127.0.0.1", port))).await {
         Ok(Ok(tcp)) => tcp,
         _ => {
@@ -1298,17 +1313,12 @@ async fn open_bridge(
 
     // Each direction counts once it has finished. The session ends when both have.
     let finished = Arc::new(AtomicUsize::new(0));
-    let (inbound_tx, mut inbound_rx) = mpsc::channel::<Vec<u8>>(CHANNEL_QUEUE);
-    channel.on_message(Box::new(move |message: DataChannelMessage| {
-        let tx = inbound_tx.clone();
-        Box::pin(async move {
-            let _ = tx.send(message.data.to_vec()).await;
-        })
-    }));
 
     let inbound_end = end.clone();
     let inbound_activity = activity.clone();
     let inbound_finished = finished.clone();
+    let inbound_console_id = server_id_for(listing);
+    let inbound_first = Arc::new(AtomicBool::new(true));
     let inbound = tokio::spawn(async move {
         loop {
             let Some(frame) = inbound_rx.recv().await else {
@@ -1325,6 +1335,14 @@ async fn open_bridge(
             };
             match kind {
                 KIND_DATA => {
+                    if !payload.is_empty()
+                        && inbound_first.swap(false, Ordering::SeqCst)
+                    {
+                        console_log(
+                            &inbound_console_id,
+                            "[Community] Receiving game data from the player.",
+                        );
+                    }
                     if writer.write_all(payload).await.is_err() {
                         let _ = inbound_end.send("the local server closed the connection".to_string());
                         return;
@@ -1350,6 +1368,8 @@ async fn open_bridge(
     let outbound_activity = activity.clone();
     let outbound_channel = channel.clone();
     let outbound_finished = finished.clone();
+    let outbound_console_id = server_id_for(listing);
+    let outbound_first = Arc::new(AtomicBool::new(true));
     let outbound = tokio::spawn(async move {
         let mut buffer = vec![0u8; TCP_CHUNK_BYTES + 1];
         loop {
@@ -1371,6 +1391,12 @@ async fn open_bridge(
                 return;
             }
             buffer[0] = KIND_DATA;
+            if outbound_first.swap(false, Ordering::SeqCst) {
+                console_log(
+                    &outbound_console_id,
+                    "[Community] Forwarding server data to the player.",
+                );
+            }
             touch(&outbound_activity);
             if outbound_channel
                 .send(&Bytes::copy_from_slice(&buffer[..read + 1]))

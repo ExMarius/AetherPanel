@@ -17,9 +17,12 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** Adapts one reliable ordered WebRTC data channel to one blocking TCP socket. */
 final class DataChannelBridge implements AutoCloseable {
+    private static final Logger LOGGER = LoggerFactory.getLogger(DataChannelBridge.class);
     private static final byte DATA = 0;
     private static final byte EOF = 1;
     private static final byte CLOSE = 2;
@@ -30,6 +33,8 @@ final class DataChannelBridge implements AutoCloseable {
     private final Object writeLock = new Object();
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean eofSent = new AtomicBoolean();
+    private final AtomicBoolean firstSendLogged = new AtomicBoolean();
+    private final AtomicBoolean firstReceiveLogged = new AtomicBoolean();
     private final CompletableFuture<Void> open = new CompletableFuture<>();
     private final ExecutorService io = Executors.newCachedThreadPool(runnable -> {
         Thread thread = new Thread(runnable, "aether-minecraft-bridge");
@@ -115,6 +120,9 @@ final class DataChannelBridge implements AutoCloseable {
             while (!closed.get() && (count = input.read(buffer)) >= 0) {
                 if (count > 0) {
                     output.write(buffer, 0, count);
+                    if (firstSendLogged.compareAndSet(false, true)) {
+                        LOGGER.info("Sending game bytes to the host (first chunk: " + count + " bytes)");
+                    }
                 }
             }
             output.close();
@@ -168,6 +176,9 @@ final class DataChannelBridge implements AutoCloseable {
         }
         byte[] payload = Arrays.copyOfRange(message, 1, message.length);
         if (payload.length > 0) {
+            if (firstReceiveLogged.compareAndSet(false, true)) {
+                LOGGER.info("Received game bytes from the host (first chunk: " + payload.length + " bytes)");
+            }
             incoming.offer(payload);
         }
     }
