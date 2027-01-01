@@ -58,9 +58,15 @@ fn config_from_parts(
     file_token: Option<&str>,
     file_domains: Option<&str>,
 ) -> Option<DdnsConfig> {
-    let present = |value: Option<&str>| value.map(str::trim).filter(|v| !v.is_empty());
-    let token = present(env_token).or_else(|| present(file_token))?.to_string();
-    let raw = present(env_domains).or_else(|| present(file_domains))?;
+    fn first_present<'a>(values: [Option<&'a str>; 2]) -> Option<&'a str> {
+        values
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|v| !v.is_empty())
+    }
+    let token = first_present([env_token, file_token])?.to_string();
+    let raw = first_present([env_domains, file_domains])?;
     let domains = parse_domains(raw);
     if domains.is_empty() {
         return None;
