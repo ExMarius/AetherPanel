@@ -524,11 +524,12 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                         (session, entry)
                     })
                     .collect();
-                // With a public webhook, make sure each listed server has an
-                // e4mc tunnel (and thus a mod-free address) even before the
-                // first mod player joins through it.
+                // Every listed server gets an e4mc tunnel (and thus a
+                // universal mod-free address) even before anyone joins:
+                // the client mod is abandoned, the vanilla address is the
+                // primary join path now. AETHER_E4MC=off still opts out.
                 e4mc_ensured.retain(|session| curr.contains_key(session));
-                if webhook.is_some() && crate::e4mc::enabled() {
+                if crate::e4mc::enabled() {
                     for session in curr.keys() {
                         if !e4mc_ensured.insert(session.clone()) {
                             continue;
@@ -570,6 +571,14 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                             tracing::warn!("[vanilla] Discord announcement failed: {err:#}");
                         }
                     }
+                }
+                if let Err(err) = crate::vanilla_announce::write_addresses_file(
+                    std::path::Path::new(".aetherpanel/vanilla-addresses.txt"),
+                    &curr,
+                )
+                .await
+                {
+                    tracing::warn!("[vanilla] cannot write the addresses file: {err:#}");
                 }
                 prev = curr;
                 tokio::time::sleep(Duration::from_secs(10)).await;

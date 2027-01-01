@@ -1,5 +1,9 @@
 # Cloudflare quick tunnel (automatic, no account/VPS)
 
+> Legacy path: this leg needs the (now abandoned, no longer shipped)
+> client mod to speak WebSocket. Vanilla joining does not use it —
+> see [vanilla.md](vanilla.md). Kept in the panel, dormant.
+
 For hosts behind CGNAT who have no VPS to spare: the panel can expose each
 listed server through a Cloudflare **quick tunnel**
 (`cloudflared tunnel --url http://127.0.0.1:<port>`) and hand joining

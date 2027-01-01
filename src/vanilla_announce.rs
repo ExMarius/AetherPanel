@@ -129,6 +129,60 @@ pub fn format_message(announcement: &Announcement) -> String {
     }
 }
 
+/// Renders the shareable plain-text address list for one snapshot:
+/// one `label: addr1, addr2` line per reachable server, sorted.
+pub fn format_addresses_file(snapshot: &HashMap<String, ServerAddresses>) -> String {
+    let mut rows: Vec<String> = snapshot
+        .values()
+        .filter(|server| !server.addresses.is_empty())
+        .map(|server| {
+            format!(
+                "{}: {}",
+                sanitize(&server.label),
+                server
+                    .addresses
+                    .iter()
+                    .map(|address| sanitize(address))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+        .collect();
+    rows.sort();
+    let mut out = String::from(
+        "# AetherPanel - vanilla join addresses (no mod needed)\n\
+         # In Minecraft: Multiplayer -> Add Server, paste an address.\n",
+    );
+    if rows.is_empty() {
+        out.push_str("# (no online server addresses yet)\n");
+    } else {
+        for row in rows {
+            out.push_str(&row);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Writes the current address list so the host can copy/share it from
+/// disk even without Discord or the panel UI open.
+pub async fn write_addresses_file(
+    path: &std::path::Path,
+    snapshot: &HashMap<String, ServerAddresses>,
+) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+    }
+    tokio::fs::write(path, format_addresses_file(snapshot))
+        .await
+        .with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
+}
+
 /// Posts one announcement message to the Discord webhook.
 pub async fn post_discord(webhook: &str, content: &str) -> Result<()> {
     let body = json!({
@@ -234,6 +288,23 @@ mod tests {
             online: false,
         };
         assert_eq!(format_message(&offline), "🔴 **Alpha** went offline.");
+    }
+
+    #[test]
+    fn addresses_file_is_sorted_and_skips_offline() {
+        let snapshot = snapshot(vec![
+            server("s2", "Beta", &["5.6.7.8:25565"]),
+            server("s1", "Alpha", &[]),
+            server("s3", "Gamma", &["play.example.com", "[2001:db8::1]:25565"]),
+        ]);
+        let text = format_addresses_file(&snapshot);
+        assert!(text.contains("Beta: 5.6.7.8:25565\n"));
+        assert!(text.contains("Gamma: play.example.com, [2001:db8::1]:25565\n"));
+        assert!(!text.contains("Alpha"));
+        assert!(text.find("Beta") < text.find("Gamma"));
+
+        let empty = format_addresses_file(&snapshot(vec![]));
+        assert!(empty.contains("no online server addresses yet"));
     }
 
     #[tokio::test]
