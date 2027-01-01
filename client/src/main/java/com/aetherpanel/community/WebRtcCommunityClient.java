@@ -12,6 +12,7 @@ import net.minecraft.client.toast.SystemToast;
 import net.minecraft.text.Text;
 
 import java.io.IOException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.ArrayList;
 import java.util.Collections;
