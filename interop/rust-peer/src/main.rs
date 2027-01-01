@@ -217,6 +217,20 @@ async fn session_loop(
                         };
                         pc.add_ice_candidate(init).await?;
                     }
+                } else if signal.kind == "candidates" {
+                    if let Some(entries) = signal.value["candidates"].as_array() {
+                        for entry in entries {
+                            if let Some(candidate) = entry["candidate"].as_str() {
+                                let init = RTCIceCandidateInit {
+                                    candidate: candidate.to_string(),
+                                    sdp_mid: entry["sdpMid"].as_str().map(str::to_string),
+                                    sdp_mline_index: entry["sdpMLineIndex"].as_u64().map(|i| i as u16),
+                                    username_fragment: None,
+                                };
+                                pc.add_ice_candidate(init).await?;
+                            }
+                        }
+                    }
                 }
             }
             Some(state) = state_rx.recv() => {

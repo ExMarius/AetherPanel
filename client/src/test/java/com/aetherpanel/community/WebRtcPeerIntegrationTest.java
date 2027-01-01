@@ -73,6 +73,14 @@ class WebRtcPeerIntegrationTest {
                         remote.peer.setRemoteDescription(message.type(), message.sdp());
                     } else if ("candidate".equals(message.type())) {
                         remote.peer.addCandidate(message);
+                    } else if ("candidates".equals(message.type()) && message.candidates() != null) {
+                        for (NostrProtocol.Message.IceCandidate entry : message.candidates()) {
+                            remote.peer.addCandidate(NostrProtocol.Message.ice("candidate",
+                                    message.from(), message.to(), message.session(), entry.candidate(),
+                                    entry.sdpMid(),
+                                    entry.sdpMLineIndex() == null ? 0 : entry.sdpMLineIndex(),
+                                    entry.serverUrl()));
+                        }
                     }
                 } catch (RuntimeException e) {
                     failure.compareAndSet(null, e);

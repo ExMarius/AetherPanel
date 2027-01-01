@@ -350,6 +350,11 @@ class WebRtcInteropTest {
                     } else if ("candidate".equals(message.type()) && message.candidate() != null) {
                         connection.addIceCandidate(new RTCIceCandidate(message.sdpMid(),
                                 message.sdpMLineIndex(), message.candidate(), message.serverUrl()));
+                    } else if ("candidates".equals(message.type()) && message.candidates() != null) {
+                        for (NostrProtocol.Message.IceCandidate entry : message.candidates()) {
+                            connection.addIceCandidate(new RTCIceCandidate(entry.sdpMid(),
+                                    entry.sdpMLineIndex(), entry.candidate(), entry.serverUrl()));
+                        }
                     }
                 }
             } catch (InterruptedException ignored) {
