@@ -42,7 +42,7 @@ final class FallbackJoinConnection implements JoinConnection {
      *  applies while login is still early (few bytes moved); after that the
      *  leg is proven and unmonitored. Keeps a dead leg from hanging the
      *  game client until its own timeout: the join restarts on fallbacks. */
-    private static final long DIRECT_SILENCE_MS = 12_000;
+    private static final long DIRECT_SILENCE_MS = 9_000;
     private static final long DIRECT_PROVEN_BYTES = 64 * 1024;
 
     private final NostrProtocol.Identity identity;

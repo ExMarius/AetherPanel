@@ -39,6 +39,7 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
     private static boolean hostStarting;
     private static boolean joinInFlight;
     private static JoinConnection pendingJoin;
+    private static String pendingJoinKey;
     /** Attempts cancelled by a newer Join click; their completion stays quiet. */
     private static final Set<JoinConnection> cancelledJoins =
             Collections.newSetFromMap(new IdentityHashMap<>());
@@ -134,6 +135,15 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
             return;
         }
         final String key = server.hostKey() + ":" + server.id();
+        // Spam-proof: re-clicking Join for the server already connecting
+        // must not cancel the attempt in flight (users re-click exactly
+        // while negotiation is slow). Only a different server, or an
+        // already-finished attempt, supersedes.
+        synchronized (WebRtcCommunityClient.class) {
+            if (key.equals(pendingJoinKey) && pendingJoin != null && !pendingJoin.ready().isDone()) {
+                return;
+            }
+        }
         // A fresh click always wins: cancel any attempt still running (for this
         // or another server) instead of dead-ending on "already connecting".
         // The cancelled attempt's completion stays quiet (see cancelledJoins).
@@ -170,8 +180,8 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
     /**
      * Single funnel for every join failure: ready errors, fatal leg errors,
      * and post-connect teardown (a direct leg that died mid-login, reported
-     * through the error listener after ready already completed). Retries
-     * once automatically unless the join was cancelled/superseded, stopped
+     * through the error listener after ready already completed). Retries up
+     * to twice automatically unless the join was cancelled/superseded, stopped
      * manually, already retried, or failed for a reason retrying cannot fix
      * (host not listed / rate-limited).
      */
@@ -189,6 +199,7 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
             wasCancelled = cancelledJoins.remove(connection);
             if (pendingJoin == connection) {
                 pendingJoin = null;
+                pendingJoinKey = null;
                 joinInFlight = false;
             }
         }
@@ -196,11 +207,15 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
         connection.close();
         String message = rootMessage(error);
         boolean hopeless = message.contains("offline or not listed") || message.contains("too many requests");
-        boolean retry = !wasCancelled && !manualStop && !hopeless && attempt.get() == 0
-                && System.currentTimeMillis() - startedAt < 60_000;
+        boolean retry = !wasCancelled && !manualStop && !hopeless && attempt.get() < 2
+                && System.currentTimeMillis() - startedAt < 90_000;
         if (retry) {
+            // Back off between retries: a leg that just died mid-login often
+            // needs its NAT binding / TURN allocation to settle before a
+            // fresh attempt stands a fair chance.
+            long delayMs = attempt.get() == 0 ? 2_000 : 4_000;
             attempt.incrementAndGet();
-            CompletableFuture.delayedExecutor(1500, TimeUnit.MILLISECONDS).execute(() -> {
+            CompletableFuture.delayedExecutor(delayMs, TimeUnit.MILLISECONDS).execute(() -> {
                 synchronized (WebRtcCommunityClient.class) {
                     if (manualStop || joinInFlight || pendingJoin != null) {
                         return;
@@ -232,6 +247,7 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
                 selfRef.set(connection);
                 CONNECTIONS.put(key, connection);
                 pendingJoin = connection;
+                pendingJoinKey = key;
             } catch (IOException | RuntimeException e) {
                 joinInFlight = false;
                 lastError = "Could not connect to the community server: " + rootMessage(e);
@@ -245,6 +261,13 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
             if (error != null) {
                 onJoinFailure(error, connection, key, attempt, startedAt, minecraft, parent, server, directory);
                 return;
+            }
+            synchronized (WebRtcCommunityClient.class) {
+                if (pendingJoin == connection) {
+                    pendingJoin = null;
+                    pendingJoinKey = null;
+                    joinInFlight = false;
+                }
             }
             lastError = null;
             int localPort = port;
