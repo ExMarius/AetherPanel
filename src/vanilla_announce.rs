@@ -31,7 +31,10 @@ use serde_json::json;
 pub struct ServerAddresses {
     pub key: String,
     pub label: String,
-    pub addresses: Vec<String>,
+    /// (address, kind) pairs; kind is a short human label such as
+    /// "direct", "IPv6 direct", "our relay" or "e4mc relay", shown to
+    /// players so they can tell a direct connection from a relayed one.
+    pub addresses: Vec<(String, String)>,
 }
 
 /// One address change worth announcing (a server becoming reachable at a
@@ -39,7 +42,7 @@ pub struct ServerAddresses {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Announcement {
     pub label: String,
-    pub addresses: Vec<String>,
+    pub addresses: Vec<(String, String)>,
     pub online: bool,
 }
 
@@ -118,7 +121,7 @@ pub fn format_message(announcement: &Announcement) -> String {
         let addresses = announcement
             .addresses
             .iter()
-            .map(|address| format!("`{}`", sanitize(address)))
+            .map(|(address, kind)| format!("`{}` ({})", sanitize(address), sanitize(kind)))
             .collect::<Vec<_>>()
             .join("\n");
         format!(
@@ -142,7 +145,7 @@ pub fn format_addresses_file(snapshot: &HashMap<String, ServerAddresses>) -> Str
                 server
                     .addresses
                     .iter()
-                    .map(|address| sanitize(address))
+                    .map(|(address, kind)| format!("{} [{}]", sanitize(address), sanitize(kind)))
                     .collect::<Vec<_>>()
                     .join(", ")
             )
@@ -214,13 +217,20 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    fn server(key: &str, label: &str, addresses: &[&str]) -> (String, ServerAddresses) {
+    fn server(
+        key: &str,
+        label: &str,
+        addresses: &[(&str, &str)],
+    ) -> (String, ServerAddresses) {
         (
             key.to_string(),
             ServerAddresses {
                 key: key.to_string(),
                 label: label.to_string(),
-                addresses: addresses.iter().map(|a| a.to_string()).collect(),
+                addresses: addresses
+                    .iter()
+                    .map(|(address, kind)| (address.to_string(), kind.to_string()))
+                    .collect(),
             },
         )
     }
@@ -243,19 +253,26 @@ mod tests {
     #[test]
     fn diff_announces_appearances_changes_and_disappearances() {
         let empty = snapshot(vec![server("s1", "Alpha", &[])]);
-        let online = snapshot(vec![server("s1", "Alpha", &["1.2.3.4:25565"])]);
+        let online = snapshot(vec![server("s1", "Alpha", &[("1.2.3.4:25565", "direct")])]);
 
         // Address-less -> address: one online announcement with the new set.
         let changes = diff(&empty, &online);
         assert_eq!(changes.len(), 1);
         assert!(changes[0].online);
-        assert_eq!(changes[0].addresses, vec!["1.2.3.4:25565".to_string()]);
+        assert_eq!(
+            changes[0].addresses,
+            vec![("1.2.3.4:25565".to_string(), "direct".to_string())]
+        );
 
         // Unchanged: silent.
         assert!(diff(&online, &online).is_empty());
 
         // Address set changed (new relay port): announce the new set.
-        let moved = snapshot(vec![server("s1", "Alpha", &["1.2.3.4:25565", "5.6.7.8:21437"])]);
+        let moved = snapshot(vec![server(
+            "s1",
+            "Alpha",
+            &[("1.2.3.4:25565", "direct"), ("5.6.7.8:21437", "our relay")],
+        )]);
         let changes = diff(&online, &moved);
         assert_eq!(changes.len(), 1);
         assert!(changes[0].online);
@@ -274,13 +291,16 @@ mod tests {
     fn message_format_is_safe_and_readable() {
         let announcement = Announcement {
             label: "My `Server`".to_string(),
-            addresses: vec!["1.2.3.4:25565".to_string(), "[2001:db8::1]:25565".to_string()],
+            addresses: vec![
+                ("1.2.3.4:25565".to_string(), "direct".to_string()),
+                ("[2001:db8::1]:25565".to_string(), "IPv6 direct".to_string()),
+            ],
             online: true,
         };
         let text = format_message(&announcement);
         assert!(text.starts_with("🟢 **My  Server **"));
-        assert!(text.contains("`1.2.3.4:25565`"));
-        assert!(text.contains("`[2001:db8::1]:25565`"));
+        assert!(text.contains("`1.2.3.4:25565` (direct)"));
+        assert!(text.contains("`[2001:db8::1]:25565` (IPv6 direct)"));
 
         let offline = Announcement {
             label: "Alpha".to_string(),
@@ -293,13 +313,17 @@ mod tests {
     #[test]
     fn addresses_file_is_sorted_and_skips_offline() {
         let snap = snapshot(vec![
-            server("s2", "Beta", &["5.6.7.8:25565"]),
+            server("s2", "Beta", &[("5.6.7.8:25565", "direct")]),
             server("s1", "Alpha", &[]),
-            server("s3", "Gamma", &["play.example.com", "[2001:db8::1]:25565"]),
+            server(
+                "s3",
+                "Gamma",
+                &[("play.example.com", "direct"), ("[2001:db8::1]:25565", "IPv6 direct")],
+            ),
         ]);
         let text = format_addresses_file(&snap);
-        assert!(text.contains("Beta: 5.6.7.8:25565\n"));
-        assert!(text.contains("Gamma: play.example.com, [2001:db8::1]:25565\n"));
+        assert!(text.contains("Beta: 5.6.7.8:25565 [direct]\n"));
+        assert!(text.contains("Gamma: play.example.com [direct], [2001:db8::1]:25565 [IPv6 direct]\n"));
         assert!(!text.contains("Alpha"));
         assert!(text.find("Beta") < text.find("Gamma"));
 

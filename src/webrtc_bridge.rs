@@ -496,13 +496,16 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                         .map(|(session, (_, server_id))| {
                             let mut addresses = Vec::new();
                             if let Some((host, port)) = st.mapped_endpoints.get(session) {
-                                addresses.push(format!("{host}:{port}"));
+                                addresses.push((format!("{host}:{port}"), "direct".to_string()));
                             }
                             if let Some((host, port)) = st.ipv6_endpoints.get(session) {
-                                addresses.push(format!("[{host}]:{port}"));
+                                addresses.push((
+                                    format!("[{host}]:{port}"),
+                                    "IPv6 direct".to_string(),
+                                ));
                             }
                             if let Some((host, port)) = st.relay_endpoints.get(session) {
-                                addresses.push(format!("{host}:{port}"));
+                                addresses.push((format!("{host}:{port}"), "our relay".to_string()));
                             }
                             (session.clone(), server_id.clone(), addresses)
                         })
@@ -512,8 +515,8 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                     .into_iter()
                     .map(|(session, label, mut addresses)| {
                         if let Some(domain) = crate::e4mc::peek_domain(&session) {
-                            if !addresses.contains(&domain) {
-                                addresses.push(domain);
+                            if !addresses.iter().any(|(existing, _)| existing == &domain) {
+                                addresses.push((domain, "e4mc relay".to_string()));
                             }
                         }
                         let entry = crate::vanilla_announce::ServerAddresses {
@@ -556,7 +559,12 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                             &announcement.label,
                             &format!(
                                 "[Community] Vanilla join address(es): {}",
-                                announcement.addresses.join(", ")
+                                announcement
+                                .addresses
+                                .iter()
+                                .map(|(address, _)| address.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
                             ),
                         );
                     } else {
