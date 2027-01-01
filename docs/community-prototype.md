@@ -72,7 +72,7 @@ and Fabric API.
   semantics, like SVC itself); voice over e4mc still rides the reliable
   tunnel stream, so it remains the higher-latency bridge until the WebRTC
   upgrade lands. Admission ceilings
-  (128 sessions per server, 256 total) sit far above one host's real
+  (256 sessions per server, 512 total) sit far above one host's real
   capacity; what limits a busy host is its CPU, uplink, and the public
   relays. `AETHER_E4MC=off` on the host (or `-Daether.e4mc=off` on the
   client) disables the e4mc legs (game and voice).

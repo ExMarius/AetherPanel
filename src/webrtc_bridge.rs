@@ -85,12 +85,12 @@ const MAX_SEEN_EVENTS: usize = 2048;
 /// are admission ceilings, not capacity promises: what actually limits a
 /// busy host is its CPU/RAM, its uplink, and the public relays carrying the
 /// fallback streams, so they sit well above what one panel host serves.
-const MAX_SESSIONS: usize = 256;
-const MAX_SESSIONS_PER_SERVER: usize = 128;
+const MAX_SESSIONS: usize = 512;
+const MAX_SESSIONS_PER_SERVER: usize = 256;
 const MAX_OFFERS_PER_MINUTE: u32 = 20;
 const MAX_TRACKED_SENDERS: usize = 1024;
 /// Candidates may reach the panel before their offer. Only this many are kept.
-const MAX_PENDING_KEYS: usize = 64;
+const MAX_PENDING_KEYS: usize = 512;
 const MAX_PENDING_CANDIDATES: usize = 128;
 const MAX_FRAME_BYTES: usize = 64 * 1024;
 // Data-channel messages are capped at 1000 payload bytes on purpose. A
@@ -128,7 +128,7 @@ const DISCONNECTED_GRACE: Duration = Duration::from_secs(15);
 const STREAM_CHUNK: usize = 8192;
 const STREAM_WINDOW: usize = 128;
 const STREAM_RETRANSMIT: Duration = Duration::from_millis(2500);
-const MAX_STREAMS: usize = 128;
+const MAX_STREAMS: usize = 256;
 const WATCH_INTERVAL: Duration = Duration::from_secs(5);
 const LOCAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
