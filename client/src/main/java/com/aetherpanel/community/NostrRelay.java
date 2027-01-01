@@ -3,6 +3,8 @@ package com.aetherpanel.community;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -24,6 +26,7 @@ import java.util.function.Consumer;
 
 /** A small Nostr relay pool. No account, API key or external signaling service is required. */
 public final class NostrRelay implements AutoCloseable {
+    private static final Logger LOGGER = LoggerFactory.getLogger(NostrRelay.class);
     private static final List<String> DEFAULT_RELAYS = List.of(
             "wss://nos.lol", "wss://relay.primal.net", "wss://nostr.mom");
     private static final int MAX_PENDING_EVENTS = 256;
@@ -210,6 +213,8 @@ public final class NostrRelay implements AutoCloseable {
         private final ConcurrentLinkedQueue<String> outbox = new ConcurrentLinkedQueue<>();
         private final AtomicBoolean sending = new AtomicBoolean();
         private final AtomicBoolean reconnectScheduled = new AtomicBoolean();
+        // One warning per outage instead of one per reconnect attempt (every ~12s).
+        private final AtomicBoolean failureLogged = new AtomicBoolean();
         private volatile WebSocket socket;
         private volatile boolean connectionClosed;
         private StringBuilder fragmented = new StringBuilder();
@@ -235,8 +240,16 @@ public final class NostrRelay implements AutoCloseable {
                             return;
                         }
                         if (error != null) {
+                            if (failureLogged.compareAndSet(false, true)) {
+                                LOGGER.warn("Nostr relay unreachable: {} ({})", url, rootMessage(error));
+                            }
                             scheduleReconnect();
                             return;
+                        }
+                        if (failureLogged.compareAndSet(true, false)) {
+                            LOGGER.info("Nostr relay connected again: {}", url);
+                        } else {
+                            LOGGER.info("Nostr relay connected: {}", url);
                         }
                         reconnectScheduled.set(false);
                         sending.set(false);
@@ -333,6 +346,9 @@ public final class NostrRelay implements AutoCloseable {
         @Override
         public void onError(WebSocket webSocket, Throwable error) {
             socket = null;
+            if (failureLogged.compareAndSet(false, true)) {
+                LOGGER.warn("Nostr relay error: {} ({})", url, rootMessage(error));
+            }
             reportError("Nostr relay unavailable: " + url);
             scheduleReconnect();
         }
@@ -340,6 +356,7 @@ public final class NostrRelay implements AutoCloseable {
         @Override
         public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
             socket = null;
+            LOGGER.debug("Nostr relay closed: {} status={} {}", url, statusCode, reason);
             scheduleReconnect();
             return null;
         }
@@ -370,6 +387,15 @@ public final class NostrRelay implements AutoCloseable {
             }
             outbox.clear();
         }
+    }
+
+    private static String rootMessage(Throwable error) {
+        Throwable cause = error;
+        while (cause != null && cause.getCause() != null && cause.getCause() != cause) {
+            cause = cause.getCause();
+        }
+        String text = cause == null ? "unknown" : cause.getClass().getSimpleName() + ": " + cause.getMessage();
+        return text.length() > 160 ? text.substring(0, 160) : text;
     }
 
     private static final class DaemonThreadFactory implements ThreadFactory {

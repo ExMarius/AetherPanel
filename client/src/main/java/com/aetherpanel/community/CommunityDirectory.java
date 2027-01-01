@@ -16,6 +16,8 @@ final class CommunityDirectory implements AutoCloseable {
 
     private final NostrProtocol.Identity identity = NostrProtocol.newIdentity();
     private final Map<String, TimedEntry> entries = new ConcurrentHashMap<>();
+    // Announcement keys already logged, so a repeating host is logged once, not every 10s.
+    private final java.util.Set<String> loggedAnnouncements = ConcurrentHashMap.newKeySet();
     private final NostrRelay relay;
     private final Consumer<CommunityServer> serverListener;
     private final Consumer<NostrProtocol.Message> signalListener;
@@ -85,6 +87,7 @@ final class CommunityDirectory implements AutoCloseable {
         // One key per panel and server: a panel running several servers must not overwrite them.
         String key = message.from() + "\n" + message.session();
         if ("bye".equals(message.type())) {
+            loggedAnnouncements.remove(key);
             entries.computeIfPresent(key, (ignored, timed) ->
                     message.session() == null || timed.server().id().equals(message.session()) ? null : timed);
             return;
@@ -99,6 +102,9 @@ final class CommunityDirectory implements AutoCloseable {
                 message.from(), 0, now,
                 NostrProtocol.announcedStatus(event.content()));
         entries.put(key, new TimedEntry(server, now + ENTRY_TTL_MS));
+        if (loggedAnnouncements.add(key)) {
+            LOGGER.info("Discovered panel server \"{}\" (session {})", server.name(), server.id());
+        }
         serverListener.accept(server);
     }
 

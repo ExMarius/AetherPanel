@@ -10,6 +10,8 @@ import net.minecraft.client.network.ServerInfo;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.toast.SystemToast;
 import net.minecraft.text.Text;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.util.concurrent.CompletableFuture;
@@ -26,6 +28,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * Opt-in experimental in-mod WebRTC/Nostr transport.
  */
 public final class WebRtcCommunityClient implements ClientModInitializer {
+    private static final Logger LOGGER = LoggerFactory.getLogger(WebRtcCommunityClient.class);
     private static final long UI_POLL_INTERVAL_MS = 2_000L;
     private static final Map<String, JoinConnection> CONNECTIONS = new ConcurrentHashMap<>();
 
@@ -49,8 +52,15 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         if (!WebRtcPrototypeConfig.isEnabled()) {
+            // The normal release JAR ships disabled by default and used to fail
+            // silently: no entry in Multiplayer and nothing in the log. Say so.
+            LOGGER.warn("AetherPanel Community is DISABLED in this JAR build, so no panel "
+                    + "servers will appear in Multiplayer. Use the WebRTC test JAR, or launch "
+                    + "with -Daether.webrtc.enabled=true");
             return;
         }
+        LOGGER.info("AetherPanel Community enabled; panel servers appear in Multiplayer "
+                + "once discovery connects to the Nostr relays");
         client = MinecraftClient.getInstance();
         // No extra buttons anywhere: panel servers are rows in vanilla Multiplayer, and
         // "Open to LAN" publishes the world over WebRTC.
@@ -89,9 +99,11 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
                         refreshFromNetwork();
                     });
             status = "";
+            LOGGER.info("AetherPanel discovery started: {}", directory.relay().diagnostics());
         } catch (RuntimeException e) {
             status = "WebRTC discovery could not start: " + rootMessage(e);
             lastError = status;
+            LOGGER.warn("AetherPanel discovery could not start", e);
         }
         return directory;
     }
