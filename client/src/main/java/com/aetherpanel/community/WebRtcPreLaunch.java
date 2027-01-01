@@ -15,6 +15,11 @@ import net.fabricmc.loader.api.entrypoint.PreLaunchEntrypoint;
 public final class WebRtcPreLaunch implements PreLaunchEntrypoint {
     @Override
     public void onPreLaunch() {
+        // Must run before anything touches InetAddress: the JVM picks its
+        // address stack (and order) on first use, from these properties.
         System.setProperty("java.net.preferIPv4Stack", "true");
+        System.setProperty("java.net.preferIPv6Addresses", "false");
+        System.out.println("[AetherPanel] IPv4 preferred (java.net.preferIPv4Stack=true), "
+                + "set in preLaunch so relay connections avoid dead IPv6 routes");
     }
 }

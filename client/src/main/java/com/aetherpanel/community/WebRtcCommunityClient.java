@@ -99,7 +99,8 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
                         refreshFromNetwork();
                     });
             status = "";
-            LOGGER.info("AetherPanel discovery started: {}", directory.relay().diagnostics());
+            LOGGER.info("AetherPanel discovery started (preferIPv4Stack={}): {}",
+                    System.getProperty("java.net.preferIPv4Stack"), directory.relay().diagnostics());
         } catch (RuntimeException e) {
             status = "WebRTC discovery could not start: " + rootMessage(e);
             lastError = status;
