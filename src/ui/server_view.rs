@@ -221,6 +221,9 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
                 &mut app.ddns_token_text,
                 &mut app.ddns_domains_text,
                 &mut app.ddns_status,
+                &mut app.cf_token_text,
+                &mut app.cf_zone_text,
+                &mut app.cf_domain_text,
                 &mut app.app_config,
                 &app.paths.config_file,
             );

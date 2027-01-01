@@ -254,6 +254,10 @@ pub struct AetherApp {
     pub ddns_token_text: String,
     pub ddns_domains_text: String,
     pub ddns_status: Option<String>,
+    /// Owner-operated Cloudflare DDNS form buffers (Community tab).
+    pub cf_token_text: String,
+    pub cf_zone_text: String,
+    pub cf_domain_text: String,
 }
 
 impl AetherApp {
@@ -289,6 +293,9 @@ impl AetherApp {
 
         let ddns_token_text = app_config.ddns_token.clone().unwrap_or_default();
         let ddns_domains_text = app_config.ddns_domains.clone().unwrap_or_default();
+        let cf_token_text = app_config.cf_token.clone().unwrap_or_default();
+        let cf_zone_text = app_config.cf_zone_id.clone().unwrap_or_default();
+        let cf_domain_text = app_config.cf_domain.clone().unwrap_or_default();
 
         Self {
             paths,
@@ -324,6 +331,9 @@ impl AetherApp {
             ddns_token_text,
             ddns_domains_text,
             ddns_status: None,
+            cf_token_text,
+            cf_zone_text,
+            cf_domain_text,
         }
     }
 

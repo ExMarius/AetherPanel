@@ -69,6 +69,15 @@ pub struct AppConfig {
     /// overrides this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ddns_domains: Option<String>,
+    /// Owner-operated Cloudflare DDNS (one zone for the whole
+    /// community; members only add their subdomain label above).
+    /// Env vars override these (see ddns.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cf_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cf_zone_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cf_domain: Option<String>,
 }
 
 impl AppConfig {

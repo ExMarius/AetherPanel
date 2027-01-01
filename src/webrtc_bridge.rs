@@ -488,17 +488,20 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
             let mut prev: std::collections::HashMap<String, crate::vanilla_announce::ServerAddresses> =
                 std::collections::HashMap::new();
             let mut e4mc_ensured: std::collections::HashSet<String> = std::collections::HashSet::new();
-            let mut last_ddns: Option<(Option<String>, Option<String>)> = None;
+            let mut last_ddns: Option<(Option<String>, Option<String>, u16)> = None;
             loop {
                 // Re-read the persisted panel settings every cycle so edits
                 // saved in the Community tab apply without a restart.
                 let ddns = {
                     let config_path = crate::config::AppPaths::discover().config_file;
                     let persisted = crate::config::AppConfig::load(&config_path);
-                    crate::ddns::effective_config(
-                        persisted.ddns_token.as_deref(),
-                        persisted.ddns_domains.as_deref(),
-                    )
+                    crate::ddns::resolve(crate::ddns::FileSettings {
+                        duck_token: persisted.ddns_token.as_deref(),
+                        duck_domains: persisted.ddns_domains.as_deref(),
+                        cf_token: persisted.cf_token.as_deref(),
+                        cf_zone: persisted.cf_zone_id.as_deref(),
+                        cf_domain: persisted.cf_domain.as_deref(),
+                    })
                 };
                 let base: Vec<(String, String, Vec<(String, String)>)> = {
                     let st = state();
@@ -545,6 +548,14 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                             None
                         }
                     });
+                let ddns_port: u16 = {
+                    let st = state();
+                    st.targets
+                        .values()
+                        .next()
+                        .map(|(port, _)| *port)
+                        .unwrap_or(25565)
+                };
                 let curr: std::collections::HashMap<String, crate::vanilla_announce::ServerAddresses> = base
                     .into_iter()
                     .map(|(session, label, mut addresses)| {
@@ -553,12 +564,12 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                                 addresses.push((domain, "e4mc relay".to_string()));
                             }
                         }
-                        if let Some(cfg) = &ddns {
+                        if let Some(resolved) = &ddns {
                             let reachable = addresses
                                 .iter()
                                 .any(|(_, kind)| kind.as_str() == "direct" || kind.as_str() == "IPv6 direct");
                             if reachable {
-                                for (_, host) in cfg.domains.iter().rev() {
+                                for host in resolved.hostnames.iter().rev() {
                                     addresses.insert(0, (host.clone(), "DDNS direct".to_string()));
                                 }
                             }
@@ -624,20 +635,30 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                         }
                     }
                 }
-                if let Some(cfg) = &ddns {
+                if let Some(resolved) = &ddns {
                     let current = (
                         ddns_ipv4.map(|ip| ip.to_string()),
                         ddns_ipv6.map(|ip| ip.to_string()),
+                        ddns_port,
                     );
                     if (current.0.is_some() || current.1.is_some())
                         && last_ddns.as_ref() != Some(&current)
                     {
-                        match crate::ddns::update(cfg, ddns_ipv4, ddns_ipv6).await {
+                        match crate::ddns::update_resolved(
+                            &resolved.kind,
+                            ddns_ipv4,
+                            ddns_ipv6,
+                            ddns_port,
+                        )
+                        .await
+                        {
                             Ok(()) => {
                                 tracing::info!(
-                                    "[ddns] DuckDNS updated (ipv4={:?} ipv6={:?})",
+                                    "[ddns] updated ({:?} ipv4={:?} ipv6={:?} port={})",
+                                    resolved.hostnames,
                                     current.0,
-                                    current.1
+                                    current.1,
+                                    current.2
                                 );
                                 last_ddns = Some(current);
                                 if let Some(key) = curr.keys().next() {
@@ -645,11 +666,7 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                                         &server_id_for(key),
                                         &format!(
                                             "[Community] DDNS actualizat: {}",
-                                            cfg.domains
-                                                .iter()
-                                                .map(|(_, host)| host.as_str())
-                                                .collect::<Vec<_>>()
-                                                .join(", ")
+                                            resolved.hostnames.join(", ")
                                         ),
                                     );
                                 }
@@ -658,10 +675,10 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                                 if let Some(key) = curr.keys().next() {
                                     console_log(
                                         &server_id_for(key),
-                                        &format!("[Community] DDNS DuckDNS a eșuat: {err:#}"),
+                                        &format!("[Community] DDNS a eșuat: {err:#}"),
                                     );
                                 }
-                                tracing::warn!("[ddns] DuckDNS update failed: {err:#}");
+                                tracing::warn!("[ddns] update failed: {err:#}");
                             }
                         }
                     }

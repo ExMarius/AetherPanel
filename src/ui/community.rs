@@ -15,6 +15,9 @@ pub fn show(
     ddns_token: &mut String,
     ddns_domains: &mut String,
     ddns_status: &mut Option<String>,
+    cf_token: &mut String,
+    cf_zone: &mut String,
+    cf_domain: &mut String,
     app_config: &mut crate::config::AppConfig,
     config_path: &std::path::Path,
 ) {
@@ -65,9 +68,34 @@ pub fn show(
                 .color(theme::TEXT_DIM),
         );
     });
+    ui.label(
+        RichText::new("— sau prin contul proprietarului comunității (Cloudflare): proprietarul creează tokenul o dată și îl dă membrilor în privat; fiecare membru completează doar subdomeniul lui mai sus și nu are nevoie de cont propriu.")
+            .small()
+            .color(theme::TEXT_DIM),
+    );
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Token Cloudflare:").color(theme::TEXT));
+        ui.add(egui::TextEdit::singleline(cf_token).desired_width(260.0));
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Zone ID:").color(theme::TEXT));
+        ui.add(egui::TextEdit::singleline(cf_zone).desired_width(220.0));
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Domeniu zonă:").color(theme::TEXT));
+        ui.add(egui::TextEdit::singleline(cf_domain).desired_width(200.0));
+        ui.label(
+            RichText::new("(ex. mc.exemplu.ro)")
+                .small()
+                .color(theme::TEXT_DIM),
+        );
+    });
     if theme::small_primary_button(ui, RichText::new("Salvează setările DDNS"), true).clicked() {
         let token = ddns_token.trim();
         let domains = ddns_domains.trim();
+        let cft = cf_token.trim();
+        let cfz = cf_zone.trim();
+        let cfd = cf_domain.trim();
         app_config.ddns_token = if token.is_empty() {
             None
         } else {
@@ -78,14 +106,45 @@ pub fn show(
         } else {
             Some(domains.to_string())
         };
-        let parsed_ok = !domains.is_empty() && !crate::ddns::parse_domains(domains).is_empty();
+        app_config.cf_token = if cft.is_empty() {
+            None
+        } else {
+            Some(cft.to_string())
+        };
+        app_config.cf_zone_id = if cfz.is_empty() {
+            None
+        } else {
+            Some(cfz.to_string())
+        };
+        app_config.cf_domain = if cfd.is_empty() {
+            None
+        } else {
+            Some(cfd.to_string())
+        };
         match app_config.save(config_path) {
             Ok(()) => {
                 *ddns_status = Some(
-                    if token.is_empty() && domains.is_empty() {
+                    if token.is_empty()
+                        && domains.is_empty()
+                        && cft.is_empty()
+                        && cfz.is_empty()
+                        && cfd.is_empty()
+                    {
                         "DDNS dezactivat (setările au fost șterse).".to_string()
-                    } else if !parsed_ok {
-                        "Salvat, dar subdomeniul e invalid — verifică numele (doar litere, cifre, \"-\", \"_\")."
+                    } else if !cft.is_empty() || !cfz.is_empty() || !cfd.is_empty() {
+                        if cft.is_empty()
+                            || cfz.is_empty()
+                            || cfd.is_empty()
+                            || crate::ddns::subdomain_label(domains, cfd).is_none()
+                        {
+                            "Salvat, dar configurarea Cloudflare e incompletă sau subdomeniul e invalid (token + Zone ID + domeniu + subdomeniu sunt toate necesare)."
+                                .to_string()
+                        } else {
+                            "Salvat. Panoul actualizează Cloudflare automat; confirmarea apare în consola serverului ([Community] DDNS actualizat)."
+                                .to_string()
+                        }
+                    } else if crate::ddns::parse_domains(domains).is_empty() {
+                        "Salvat, dar subdomeniul DuckDNS e invalid — verifică numele (doar litere, cifre, \"-\", \"_\")."
                             .to_string()
                     } else if token.is_empty() {
                         "Salvat, dar lipsește tokenul DuckDNS.".to_string()
