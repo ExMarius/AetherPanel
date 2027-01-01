@@ -6,6 +6,7 @@ mod auth;
 mod backups;
 mod cf_tunnel;
 mod config;
+mod ddns;
 mod disk_usage;
 mod e4mc;
 mod files;

@@ -488,6 +488,8 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
             let mut prev: std::collections::HashMap<String, crate::vanilla_announce::ServerAddresses> =
                 std::collections::HashMap::new();
             let mut e4mc_ensured: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let ddns = crate::ddns::config_from_env();
+            let mut last_ddns: Option<(Option<String>, Option<String>)> = None;
             loop {
                 let base: Vec<(String, String, Vec<(String, String)>)> = {
                     let st = state();
@@ -511,12 +513,45 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                         })
                         .collect()
                 };
+                let ddns_ipv6: Option<std::net::Ipv6Addr> = base
+                    .iter()
+                    .flat_map(|(_, _, addresses)| addresses.iter())
+                    .find_map(|(address, kind)| {
+                        if kind.as_str() == "IPv6 direct" {
+                            address
+                                .trim_matches(|c| c == '[' || c == ']')
+                                .parse()
+                                .ok()
+                        } else {
+                            None
+                        }
+                    });
+                let ddns_ipv4: Option<std::net::Ipv4Addr> = base
+                    .iter()
+                    .flat_map(|(_, _, addresses)| addresses.iter())
+                    .find_map(|(address, kind)| {
+                        if kind.as_str() == "direct" {
+                            address.rsplit(':').next().and_then(|ip| ip.parse().ok())
+                        } else {
+                            None
+                        }
+                    });
                 let curr: std::collections::HashMap<String, crate::vanilla_announce::ServerAddresses> = base
                     .into_iter()
                     .map(|(session, label, mut addresses)| {
                         if let Some(domain) = crate::e4mc::peek_domain(&session) {
                             if !addresses.iter().any(|(existing, _)| existing == &domain) {
                                 addresses.push((domain, "e4mc relay".to_string()));
+                            }
+                        }
+                        if let Some(cfg) = &ddns {
+                            let reachable = addresses
+                                .iter()
+                                .any(|(_, kind)| kind.as_str() == "direct" || kind.as_str() == "IPv6 direct");
+                            if reachable {
+                                for (_, host) in cfg.domains.iter().rev() {
+                                    addresses.insert(0, (host.clone(), "DDNS direct".to_string()));
+                                }
                             }
                         }
                         let entry = crate::vanilla_announce::ServerAddresses {
@@ -577,6 +612,29 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                         let content = crate::vanilla_announce::format_message(&announcement);
                         if let Err(err) = crate::vanilla_announce::post_discord(hook, &content).await {
                             tracing::warn!("[vanilla] Discord announcement failed: {err:#}");
+                        }
+                    }
+                }
+                if let Some(cfg) = &ddns {
+                    let current = (
+                        ddns_ipv4.map(|ip| ip.to_string()),
+                        ddns_ipv6.map(|ip| ip.to_string()),
+                    );
+                    if (current.0.is_some() || current.1.is_some())
+                        && last_ddns.as_ref() != Some(&current)
+                    {
+                        match crate::ddns::update(cfg, ddns_ipv4, ddns_ipv6).await {
+                            Ok(()) => {
+                                tracing::info!(
+                                    "[ddns] DuckDNS updated (ipv4={:?} ipv6={:?})",
+                                    current.0,
+                                    current.1
+                                );
+                                last_ddns = Some(current);
+                            }
+                            Err(err) => {
+                                tracing::warn!("[ddns] DuckDNS update failed: {err:#}");
+                            }
                         }
                     }
                 }

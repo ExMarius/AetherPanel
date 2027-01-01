@@ -26,6 +26,31 @@ The e4mc tunnel is started for every listed server as soon as it is
 listed (`AETHER_E4MC=off` opts out), so a universal address exists even
 before the first player joins and even on pure CGNAT with no IPv6.
 
+## Stable hostname (DuckDNS, optional)
+
+Raw addresses rotate (e4mc domains change on tunnel restart, IPv6
+prefixes can rotate at the ISP). With a free DuckDNS name the panel
+keeps one stable hostname current for you — players save it once:
+
+1. Create a free account at duckdns.org and a subdomain (e.g.
+   `gameserver` → `gameserver.duckdns.org`), copy your token.
+   (DuckDNS is free forever with no periodic confirmation. No-IP's
+   free tier deletes hostnames not confirmed every 30 days — IP
+   updates do not count as confirmation — so it is not recommended.)
+2. On the host panel set before launching:
+
+   ```sh
+   export AETHER_DUCKDNS_TOKEN=<your token>
+   export AETHER_DUCKDNS_DOMAINS=gameserver
+   ```
+
+The panel then auto-updates the AAAA record with its public IPv6 and
+the A record with the router-mapped IPv4 when one exists (when
+neither exists yet, nothing is published and the e4mc address remains
+the way in). The DDNS name appears first in the published addresses,
+labelled `DDNS direct`. Joining uses the default port 25565, or
+`<name>:<port>` appended explicitly for other ports.
+
 ## What vanilla players give up vs. the old mod
 
 Structural, not bugs — vanilla Minecraft only speaks plain TCP to an
