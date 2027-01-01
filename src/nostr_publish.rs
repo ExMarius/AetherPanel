@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 /// Public relays used when `AETHER_NOSTR_RELAYS` is not set.
-pub const DEFAULT_RELAYS: &[&str] = &["wss://nos.lol", "wss://relay.primal.net", "wss://nostr.mom"];
+pub const DEFAULT_RELAYS: &[&str] = &["wss://nos.lol", "wss://relay.damus.io", "wss://relay.primal.net", "wss://relay.snort.social", "wss://relay.nostr.net", "wss://nostr-pub.wellorder.net"];
 
 /// Must match `NostrProtocol.ROOT_TOPIC` in the Fabric client.
 const ROOT_TOPIC_SEED: &str = "aetherpanel-community-servers-v1";

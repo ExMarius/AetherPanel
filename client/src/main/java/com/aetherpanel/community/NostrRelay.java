@@ -27,8 +27,12 @@ import java.util.function.Consumer;
 /** A small Nostr relay pool. No account, API key or external signaling service is required. */
 public final class NostrRelay implements AutoCloseable {
     private static final Logger LOGGER = LoggerFactory.getLogger(NostrRelay.class);
+    // Six independent public relays: discovery only needs ONE relay reachable
+    // from both the host and the client. With three, a network that times out
+    // on two of them (seen in the field) left no working path at all.
     private static final List<String> DEFAULT_RELAYS = List.of(
-            "wss://nos.lol", "wss://relay.primal.net", "wss://nostr.mom");
+            "wss://nos.lol", "wss://relay.damus.io", "wss://relay.primal.net",
+            "wss://relay.snort.social", "wss://relay.nostr.net", "wss://nostr-pub.wellorder.net");
     private static final int MAX_PENDING_EVENTS = 256;
     private static final int MAX_EVENTS_IN_MEMORY = 16 * 1024;
 
