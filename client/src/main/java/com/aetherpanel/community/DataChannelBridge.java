@@ -129,7 +129,12 @@ final class DataChannelBridge implements AutoCloseable {
         try {
             InputStream input = connectedSocket.getInputStream();
             OutputStream output = new ChannelOutputStream();
-            byte[] buffer = new byte[16 * 1024];
+            // Cap each data-channel message at 1000 bytes: larger messages
+            // fragment in SCTP, and on paths with a smaller effective MTU
+            // (PPPoE, tunnels, TURN overhead) a lost fragment stalls the
+            // whole ordered stream mid-login — small packets pass, the
+            // first big burst never arrives. Mirrors the host bridge cap.
+            byte[] buffer = new byte[1000];
             int count;
             while (!closed.get() && (count = input.read(buffer)) >= 0) {
                 if (count > 0) {

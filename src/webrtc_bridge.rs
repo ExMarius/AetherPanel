@@ -93,7 +93,15 @@ const MAX_TRACKED_SENDERS: usize = 1024;
 const MAX_PENDING_KEYS: usize = 64;
 const MAX_PENDING_CANDIDATES: usize = 128;
 const MAX_FRAME_BYTES: usize = 64 * 1024;
-const TCP_CHUNK_BYTES: usize = 16 * 1024;
+// Data-channel messages are capped at 1000 payload bytes on purpose. A
+// login configuration burst arrives as one large TCP read; sending it as a
+// single SCTP message forces fragmentation, and on paths whose effective
+// MTU is smaller than the fragment size (PPPoE, tunnels, TURN relay
+// overhead) those fragments vanish into a PMTU black hole: the ordered
+// stream stalls forever at exactly that byte count while small packets
+// sail through. Sub-MTU messages make fragmentation a non-issue on every
+// path. Throughput cost is negligible for Minecraft traffic.
+const TCP_CHUNK_BYTES: usize = 1000;
 const CHANNEL_QUEUE: usize = 256;
 /// Public STUN servers, used when `AETHER_STUN_URLS` is not set.
 const DEFAULT_STUN_URLS: &str = "stun:stun.l.google.com:19302,stun:stun.cloudflare.com:3478";
