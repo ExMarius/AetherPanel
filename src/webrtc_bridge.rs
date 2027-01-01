@@ -489,7 +489,7 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                 std::collections::HashMap::new();
             let mut e4mc_ensured: std::collections::HashSet<String> = std::collections::HashSet::new();
             loop {
-                let base: Vec<(String, String, Vec<String>)> = {
+                let base: Vec<(String, String, Vec<(String, String)>)> = {
                     let st = state();
                     st.targets
                         .iter()
