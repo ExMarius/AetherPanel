@@ -1,6 +1,6 @@
 package com.aetherpanel.community;
 
-import net.fabricmc.api.PreLaunchEntrypoint;
+import net.fabricmc.loader.api.entrypoint.PreLaunchEntrypoint;
 
 /**
  * Runs before Minecraft loads its networking classes.
