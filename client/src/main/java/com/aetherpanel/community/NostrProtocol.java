@@ -449,10 +449,16 @@ public final class NostrProtocol {
             List<List<String>> miningTags = new ArrayList<>(allTags);
             miningTags.add(List.of("nonce", marker, Integer.toString(powDifficulty)));
             String template = canonical(identity.publicKey, createdAt, kind, miningTags, content);
+            MessageDigest digest;
+            try {
+                digest = MessageDigest.getInstance("SHA-256");
+            } catch (NoSuchAlgorithmException e) {
+                throw new IllegalStateException("SHA-256 is unavailable", e);
+            }
             long counter = 0;
             while (true) {
                 String mined = template.replace(marker, Long.toString(counter));
-                byte[] minedId = sha256(mined.getBytes(StandardCharsets.UTF_8));
+                byte[] minedId = digest.digest(mined.getBytes(StandardCharsets.UTF_8));
                 if (leadingZeroBits(minedId) >= powDifficulty) {
                     canonical = mined;
                     id = minedId;
@@ -478,7 +484,7 @@ public final class NostrProtocol {
             if (value == 0) {
                 bits += 8;
             } else {
-                return bits + Integer.numberOfLeadingZeros(value) - 24;
+                return bits + Integer.numberOfLeadingZeros(value & 0xFF) - 24;
             }
         }
         return bits;
