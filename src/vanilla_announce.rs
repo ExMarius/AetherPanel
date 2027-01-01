@@ -135,6 +135,10 @@ pub async fn post_discord(webhook: &str, content: &str) -> Result<()> {
         "content": content,
         "allowed_mentions": {"parse": []},
     });
+    // reqwest here uses rustls-no-provider: building a client panics
+    // unless a crypto provider was installed (main does it at startup;
+    // unit tests never run main, so install idempotently here too).
+    crate::paper::ensure_crypto_provider();
     reqwest::Client::builder()
         .no_proxy()
         .build()
