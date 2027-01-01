@@ -69,17 +69,20 @@ final class DatagramChannel implements DatagramTransport {
         }
     }
 
-    CompletableFuture<Void> open() {
+    @Override
+    public CompletableFuture<Void> open() {
         return open;
     }
 
     /** Registers the packet receiver. Packets arriving before this are dropped. */
-    void setIncomingHandler(Consumer<byte[]> handler) {
+    @Override
+    public void setIncomingHandler(Consumer<byte[]> handler) {
         incoming = handler;
     }
 
     /** Sends one datagram, buffering it while the channel is still opening. */
-    boolean send(byte[] data) {
+    @Override
+    public boolean send(byte[] data) {
         if (closed.get()) {
             return false;
         }
