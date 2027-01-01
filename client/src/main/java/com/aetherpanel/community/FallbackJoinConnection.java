@@ -118,7 +118,20 @@ final class FallbackJoinConnection implements JoinConnection {
                     created.close();
                 }
             } else if (!ready.isDone()) {
-                startStreamFallback();
+                String reason = created.closeReason();
+                if (reason != null && (reason.contains("offline or not listed")
+                        || reason.contains("too many requests"))) {
+                    // The host refused this join outright; the stream leg
+                    // would get the same refusal. Fail now with the host's
+                    // reason instead of burning another round-trip.
+                    IOException error = new IOException(reason);
+                    ready.completeExceptionally(error);
+                    if (errorListener != null) {
+                        errorListener.accept(error);
+                    }
+                } else {
+                    startStreamFallback();
+                }
             }
         });
         // A host panel without e4mc support (or with it turned off) simply

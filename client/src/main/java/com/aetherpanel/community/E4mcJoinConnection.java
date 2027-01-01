@@ -67,6 +67,11 @@ final class E4mcJoinConnection implements JoinConnection {
         return session;
     }
 
+    /** Why this leg closed, in player-readable form (host refusal or local error). */
+    String closeReason() {
+        return closeReason;
+    }
+
     @Override
     public boolean isClosed() {
         return closed.get();

@@ -396,19 +396,25 @@ fn handle_frame(text: &str, identity: &Arc<Identity>) {
 
 /// Decides whether an offer may start a session. Runs under the state lock, so the
 /// slot is reserved in the same step as the check.
-fn admit(st: &mut State, from: &str, server: &str) -> Result<u16, &'static str> {
+fn admit(st: &mut State, from: &str, server: &str, count_offer: bool) -> Result<u16, &'static str> {
     let now = Instant::now();
     if st.offers.len() >= MAX_TRACKED_SENDERS {
         st.offers.clear();
     }
-    let window = st.offers.entry(from.to_string()).or_insert((now, 0));
-    if now.duration_since(window.0) >= Duration::from_secs(60) {
-        *window = (now, 0);
+    // Only the initial WebRTC offer consumes the per-minute budget. The e4mc
+    // and relay-stream legs are continuations of a join the player already
+    // started; counting them too would burn three tokens per join attempt
+    // and lock the player out of every leg after two retries.
+    if count_offer {
+        let window = st.offers.entry(from.to_string()).or_insert((now, 0));
+        if now.duration_since(window.0) >= Duration::from_secs(60) {
+            *window = (now, 0);
+        }
+        if window.1 >= MAX_OFFERS_PER_MINUTE {
+            return Err("rate_limited");
+        }
+        window.1 += 1;
     }
-    if window.1 >= MAX_OFFERS_PER_MINUTE {
-        return Err("rate_limited");
-    }
-    window.1 += 1;
     let Some(port) = st.targets.get(server).map(|(port, _)| *port) else {
         return Err("not_listed");
     };
@@ -429,7 +435,7 @@ fn accept_offer(identity: &Arc<Identity>, from: &str, session: &str, key: String
         if st.sessions.contains_key(&key) {
             return;
         }
-        match admit(&mut st, from, &server) {
+        match admit(&mut st, from, &server, true) {
             Err(reason) => Err(reason),
             Ok(port) => {
                 let (tx, rx) = mpsc::unbounded_channel();
@@ -501,7 +507,7 @@ fn accept_stream(identity: &Arc<Identity>, from: &str, session: &str, key: Strin
         if st.streams.contains_key(&key) {
             return;
         }
-        match admit(&mut st, from, &server) {
+        match admit(&mut st, from, &server, false) {
             Err(reason) => Err(reason),
             Ok(port) => {
                 if st.streams.len() >= MAX_STREAMS {
@@ -551,7 +557,7 @@ fn accept_e4mc(identity: &Arc<Identity>, from: &str, session: &str, signal: Sign
     let server = signal.value["server"].as_str().unwrap_or_default().to_string();
     {
         let mut st = state();
-        if let Err(reason) = admit(&mut st, from, &server) {
+        if let Err(reason) = admit(&mut st, from, &server, false) {
             tracing::info!("e4mc request refused: {reason}");
             send_bye(identity, from, session, reason);
             return;
@@ -1378,7 +1384,7 @@ mod tests {
     #[test]
     fn refuses_servers_that_are_not_listed() {
         let mut st = State::default();
-        assert_eq!(admit(&mut st, &"a".repeat(64), "missing"), Err("not_listed"));
+        assert_eq!(admit(&mut st, &"a".repeat(64), "missing", true), Err("not_listed"));
     }
 
     #[test]
@@ -1386,9 +1392,12 @@ mod tests {
         let mut st = state_with_target("survival");
         let sender = "b".repeat(64);
         for _ in 0..MAX_OFFERS_PER_MINUTE {
-            assert_eq!(admit(&mut st, &sender, "survival"), Ok(25565));
+            assert_eq!(admit(&mut st, &sender, "survival", true), Ok(25565));
         }
-        assert_eq!(admit(&mut st, &sender, "survival"), Err("rate_limited"));
+        assert_eq!(admit(&mut st, &sender, "survival", true), Err("rate_limited"));
+        // Fallback legs (e4mc / relay stream) do not consume the offer budget:
+        // they are continuations of an already-admitted join.
+        assert_eq!(admit(&mut st, &sender, "survival", false), Ok(25565));
     }
 
     #[test]
@@ -1401,7 +1410,7 @@ mod tests {
                 ActiveSession { target: "survival".to_string(), tx: tx.clone() },
             );
         }
-        assert_eq!(admit(&mut st, &"c".repeat(64), "survival"), Err("busy"));
+        assert_eq!(admit(&mut st, &"c".repeat(64), "survival", true), Err("busy"));
     }
 
     #[test]
