@@ -292,12 +292,12 @@ mod tests {
 
     #[test]
     fn addresses_file_is_sorted_and_skips_offline() {
-        let snapshot = snapshot(vec![
+        let snap = snapshot(vec![
             server("s2", "Beta", &["5.6.7.8:25565"]),
             server("s1", "Alpha", &[]),
             server("s3", "Gamma", &["play.example.com", "[2001:db8::1]:25565"]),
         ]);
-        let text = format_addresses_file(&snapshot);
+        let text = format_addresses_file(&snap);
         assert!(text.contains("Beta: 5.6.7.8:25565\n"));
         assert!(text.contains("Gamma: play.example.com, [2001:db8::1]:25565\n"));
         assert!(!text.contains("Alpha"));
