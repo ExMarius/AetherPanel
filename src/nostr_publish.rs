@@ -264,7 +264,19 @@ impl Announcer {
             .duration_since(UNIX_EPOCH)
             .context("system clock is before 1970")?
             .as_secs();
-        let event = sign_event_pow(&self.identity, created_at, kind_for_topic(&topic), &tags, content, 20)?;
+        // Proof-of-work mining is seconds of pure CPU. The panel-presence
+        // announcement runs inline in the server manager loop, so mining
+        // there stalled command handling (including Start) for seconds
+        // every 10s. Mine on a blocking thread instead.
+        let identity = Identity::from_secret(self.identity.secret_bytes())
+            .context("announcer identity unavailable")?;
+        let kind = kind_for_topic(&topic);
+        let content_owned = content.to_string();
+        let event = tokio::task::spawn_blocking(move || {
+            sign_event_pow(&identity, created_at, kind, &tags, &content_owned, 20)
+        })
+        .await
+        .context("announcement signing task failed")??;
         let results = join_all(self.relays.iter().map(|relay| send_to_relay(relay, &event))).await;
         let mut accepted_urls: Vec<String> = Vec::new();
         let mut failures: Vec<String> = Vec::new();
@@ -283,7 +295,15 @@ impl Announcer {
             accepted_urls.join(", "),
             failures.join("; ")
         );
-        summary.truncate(300);
+        if summary.len() > 300 {
+            // truncate() panics off a char boundary; walk back to one.
+            let mut cut = 300;
+            while !summary.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            summary.truncate(cut);
+            summary.push('\u{2026}');
+        }
         Ok((accepted, summary))
     }
 }
