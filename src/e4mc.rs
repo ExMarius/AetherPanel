@@ -134,7 +134,7 @@ pub async fn domain_for(listing: &str, lookup: PortLookup, log: LogSink) -> Opti
 }
 
 /// Keeps one relay session up: connect, serve guests, retry with backoff.
-async fn run_tunnel(listing: String, tunnel: Arc<Tunnel>, lookup: PortLookup, log: LogSink) {
+async fn run_tunnel(tunnel: Arc<Tunnel>, lookup: PortLookup, log: LogSink) {
     let mut backoff = RETRY_FIRST;
     loop {
         let started = Instant::now();
@@ -153,7 +153,6 @@ async fn run_tunnel(listing: String, tunnel: Arc<Tunnel>, lookup: PortLookup, lo
         tunnel.notify.notify_waiters();
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(RETRY_MAX);
-        let _ = &listing;
     }
 }
 
@@ -280,7 +279,7 @@ async fn connect(host: &str, port: u16) -> Result<(Endpoint, Connection)> {
             (std::net::Ipv6Addr::UNSPECIFIED, 0).into()
         };
         let attempt = async {
-            let endpoint = Endpoint::client(bind)?;
+            let mut endpoint = Endpoint::client(bind)?;
             endpoint.set_default_client_config(config.clone());
             let conn = timeout(TIMEOUT, endpoint.connect(addr, host)?).await??;
             anyhow::Ok((endpoint, conn))

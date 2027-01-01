@@ -85,7 +85,8 @@ final class E4mcProxy implements AutoCloseable {
             OutputStream relayOut = relaySocket.getOutputStream();
             relayOut.write(framed);
             relayOut.flush();
-            Thread up = new Thread(() -> copy(in, relaySocket), "aether-e4mc-up");
+            final Socket relayFinal = relaySocket;
+            Thread up = new Thread(() -> copy(in, relayFinal), "aether-e4mc-up");
             up.setDaemon(true);
             up.start();
             copy(relaySocket.getInputStream(), gameSocket);
@@ -182,12 +183,12 @@ final class E4mcProxy implements AutoCloseable {
             byte[] domainBytes = domain.getBytes(java.nio.charset.StandardCharsets.UTF_8);
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             writeVarInt(out, 0);
-            out.write(protocol);
+            out.write(protocol, 0, protocol.length);
             writeVarInt(out, domainBytes.length);
-            out.write(domainBytes);
-            out.write(port);
-            out.write(nextState);
-            out.write(trailing);
+            out.write(domainBytes, 0, domainBytes.length);
+            out.write(port, 0, port.length);
+            out.write(nextState, 0, nextState.length);
+            out.write(trailing, 0, trailing.length);
             return frame(out.toByteArray());
         } catch (RuntimeException e) {
             return null;
