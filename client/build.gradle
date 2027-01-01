@@ -93,4 +93,9 @@ java {
     sourceCompatibility = JavaVersion.VERSION_21
     targetCompatibility = JavaVersion.VERSION_21
 }
-test { useJUnitPlatform() }
+test {
+    useJUnitPlatform()
+    // Unit tests sign many events; proof-of-work mining there only slows
+    // (and destabilizes) test JVMs. Relays are not involved in tests.
+    systemProperty 'aether.nostr.powDifficulty', '0'
+}

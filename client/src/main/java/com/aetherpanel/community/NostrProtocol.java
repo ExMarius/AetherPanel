@@ -444,14 +444,25 @@ public final class NostrProtocol {
             allTags = new ArrayList<>(tags);
             allTags.add(List.of("d", HEX.formatHex(d)));
         }
+        // Operator/test override: -Daether.nostr.powDifficulty=0 disables
+        // mining (unit tests sign many events and must stay fast).
+        int effectivePow = powDifficulty;
+        String powOverride = System.getProperty("aether.nostr.powDifficulty");
+        if (powOverride != null) {
+            try {
+                effectivePow = Math.max(0, Integer.parseInt(powOverride.trim()));
+            } catch (NumberFormatException ignored) {
+                // Keep the coded difficulty on a malformed override.
+            }
+        }
         String canonical = canonical(identity.publicKey, createdAt, kind, allTags, content);
         byte[] id = sha256(canonical.getBytes(StandardCharsets.UTF_8));
-        if (powDifficulty > 0) {
+        if (effectivePow > 0) {
             // NIP-13 proof of work: mine a nonce tag until the id has enough
             // leading zero bits. Must match sign_event_pow in the panel.
             String marker = "aetherMinemarker9f3b";
             List<List<String>> miningTags = new ArrayList<>(allTags);
-            miningTags.add(List.of("nonce", marker, Integer.toString(powDifficulty)));
+            miningTags.add(List.of("nonce", marker, Integer.toString(effectivePow)));
             String template = canonical(identity.publicKey, createdAt, kind, miningTags, content);
             MessageDigest digest;
             try {
@@ -469,7 +480,7 @@ public final class NostrProtocol {
                 digest.update(head);
                 digest.update(Long.toString(counter).getBytes(StandardCharsets.UTF_8));
                 byte[] minedId = digest.digest(tail);
-                if (leadingZeroBits(minedId) >= powDifficulty) {
+                if (leadingZeroBits(minedId) >= effectivePow) {
                     id = minedId;
                     break;
                 }
@@ -477,7 +488,7 @@ public final class NostrProtocol {
             }
             List<List<String>> finalTags = new ArrayList<>(allTags);
             finalTags.add(List.of("nonce", Long.toString(counter),
-                    Integer.toString(powDifficulty)));
+                    Integer.toString(effectivePow)));
             allTags = finalTags;
         }
         byte[] aux = new byte[32];
