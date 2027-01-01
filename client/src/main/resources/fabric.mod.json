@@ -8,6 +8,9 @@
   "license": "MIT",
   "environment": "client",
   "entrypoints": {
+    "preLaunch": [
+      "com.aetherpanel.community.WebRtcPreLaunch"
+    ],
     "client": [
       "com.aetherpanel.community.WebRtcCommunityClient"
     ]

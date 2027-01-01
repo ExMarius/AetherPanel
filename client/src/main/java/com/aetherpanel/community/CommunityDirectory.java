@@ -57,7 +57,17 @@ final class CommunityDirectory implements AutoCloseable {
         }
         try {
             String topic = event.topic();
-            if (topic == null || !NostrProtocol.verify(event, topic)) {
+            if (topic == null) {
+                return;
+            }
+            if (!NostrProtocol.verify(event, topic)) {
+                // An event for OUR topics that fails verification is worth
+                // seeing: announcements are arriving but being rejected.
+                if (NostrProtocol.rootTopic().equals(topic)
+                        || NostrProtocol.selfTopic(identity.publicKey()).equals(topic)) {
+                    LOGGER.warn("Ignored community event {} that failed verification (kind {})",
+                            event.id(), event.kind());
+                }
                 return;
             }
             if (NostrProtocol.rootTopic().equals(topic)) {
