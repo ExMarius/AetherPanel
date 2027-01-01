@@ -447,7 +447,7 @@ fn hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Identity, kind_for_topic, root_topic, sign_event};
+    use super::{sign_event_pow, Identity, kind_for_topic, root_topic, sign_event};
     use serde_json::json;
 
     #[test]
