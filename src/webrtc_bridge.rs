@@ -152,6 +152,9 @@ struct ActiveSession {
 struct State {
     /// Public server session -> local Minecraft port, only while the server is Online and listed.
     targets: HashMap<String, (u16, String)>,
+    /// Public server session -> router-mapped public endpoint (host, port),
+    /// offered to joining players over the encrypted signaling channel.
+    mapped_endpoints: HashMap<String, (String, u16)>,
     /// "sender/session" -> running session.
     sessions: HashMap<String, ActiveSession>,
     /// "sender/session" -> relay-stream sender (the no-direct-path fallback).
@@ -167,6 +170,16 @@ struct State {
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 static OUTBOX: OnceLock<broadcast::Sender<String>> = OnceLock::new();
 static STARTED: OnceLock<()> = OnceLock::new();
+static PORTMAP_NOTIFY: OnceLock<tokio::sync::Notify> = OnceLock::new();
+
+fn portmap_notify() -> &'static tokio::sync::Notify {
+    PORTMAP_NOTIFY.get_or_init(tokio::sync::Notify::new)
+}
+
+/// Wakes the background port mapper (new/removed server target).
+fn wake_portmap() {
+    portmap_notify().notify_one();
+}
 static API: OnceLock<Arc<webrtc::api::API>> = OnceLock::new();
 
 fn state() -> MutexGuard<'static, State> {
@@ -215,11 +228,14 @@ fn server_id_for(listing: &str) -> String {
 
 pub fn set_target(session: &str, server_id: &str, port: u16) {
     state().targets.insert(session.to_string(), (port, server_id.to_string()));
+    wake_portmap();
 }
 
 /// Refuses new offers for this server session. Running sessions end when the server closes its socket.
 pub fn remove_target(session: &str) {
-    state().targets.remove(session);
+    let mut st = state();
+    st.targets.remove(session);
+    st.mapped_endpoints.remove(session);
 }
 
 /// Starts one signaling listener per relay. Calling it again has no effect.
@@ -227,6 +243,55 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
     if STARTED.set(()).is_err() {
         return;
     }
+    // Background router port mapping: asks the home router (PCP, then
+    // NAT-PMP, then UPnP) to forward each listed server's Minecraft port,
+    // so players connect directly like a port-forwarded server instead of
+    // hole-punching through symmetric NATs. Runs forever; failures are
+    // silent and the other join legs carry on without it.
+    tokio::spawn(async move {
+        loop {
+            let targets: Vec<(String, u16)> = {
+                let st = state();
+                st.targets
+                    .iter()
+                    .map(|(session, (port, _))| (session.clone(), *port))
+                    .collect()
+            };
+            for (session, port) in targets {
+                match crate::portmap::map_tcp_port(port).await {
+                    Some(endpoint) => {
+                        let value = (endpoint.host.clone(), endpoint.port);
+                        let changed = {
+                            let mut st = state();
+                            let previous = st.mapped_endpoints.insert(session.clone(), value.clone());
+                            previous.as_ref() != Some(&value)
+                        };
+                        if changed {
+                            tracing::info!(
+                                "[portmap] server {session} reachable directly at {}:{}",
+                                value.0,
+                                value.1
+                            );
+                            console_log(
+                                &server_id_for(&session),
+                                &format!(
+                                    "[Community] Router port opened ({}:{}): players now connect directly, like a port-forwarded server.",
+                                    value.0, value.1
+                                ),
+                            );
+                        }
+                    }
+                    None => {
+                        state().mapped_endpoints.remove(&session);
+                    }
+                }
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(1200)) => {}
+                _ = portmap_notify().notified() => {}
+            }
+        }
+    });
     for relay in relays {
         let identity = identity.clone();
         tokio::spawn(async move {
@@ -407,6 +472,22 @@ fn handle_frame(text: &str, identity: &Arc<Identity>) {
         "offer" => accept_offer(identity, from, session, key, signal),
         "candidate" => deliver(&key, signal),
         "candidates" => deliver(&key, signal),
+        "tcp_open" => {
+            // The player asks for the router-mapped direct endpoint. It is
+            // sent only inside this encrypted, signed DM — never announced
+            // publicly. Without a mapping there is simply no reply and the
+            // player's other legs (WebRTC/e4mc/stream) carry the join.
+            let server = message["server"].as_str().unwrap_or_default().to_string();
+            let endpoint = state().mapped_endpoints.get(&server).cloned();
+            if let Some((host, port)) = endpoint {
+                let reply = json!({
+                    "v": 1, "type": "tcp_endpoint", "from": identity.pubkey, "to": from,
+                    "session": session, "name": host, "port": port, "server": server,
+                });
+                tracing::info!("webrtc tcp endpoint offered for {server}: {host}:{port}");
+                let _ = publish(identity, from, &reply);
+            }
+        }
         "stream_open" => accept_stream(identity, from, session, key, signal),
         "e4mc_open" => accept_e4mc(identity, from, session, signal),
         "data" | "ack" => {

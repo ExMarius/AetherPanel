@@ -226,7 +226,7 @@ public final class NostrProtocol {
                 throw new IllegalArgumentException("Unsupported community message");
             }
             String type = requiredString(object, "type");
-            if (!type.matches("announce|offer|answer|candidate|candidates|bye|ping|stream_open|stream_ok|data|ack|e4mc_open|e4mc_domain")) {
+            if (!type.matches("announce|offer|answer|candidate|candidates|bye|ping|stream_open|stream_ok|data|ack|e4mc_open|e4mc_domain|tcp_open|tcp_endpoint")) {
                 throw new IllegalArgumentException("Unknown community message type");
             }
             Message message = new Message(type, requiredString(object, "from"),

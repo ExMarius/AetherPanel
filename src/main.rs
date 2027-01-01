@@ -11,6 +11,7 @@ mod files;
 mod java;
 mod models;
 mod nip44;
+mod portmap;
 mod paper;
 mod players;
 mod minecraft_status;

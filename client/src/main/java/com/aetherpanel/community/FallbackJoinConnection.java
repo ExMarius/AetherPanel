@@ -11,29 +11,37 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * One join attempt with three transports, tried in order:
+ * One join attempt with four transports raced in parallel; the first to
+ * connect carries the game:
  * <ol>
- *   <li>direct WebRTC (with TURN when configured), given a grace period to
- *       connect on its own;</li>
+ *   <li>direct WebRTC (with TURN when configured), started immediately;</li>
+ *   <li>the router-mapped direct TCP endpoint, when the host panel managed
+ *       to open a port forward on its router automatically (PCP/NAT-PMP/
+ *       UPnP) and offers the public address over the encrypted channel —
+ *       a plain TCP dial, like a classic port-forwarded server;</li>
  *   <li>the e4mc relay: the host panel tunnels the server through the public
- *       e4mc relay network and hands this player the assigned domain;</li>
- *   <li>the relay-carried byte stream over the Nostr relays, kept as the
- *       last resort while it is still the only path that needs nothing but
- *       the relays discovery already proved reachable.</li>
+ *       e4mc relay network and hands this player the assigned domain,
+ *       started after a short delay if WebRTC has not won yet;</li>
+ *   <li>the relay-carried byte stream over the Nostr relays, started a few
+ *       seconds in if still nothing has connected.</li>
  * </ol>
- * Whichever leg connects first carries the game. When a fallback leg wins,
- * the WebRTC leg is kept alive in the background: when it connects, its voice
- * channel opens and voice works even though the game rides the fallback.
- * Signals are forwarded to every leg; each leg only accepts its own session.
+ * The legs used to run strictly in sequence (10s + 20s + 15s), which made
+ * every hard-NAT join look like a timeout or disconnect. Racing them keeps
+ * the worst case at a few seconds of "joining" instead. When a fallback leg
+ * wins, the WebRTC leg is kept alive in the background: when it connects,
+ * its voice channel opens and voice works even though the game rides the
+ * fallback. Signals are forwarded to every leg; each leg only accepts its
+ * own session.
  */
 final class FallbackJoinConnection implements JoinConnection {
     private static final Logger LOGGER = LoggerFactory.getLogger(FallbackJoinConnection.class);
-    /** Grace period for the direct leg before the e4mc relay leg also starts.
-     *  Long enough that a TURN-relayed direct path (the reliable one, and the
-     *  only one that can carry voice) wins whenever it exists; short enough
-     *  that a doomed direct attempt does not stall the join for half a
-     *  minute. The relay-stream leg only starts if the e4mc leg fails. */
-    private static final long DIRECT_GRACE_MS = 10_000;
+    /** Delay before the e4mc relay leg also starts (in parallel with the
+     *  direct leg). Direct ICE on an easy NAT connects well inside this; a
+     *  doomed direct attempt must not stall the join for half a minute, so
+     *  the well-trodden e4mc tunnel starts racing almost immediately. */
+    private static final long E4MC_START_DELAY_MS = 2_500;
+    /** Delay before the relay-stream leg also starts (in parallel). */
+    private static final long STREAM_START_DELAY_MS = 7_000;
     /** How long the e4mc leg may stay unanswered before the stream leg starts. */
     private static final long E4MC_ANSWER_TIMEOUT_MS = 20_000;
     /** How long the relay stream may stay unanswered before the join fails clearly. */
@@ -63,6 +71,9 @@ final class FallbackJoinConnection implements JoinConnection {
     });
     private volatile E4mcJoinConnection e4mc;
     private volatile RelayStreamConnection stream;
+    private final String tcpSession = NostrProtocol.newSession();
+    private final AtomicBoolean tcpStarted = new AtomicBoolean();
+    private volatile DirectTcpJoinConnection tcp;
 
     FallbackJoinConnection(NostrProtocol.Identity identity, NostrRelay relay,
                            CommunityServer server, Consumer<Throwable> errorListener) throws IOException {
@@ -99,6 +110,7 @@ final class FallbackJoinConnection implements JoinConnection {
                     directWonAtMs = System.currentTimeMillis();
                     closeStreamQuietly();
                     closeE4mcQuietly();
+                    closeTcpQuietly();
                     monitorDirectSilence();
                 } else {
                     // A fallback leg is carrying the game, but this leg
@@ -110,11 +122,63 @@ final class FallbackJoinConnection implements JoinConnection {
                 startE4mcFallback();
             }
         });
+        // Ask the host for its router-mapped direct TCP endpoint (if any).
+        // Hosts without a mapping simply never reply; the other legs race on.
+        sendTcpOpenRequest();
         scheduler.schedule(() -> {
             if (!closed.get() && !ready.isDone()) {
                 startE4mcFallback();
             }
-        }, DIRECT_GRACE_MS, TimeUnit.MILLISECONDS);
+        }, E4MC_START_DELAY_MS, TimeUnit.MILLISECONDS);
+        scheduler.schedule(() -> {
+            if (!closed.get() && !ready.isDone()) {
+                startStreamFallback();
+            }
+        }, STREAM_START_DELAY_MS, TimeUnit.MILLISECONDS);
+    }
+
+    private void sendTcpOpenRequest() {
+        try {
+            NostrProtocol.Message request = NostrProtocol.Message.control("tcp_open",
+                    identity.publicKey(), server.hostKey(), tcpSession).withServer(server.id());
+            NostrProtocol.Event event = NostrProtocol.signDirect(identity,
+                    NostrProtocol.selfTopic(server.hostKey()), server.hostKey(), request.toJsonString());
+            relay.publish(event);
+        } catch (RuntimeException e) {
+            LOGGER.debug("Direct TCP endpoint request failed: {}", e.getMessage());
+        }
+    }
+
+    private void startTcpLeg(NostrProtocol.Message message) {
+        if (closed.get() || ready.isDone() || !tcpStarted.compareAndSet(false, true)) {
+            return;
+        }
+        String host = message.name();
+        Integer port = message.port();
+        if (host == null || host.isBlank() || port == null || port < 1 || port > 65535) {
+            LOGGER.warn("Ignoring malformed tcp_endpoint (host/port missing)");
+            return;
+        }
+        LOGGER.info("Host offered a router-mapped direct TCP endpoint; trying it in parallel");
+        DirectTcpJoinConnection created = new DirectTcpJoinConnection(host, port);
+        tcp = created;
+        created.ready().whenComplete((tcpPort, error) -> {
+            if (closed.get()) {
+                return;
+            }
+            if (error == null) {
+                if (ready.complete(tcpPort)) {
+                    LOGGER.info("Direct TCP leg connected; game now rides a plain forwarded port");
+                    closeStreamQuietly();
+                    // The e4mc leg, if it connects later, is reaped by its own
+                    // completion (voice grab + close); the WebRTC leg stays
+                    // for voice. Nothing else to tear down here.
+                } else {
+                    created.close();
+                }
+            }
+            // Failure is not fatal: the other legs are still racing.
+        });
     }
 
     /**
@@ -179,7 +243,7 @@ final class FallbackJoinConnection implements JoinConnection {
             startStreamFallback();
             return;
         }
-        LOGGER.info("Direct WebRTC path not connected; starting the e4mc relay leg");
+        LOGGER.info("Starting the e4mc relay leg in parallel");
         E4mcJoinConnection created = new E4mcJoinConnection(identity, relay, server, null);
         e4mc = created;
         created.ready().whenComplete((port, error) -> {
@@ -188,6 +252,8 @@ final class FallbackJoinConnection implements JoinConnection {
             }
             if (error == null) {
                 if (ready.complete(port)) {
+                    closeStreamQuietly();
+                    closeTcpQuietly();
                     scheduler.shutdownNow();
                     // Do not close the WebRTC leg: it may still connect in the
                     // background and then carry voice at lower latency. Until
@@ -198,6 +264,14 @@ final class FallbackJoinConnection implements JoinConnection {
                         webrtc.useE4mcVoice(domain);
                     }
                 } else {
+                    // The game already rides another leg (direct TCP or
+                    // WebRTC). The e4mc tunnel can still carry voice, so
+                    // hand its domain to the voice upgrade before closing
+                    // the now-redundant game leg.
+                    String domain = created.domain();
+                    if (domain != null) {
+                        webrtc.useE4mcVoice(domain);
+                    }
                     created.close();
                 }
             } else if (!ready.isDone()) {
@@ -238,6 +312,14 @@ final class FallbackJoinConnection implements JoinConnection {
             if (closed.get() || ready.isDone()) {
                 return;
             }
+            // In a parallel race a dead stream leg must not kill the join
+            // while the e4mc leg is still trying.
+            E4mcJoinConnection e4mcNow = e4mc;
+            if (e4mcNow != null && !e4mcNow.ready().isDone()) {
+                LOGGER.info("Relay stream leg failed ({}); the e4mc leg is still trying",
+                        error.getMessage());
+                return;
+            }
             ready.completeExceptionally(error);
             if (errorListener != null) {
                 errorListener.accept(error);
@@ -250,6 +332,7 @@ final class FallbackJoinConnection implements JoinConnection {
             }
             if (error == null) {
                 if (ready.complete(port)) {
+                    closeTcpQuietly();
                     scheduler.shutdownNow();
                     // Do not close the WebRTC leg: it may still connect in the
                     // background and then carry voice, which the stream cannot.
@@ -281,6 +364,13 @@ final class FallbackJoinConnection implements JoinConnection {
         return !value.equalsIgnoreCase("off") && !value.equalsIgnoreCase("false") && !value.equals("0");
     }
 
+    private void closeTcpQuietly() {
+        DirectTcpJoinConnection current = tcp;
+        if (current != null) {
+            current.close();
+        }
+    }
+
     private void closeStreamQuietly() {
         RelayStreamConnection current = stream;
         if (current != null) {
@@ -303,6 +393,10 @@ final class FallbackJoinConnection implements JoinConnection {
     @Override
     public void handleSignal(NostrProtocol.Message message) {
         if (closed.get() || message == null) {
+            return;
+        }
+        if ("tcp_endpoint".equals(message.type()) && tcpSession.equals(message.session())) {
+            startTcpLeg(message);
             return;
         }
         webrtc.handleSignal(message);
@@ -330,6 +424,7 @@ final class FallbackJoinConnection implements JoinConnection {
         webrtc.close();
         closeE4mcQuietly();
         closeStreamQuietly();
+        closeTcpQuietly();
         ready.completeExceptionally(new IOException("Community connection closed"));
     }
 }
