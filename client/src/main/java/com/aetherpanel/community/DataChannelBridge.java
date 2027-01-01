@@ -87,6 +87,11 @@ final class DataChannelBridge implements AutoCloseable {
         }
     }
 
+    /** Total game payload bytes seen in both directions. */
+    long totalBytes() {
+        return bytesToHost.get() + bytesFromHost.get();
+    }
+
     /** Wall-clock time of the last game bytes in either direction, or 0 if none yet. */
     long lastActivityMillis() {
         return lastActivityMillis;

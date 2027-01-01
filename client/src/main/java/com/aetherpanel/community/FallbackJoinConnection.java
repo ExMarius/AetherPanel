@@ -38,11 +38,12 @@ final class FallbackJoinConnection implements JoinConnection {
     private static final long E4MC_ANSWER_TIMEOUT_MS = 20_000;
     /** How long the relay stream may stay unanswered before the join fails clearly. */
     private static final long STREAM_ANSWER_TIMEOUT_MS = 15_000;
-    /** Window after the direct leg connects in which game bytes must actually
-     *  flow for that leg to win. A leg whose path dies mid-login otherwise
-     *  hangs the game client until its own timeout and the fallbacks never
-     *  get their chance; a silent leg starts the e4mc leg immediately. */
-    private static final long DIRECT_FLOW_CHECK_MS = 6_000;
+    /** Silence on a just-won direct leg that means it died mid-login. Only
+     *  applies while login is still early (few bytes moved); after that the
+     *  leg is proven and unmonitored. Keeps a dead leg from hanging the
+     *  game client until its own timeout: the join restarts on fallbacks. */
+    private static final long DIRECT_SILENCE_MS = 12_000;
+    private static final long DIRECT_PROVEN_BYTES = 64 * 1024;
 
     private final NostrProtocol.Identity identity;
     private final NostrRelay relay;
@@ -52,6 +53,8 @@ final class FallbackJoinConnection implements JoinConnection {
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean e4mcStarted = new AtomicBoolean();
     private final AtomicBoolean streamStarted = new AtomicBoolean();
+    private final AtomicBoolean tornDown = new AtomicBoolean();
+    private volatile long directWonAtMs;
     private final CommunityClientConnection webrtc;
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
         Thread thread = new Thread(runnable, "aether-join-fallback");
@@ -67,15 +70,42 @@ final class FallbackJoinConnection implements JoinConnection {
         this.relay = relay;
         this.server = server;
         this.errorListener = errorListener;
-        // The WebRTC leg's own error reporting is swallowed on purpose: its
-        // failure is not final yet, the e4mc relay leg may still connect.
-        webrtc = new CommunityClientConnection(identity, relay, server, null);
+        // Pre-win failures of the WebRTC leg are handled by the whenComplete
+        // below (they start the e4mc leg). Post-win failures — the leg dies
+        // after ready already completed, so whenComplete never fires again —
+        // arrive here: tear the join down and let the outer retry rerun it.
+        webrtc = new CommunityClientConnection(identity, relay, server, error -> {
+            if (closed.get() || tornDown.get()) {
+                return;
+            }
+            if (ready.isDone() && !ready.isCompletedExceptionally()) {
+                failAfterWin(error instanceof IOException ? (IOException) error
+                        : new IOException(String.valueOf(error)));
+            }
+        });
         webrtc.ready().whenComplete((port, error) -> {
             if (closed.get()) {
                 return;
             }
             if (error == null) {
-                verifyGameFlow(port);
+                LOGGER.info("Direct WebRTC leg connected");
+                if (ready.complete(port)) {
+                    // Win immediately, with no proving window: game bytes can
+                    // only flow after the client attaches, which happens right
+                    // after this completion — holding the win to "observe
+                    // flow" first would guarantee the direct leg never wins
+                    // and every session rides a relay. A leg that dies
+                    // mid-login is caught by the silence monitor instead.
+                    directWonAtMs = System.currentTimeMillis();
+                    closeStreamQuietly();
+                    closeE4mcQuietly();
+                    monitorDirectSilence();
+                } else {
+                    // A fallback leg is carrying the game, but this leg
+                    // connected too. Keep it open: its voice channel is the
+                    // only path voice can take (fallback latency is seconds).
+                    LOGGER.info("Direct WebRTC connected after a fallback leg; keeping it for voice");
+                }
             } else if (!ready.isDone()) {
                 startE4mcFallback();
             }
@@ -88,46 +118,55 @@ final class FallbackJoinConnection implements JoinConnection {
     }
 
     /**
-     * The direct leg reports ready when its local port accepts — long before
-     * the login completes. If no game bytes flow, the leg's path died
-     * mid-login: start the e4mc leg right away and let the legs race. A leg
-     * that starts flowing within one more window can still win.
+     * Watches a just-won direct leg during early login. The game client
+     * attaches right after ready completes, so bytes must arrive quickly;
+     * sustained silence while login is still early means the leg died
+     * mid-login (the classic ICE-died-after-auth hang). A leg that has
+     * already moved a meaningful amount of data is proven and unmonitored.
      */
-    private void verifyGameFlow(int port) {
-        scheduler.schedule(() -> {
-            if (closed.get() || ready.isDone()) {
-                return;
-            }
-            if (gameFlowing()) {
-                LOGGER.info("Direct WebRTC game data is flowing");
-                if (ready.complete(port)) {
-                    scheduler.shutdownNow();
-                    closeStreamQuietly();
-                    closeE4mcQuietly();
-                } else {
-                    // A fallback leg is carrying the game, but this leg
-                    // connected too. Keep it open: its voice channel is the
-                    // only path voice can take (fallback latency is seconds).
-                    LOGGER.info("Direct WebRTC connected after a fallback leg; keeping it for voice");
+    private void monitorDirectSilence() {
+        try {
+            scheduler.schedule(() -> {
+                if (closed.get() || tornDown.get()) {
+                    return;
                 }
-            } else {
-                LOGGER.warn("Direct WebRTC leg connected but no game data is flowing; starting the e4mc relay leg now");
-                startE4mcFallback();
-                scheduler.schedule(() -> {
-                    if (!closed.get() && !ready.isDone() && gameFlowing()
-                            && ready.complete(port)) {
-                        scheduler.shutdownNow();
-                        closeStreamQuietly();
-                        closeE4mcQuietly();
-                    }
-                }, 10_000, TimeUnit.MILLISECONDS);
-            }
-        }, DIRECT_FLOW_CHECK_MS, TimeUnit.MILLISECONDS);
+                if (webrtc.gameTotalBytes() >= DIRECT_PROVEN_BYTES) {
+                    return;
+                }
+                long now = System.currentTimeMillis();
+                long last = webrtc.gameLastActivityMillis();
+                boolean silent = last == 0
+                        ? now - directWonAtMs > DIRECT_SILENCE_MS
+                        : now - last > DIRECT_SILENCE_MS;
+                if (silent) {
+                    failAfterWin(new IOException("direct leg went silent during login"));
+                    return;
+                }
+                monitorDirectSilence();
+            }, 3_000, TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+            // Scheduler shut down: the join was decided or closed elsewhere.
+        }
     }
 
-    private boolean gameFlowing() {
-        long last = webrtc.gameLastActivityMillis();
-        return last > 0 && System.currentTimeMillis() - last <= 5_000;
+    /**
+     * Tears the whole join down after the direct leg already won it (the leg
+     * died mid-login or mid-session, so the ready future can no longer
+     * report the failure). Closing the join closes the loopback socket,
+     * which disconnects the game client immediately instead of leaving it
+     * hanging, and the error listener lets the outer side retry the join
+     * on the fallback legs.
+     */
+    private void failAfterWin(IOException failure) {
+        if (!tornDown.compareAndSet(false, true)) {
+            return;
+        }
+        LOGGER.warn("Direct leg failed after winning the join ({}); restarting the join via fallbacks",
+                failure.getMessage());
+        close();
+        if (errorListener != null) {
+            errorListener.accept(failure);
+        }
     }
 
     private void startE4mcFallback() {

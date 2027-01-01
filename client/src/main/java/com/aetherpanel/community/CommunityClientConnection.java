@@ -83,6 +83,12 @@ final class CommunityClientConnection implements JoinConnection {
                 + " readyDone=" + ready.isDone() + " relays=" + relay.diagnostics();
     }
 
+    /** Total game payload bytes on the direct leg, both directions. */
+    long gameTotalBytes() {
+        WebRtcPeer current = peer;
+        return current == null ? 0 : current.totalGameBytes();
+    }
+
     /** Last game-data activity on the direct leg (0 = nothing flowed yet). */
     long gameLastActivityMillis() {
         WebRtcPeer current = peer;

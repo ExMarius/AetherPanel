@@ -41,6 +41,14 @@ final class LoopbackProxy implements AutoCloseable {
                 return;
             }
             sockets.add(socket);
+            try {
+                // No Nagle on the game socket: on Windows loopback, Nagle plus
+                // delayed ACK stalls small Minecraft packets for up to ~200 ms,
+                // which feels exactly like server lag on an otherwise healthy
+                // connection.
+                socket.setTcpNoDelay(true);
+            } catch (IOException ignored) {
+            }
             // One data channel carries one TCP stream. Do not leave a second
             // loopback listener that could not be attached to this channel.
             try {

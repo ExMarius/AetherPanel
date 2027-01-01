@@ -167,19 +167,69 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
         beginAttempt(minecraft, parent, server, currentDirectory, key, attempt, startedAt);
     }
 
+    /**
+     * Single funnel for every join failure: ready errors, fatal leg errors,
+     * and post-connect teardown (a direct leg that died mid-login, reported
+     * through the error listener after ready already completed). Retries
+     * once automatically unless the join was cancelled/superseded, stopped
+     * manually, already retried, or failed for a reason retrying cannot fix
+     * (host not listed / rate-limited).
+     */
+    private static void onJoinFailure(Throwable error, JoinConnection connection, String key,
+                                      java.util.concurrent.atomic.AtomicInteger attempt, long startedAt,
+                                      MinecraftClient minecraft, Screen parent, CommunityServer server,
+                                      CommunityDirectory directory) {
+        if (connection == null) {
+            lastError = rootMessage(error);
+            refreshFromNetwork();
+            return;
+        }
+        boolean wasCancelled;
+        synchronized (WebRtcCommunityClient.class) {
+            wasCancelled = cancelledJoins.remove(connection);
+            if (pendingJoin == connection) {
+                pendingJoin = null;
+                joinInFlight = false;
+            }
+        }
+        CONNECTIONS.remove(key, connection);
+        connection.close();
+        String message = rootMessage(error);
+        boolean hopeless = message.contains("offline or not listed") || message.contains("too many requests");
+        boolean retry = !wasCancelled && !manualStop && !hopeless && attempt.get() == 0
+                && System.currentTimeMillis() - startedAt < 60_000;
+        if (retry) {
+            attempt.incrementAndGet();
+            CompletableFuture.delayedExecutor(1500, TimeUnit.MILLISECONDS).execute(() -> {
+                synchronized (WebRtcCommunityClient.class) {
+                    if (manualStop || joinInFlight || pendingJoin != null) {
+                        return;
+                    }
+                }
+                beginAttempt(minecraft, parent, server, directory, key, attempt, startedAt);
+            });
+            return;
+        }
+        if (!wasCancelled) {
+            lastError = "Could not connect to " + server.name() + ": " + message;
+            refreshFromNetwork();
+        }
+    }
+
     private static void beginAttempt(MinecraftClient minecraft, Screen parent, CommunityServer server,
                                      CommunityDirectory directory, String key,
                                      java.util.concurrent.atomic.AtomicInteger attempt, long startedAt) {
         final JoinConnection connection;
+        final java.util.concurrent.atomic.AtomicReference<JoinConnection> selfRef =
+                new java.util.concurrent.atomic.AtomicReference<>();
         synchronized (WebRtcCommunityClient.class) {
             manualStop = false;
             joinInFlight = true;
             try {
                 connection = new FallbackJoinConnection(directory.identity(),
-                        directory.relay(), server, error -> {
-                            lastError = rootMessage(error);
-                            refreshFromNetwork();
-                        });
+                        directory.relay(), server, error -> onJoinFailure(error, selfRef.get(), key, attempt,
+                                startedAt, minecraft, parent, server, directory));
+                selfRef.set(connection);
                 CONNECTIONS.put(key, connection);
                 pendingJoin = connection;
             } catch (IOException | RuntimeException e) {
@@ -192,35 +242,8 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
         // No announcement on purpose: pressing Join should feel instant and quiet.
         // The WebRTC attempt plus the relay-stream fallback share this budget.
         connection.ready().orTimeout(90, TimeUnit.SECONDS).whenComplete((port, error) -> {
-            boolean wasCancelled;
-            synchronized (WebRtcCommunityClient.class) {
-                wasCancelled = cancelledJoins.remove(connection);
-                if (pendingJoin == connection) {
-                    pendingJoin = null;
-                    joinInFlight = false;
-                }
-            }
             if (error != null) {
-                CONNECTIONS.remove(key, connection);
-                connection.close();
-                boolean retry = !wasCancelled && !manualStop && attempt.get() == 0
-                        && System.currentTimeMillis() - startedAt < 60_000;
-                if (retry) {
-                    attempt.incrementAndGet();
-                    CompletableFuture.delayedExecutor(1500, TimeUnit.MILLISECONDS).execute(() -> {
-                        synchronized (WebRtcCommunityClient.class) {
-                            if (manualStop || joinInFlight || pendingJoin != null) {
-                                return;
-                            }
-                        }
-                        beginAttempt(minecraft, parent, server, directory, key, attempt, startedAt);
-                    });
-                    return;
-                }
-                if (!wasCancelled) {
-                    lastError = "Could not connect to " + server.name() + ": " + rootMessage(error);
-                    refreshFromNetwork();
-                }
+                onJoinFailure(error, connection, key, attempt, startedAt, minecraft, parent, server, directory);
                 return;
             }
             lastError = null;

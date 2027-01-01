@@ -56,6 +56,12 @@ final class WebRtcPeer implements AutoCloseable {
     private volatile boolean remoteDescriptionSet;
     private volatile DataChannelBridge bridge;
 
+    /** Total game payload bytes on the game channel, both directions. */
+    public long totalGameBytes() {
+        DataChannelBridge current = bridge;
+        return current == null ? 0 : current.totalBytes();
+    }
+
     /** Wall-clock time of the last game bytes on the game channel, or 0 if none yet. */
     public long lastGameActivityMillis() {
         DataChannelBridge current = bridge;

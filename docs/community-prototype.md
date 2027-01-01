@@ -63,11 +63,12 @@ and Fabric API.
   voice datagrams travel through the same tunnel as framed streams the
   panel demultiplexes to the local voice server (one UDP socket per player),
   so voice also works with no direct path at all. A WebRTC voice channel
-  that opens later takes voice back over automatically. The direct leg must
-  prove game bytes actually flow within a few seconds of connecting; a leg
-  that connects but stays silent yields to e4mc immediately instead of
-  hanging the login, and a failed first attempt is retried once,
-  automatically. WebRTC voice datagrams are sent without retransmits (UDP
+  that opens later takes voice back over automatically. The direct leg
+  wins the moment it opens — no artificial waiting window; if it dies
+  mid-login (silence while login is still early), the join is torn down
+  and retried automatically on the fallback legs instead of hanging until
+  the game client's own timeout. WebRTC voice datagrams are sent without
+  retransmits (UDP
   semantics, like SVC itself); voice over e4mc still rides the reliable
   tunnel stream, so it remains the higher-latency bridge until the WebRTC
   upgrade lands. Admission ceilings
