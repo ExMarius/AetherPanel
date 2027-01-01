@@ -88,9 +88,9 @@ mai jos). Panelul (PC A) citește același `AETHER_STUN_URLS`; pentru test lasă
 ### Dacă vrei să forțezi alte relee Nostr (opțional; astea sunt default-urile)
 ```
 -Daether.webrtc.enabled=true
--Daether.nostr.relays=wss://nos.lol,wss://relay.damus.io,wss://relay.primal.net,wss://relay.snort.social,wss://relay.nostr.net,wss://nostr-pub.wellorder.net
+-Daether.nostr.relays=wss://nos.lol,wss://relay.damus.io,wss://relay.primal.net,wss://relay.snort.social,wss://relay.nostr.net,wss://nostr-pub.wellorder.net,wss://offchain.pub,wss://nostr.bitcoiner.social
 ```
-sau env: `AETHER_NOSTR_RELAYS=wss://nos.lol,wss://relay.damus.io,wss://relay.primal.net,wss://relay.snort.social,wss://relay.nostr.net,wss://nostr-pub.wellorder.net`
+sau env: `AETHER_NOSTR_RELAYS=wss://nos.lol,wss://relay.damus.io,wss://relay.primal.net,wss://relay.snort.social,wss://relay.nostr.net,wss://nostr-pub.wellorder.net,wss://offchain.pub,wss://nostr.bitcoiner.social`
 (CSV, `ws://` sau `wss://`; dacă un relay e căzut, înlocuiește-l.)
 
 ### TURN propriu (opțional, peste releul demonstrativ implicit)

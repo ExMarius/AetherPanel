@@ -711,12 +711,12 @@ impl Manager {
             let mut known: Option<Option<usize>> = None;
             loop {
                 match task_announcer.announce(&name, port).await {
-                    Ok(accepted) => {
+                    Ok((accepted, summary)) => {
                         if known != Some(Some(accepted)) {
                             known = Some(Some(accepted));
                             events.emit(DaemonEvent::Log {
                                 id: log_id.clone(),
-                                line: format!("[Community] Server announced on {accepted}/{relay_total} public Nostr relays."),
+                                line: format!("[Community] Server announced on {accepted}/{relay_total} public Nostr relays ({summary})."),
                             });
                         }
                     }

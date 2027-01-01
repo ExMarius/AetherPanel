@@ -290,7 +290,9 @@ public final class NostrProtocol {
             throw new IllegalArgumentException("Missing Nostr signing input");
         }
         checkPlaintextSize(plaintext);
-        return signEvent(identity, topic, plaintext, List.of(List.of("x", topic)));
+        // Announcements carry NIP-13 proof of work (see signEvent): large
+        // relays reject writes from unknown keys without it.
+        return signEvent(identity, topic, plaintext, List.of(List.of("x", topic)), 20);
     }
 
     /** Signs and NIP-44 encrypts a message for one recipient. */
@@ -309,7 +311,7 @@ public final class NostrProtocol {
             String content = EncryptedPayloads.encrypt(plaintext, conversationKey, nonce);
             checkPlaintextSize(content);
             return signEvent(identity, topic, content,
-                    List.of(List.of("x", topic), List.of("p", recipientPublicKey)));
+                    List.of(List.of("x", topic), List.of("p", recipientPublicKey)), 0);
         } catch (RuntimeException e) {
             throw e;
         } catch (Exception e) {
@@ -425,7 +427,7 @@ public final class NostrProtocol {
     }
 
     private static Event signEvent(Identity identity, String topic, String content,
-                                   List<List<String>> tags) {
+                                   List<List<String>> tags, int powDifficulty) {
         long createdAt = System.currentTimeMillis() / 1000L;
         int kind = kindForTopic(topic);
         // Parameterized-replaceable kinds (30000..40000) need a "d" tag to be
@@ -440,11 +442,46 @@ public final class NostrProtocol {
         }
         String canonical = canonical(identity.publicKey, createdAt, kind, allTags, content);
         byte[] id = sha256(canonical.getBytes(StandardCharsets.UTF_8));
+        if (powDifficulty > 0) {
+            // NIP-13 proof of work: mine a nonce tag until the id has enough
+            // leading zero bits. Must match sign_event_pow in the panel.
+            String marker = "aetherMinemarker9f3b";
+            List<List<String>> miningTags = new ArrayList<>(allTags);
+            miningTags.add(List.of("nonce", marker, Integer.toString(powDifficulty)));
+            String template = canonical(identity.publicKey, createdAt, kind, miningTags, content);
+            long counter = 0;
+            while (true) {
+                String mined = template.replace(marker, Long.toString(counter));
+                byte[] minedId = sha256(mined.getBytes(StandardCharsets.UTF_8));
+                if (leadingZeroBits(minedId) >= powDifficulty) {
+                    canonical = mined;
+                    id = minedId;
+                    break;
+                }
+                counter++;
+            }
+            List<List<String>> finalTags = new ArrayList<>(allTags);
+            finalTags.add(List.of("nonce", Long.toString(counter),
+                    Integer.toString(powDifficulty)));
+            allTags = finalTags;
+        }
         byte[] aux = new byte[32];
         RANDOM.nextBytes(aux);
         byte[] signature = Schnorr.sign(id, identity.secretKey(), aux);
         return new Event(HEX.formatHex(id), identity.publicKey, createdAt, kind, allTags,
                 content, HEX.formatHex(signature));
+    }
+
+    private static int leadingZeroBits(byte[] id) {
+        int bits = 0;
+        for (byte value : id) {
+            if (value == 0) {
+                bits += 8;
+            } else {
+                return bits + Integer.numberOfLeadingZeros(value) - 24;
+            }
+        }
+        return bits;
     }
 
     private static String canonical(String pubkey, long createdAt, int kind,

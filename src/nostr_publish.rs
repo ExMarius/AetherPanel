@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 /// Public relays used when `AETHER_NOSTR_RELAYS` is not set.
-pub const DEFAULT_RELAYS: &[&str] = &["wss://nos.lol", "wss://relay.damus.io", "wss://relay.primal.net", "wss://relay.snort.social", "wss://relay.nostr.net", "wss://nostr-pub.wellorder.net"];
+pub const DEFAULT_RELAYS: &[&str] = &["wss://nos.lol", "wss://relay.damus.io", "wss://relay.primal.net", "wss://relay.snort.social", "wss://relay.nostr.net", "wss://nostr-pub.wellorder.net", "wss://offchain.pub", "wss://nostr.bitcoiner.social"];
 
 /// Must match `NostrProtocol.ROOT_TOPIC` in the Fabric client.
 const ROOT_TOPIC_SEED: &str = "aetherpanel-community-servers-v1";
@@ -219,8 +219,9 @@ impl Announcer {
         self.publish(&message.to_string()).await
     }
 
-    /// Publishes an `announce` event. Returns how many relays accepted it.
-    pub async fn announce(&self, name: &str, port: u16) -> Result<usize> {
+    /// Publishes an `announce` event. Returns how many relays accepted it
+    /// and a per-relay summary for the panel console.
+    pub async fn announce(&self, name: &str, port: u16) -> Result<(usize, String)> {
         // The port only selects the local server to read; it is never published.
         let mut message = self.payload(name);
         // Server-list details (players, MOTD, version, latency) are read from the local server.
@@ -234,7 +235,7 @@ impl Announcer {
             }
             Err(_) => message["online"] = json!(false),
         }
-        self.publish(&message.to_string()).await
+        self.publish_detailed(&message.to_string()).await
     }
 
     /// Publishes a `bye` event so clients remove the server immediately.
@@ -250,30 +251,61 @@ impl Announcer {
     }
 
     async fn publish(&self, content: &str) -> Result<usize> {
+        Ok(self.publish_detailed(content).await?.0)
+    }
+
+    /// Publishes with proof of work and reports which relays accepted.
+    /// Acceptance differs per relay (auth, PoW and rate-limit policies);
+    /// a bare count hid which relays were refusing announcements.
+    async fn publish_detailed(&self, content: &str) -> Result<(usize, String)> {
         let topic = root_topic();
         let tags = json!([["x", topic]]);
         let created_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .context("system clock is before 1970")?
             .as_secs();
-        let event = sign_event(&self.identity, created_at, kind_for_topic(&topic), &tags, content)?;
+        let event = sign_event_pow(&self.identity, created_at, kind_for_topic(&topic), &tags, content, 20)?;
         let results = join_all(self.relays.iter().map(|relay| send_to_relay(relay, &event))).await;
-        let accepted = results.iter().filter(|result| result.is_ok()).count();
-        if accepted == 0 {
-            let first = results.into_iter().find_map(Result::err);
-            return match first {
-                Some(err) => Err(err.context("no Nostr relay accepted the community announcement")),
-                None => bail!("no Nostr relay accepted the community announcement"),
-            };
+        let mut accepted_urls: Vec<String> = Vec::new();
+        let mut failures: Vec<String> = Vec::new();
+        for (relay, result) in self.relays.iter().zip(results) {
+            match result {
+                Ok(()) => accepted_urls.push(relay_host(relay)),
+                Err(err) => failures.push(format!("{}: {err:#}", relay_host(relay))),
+            }
         }
-        Ok(accepted)
+        let accepted = accepted_urls.len();
+        if accepted == 0 {
+            return Err(anyhow!(failures.join("; ")).context("no Nostr relay accepted the community announcement"));
+        }
+        let mut summary = format!(
+            "accepted: {} | rejected: {}",
+            accepted_urls.join(", "),
+            failures.join("; ")
+        );
+        summary.truncate(300);
+        Ok((accepted, summary))
     }
 }
 
-pub(crate) fn sign_event(identity: &Identity, created_at: u64, kind: u32, tags: &Value, content: &str) -> Result<Value> {
-    // Parameterized-replaceable kinds (30000..40000) are only stored and
-    // replaced correctly with a "d" tag; give each event its own address.
-    let tags = if (30_000..40_000).contains(&kind) {
+fn relay_host(relay: &str) -> String {
+    relay.trim_start_matches("wss://").trim_start_matches("ws://").to_string()
+}
+
+fn leading_zero_bits(id: &[u8; 32]) -> u32 {
+    let mut bits = 0;
+    for byte in id {
+        if *byte == 0 {
+            bits += 8;
+        } else {
+            return bits + byte.leading_zeros();
+        }
+    }
+    bits
+}
+
+fn ensure_d_tag(tags: &Value, kind: u32) -> Result<Value> {
+    if (30_000..40_000).contains(&kind) {
         let mut tags = tags.clone();
         let has_d = tags.as_array().map(|array| {
             array.iter().any(|tag| {
@@ -290,21 +322,21 @@ pub(crate) fn sign_event(identity: &Identity, created_at: u64, kind: u32, tags: 
                 array.push(json!(["d", hex(&d)]));
             }
         }
-        tags
+        Ok(tags)
     } else {
-        tags.clone()
-    };
-    // NIP-01: the event id is the SHA-256 of this exact JSON array.
-    let canonical = json!([0, identity.pubkey, created_at, kind, &tags, content]).to_string();
-    let id: [u8; 32] = Sha256::digest(canonical.as_bytes()).into();
+        Ok(tags.clone())
+    }
+}
+
+fn finish_sign(identity: &Identity, id: &[u8; 32], created_at: u64, kind: u32, tags: Value, content: &str) -> Result<Value> {
     let mut aux = [0u8; 32];
     getrandom::getrandom(&mut aux).context("cannot read OS randomness")?;
     let signature = identity
         .key
-        .sign_raw(&id, &aux)
+        .sign_raw(id, &aux)
         .map_err(|err| anyhow!("cannot sign Nostr event: {err}"))?;
     Ok(json!({
-        "id": hex(&id),
+        "id": hex(id),
         "pubkey": identity.pubkey,
         "created_at": created_at,
         "kind": kind,
@@ -312,6 +344,55 @@ pub(crate) fn sign_event(identity: &Identity, created_at: u64, kind: u32, tags: 
         "content": content,
         "sig": hex(&signature.to_bytes()),
     }))
+}
+
+/// Signs with NIP-13 proof of work: a ["nonce", counter, difficulty] tag is
+/// mined until the event id has at least `difficulty` leading zero bits.
+/// Large public relays reject writes from unknown keys without it; that left
+/// announcements accepted by only a minority of relays in the field.
+pub(crate) fn sign_event_pow(identity: &Identity, created_at: u64, kind: u32, tags: &Value, content: &str, difficulty: u32) -> Result<Value> {
+    const MARKER: &str = "aetherMinemarker9f3b";
+    let mut tags = ensure_d_tag(tags, kind)?;
+    if let Some(array) = tags.as_array_mut() {
+        array.push(json!(["nonce", MARKER, difficulty.to_string()]));
+    }
+    let tags_json = tags.to_string();
+    let prefix = format!("[0,\"{}\",{},{},", identity.pubkey, created_at, kind);
+    let content_json = serde_json::to_string(content).unwrap_or_else(|_| "\"\"".to_string());
+    let mut counter: u64 = 0;
+    let id: [u8; 32] = loop {
+        let mined_tags = tags_json.replacen(MARKER, &counter.to_string(), 1);
+        let canonical = format!("{prefix}{mined_tags},{content_json}]");
+        let digest: [u8; 32] = Sha256::digest(canonical.as_bytes()).into();
+        if leading_zero_bits(&digest) >= difficulty {
+            break digest;
+        }
+        counter += 1;
+    };
+    if let Some(array) = tags.as_array_mut() {
+        for tag in array.iter_mut() {
+            let is_nonce = tag.as_array()
+                .and_then(|tag| tag.get(1))
+                .and_then(|value| value.as_str())
+                == Some(MARKER);
+            if is_nonce {
+                if let Some(values) = tag.as_array_mut() {
+                    values[1] = json!(counter.to_string());
+                }
+            }
+        }
+    }
+    finish_sign(identity, &id, created_at, kind, tags, content)
+}
+
+pub(crate) fn sign_event(identity: &Identity, created_at: u64, kind: u32, tags: &Value, content: &str) -> Result<Value> {
+    // Parameterized-replaceable kinds (30000..40000) are only stored and
+    // replaced correctly with a "d" tag; give each event its own address.
+    let tags = ensure_d_tag(tags, kind)?;
+    // NIP-01: the event id is the SHA-256 of this exact JSON array.
+    let canonical = json!([0, identity.pubkey, created_at, kind, &tags, content]).to_string();
+    let id: [u8; 32] = Sha256::digest(canonical.as_bytes()).into();
+    finish_sign(identity, &id, created_at, kind, tags, content)
 }
 
 pub(crate) async fn send_to_relay(relay: &str, event: &Value) -> Result<()> {
@@ -328,12 +409,17 @@ pub(crate) async fn send_to_relay(relay: &str, event: &Value) -> Result<()> {
         .send(Message::Text(frame.into()))
         .await
         .with_context(|| format!("cannot send to {relay}"))?;
+    let mut rejection = String::new();
     let accepted = tokio::time::timeout(ACK_TIMEOUT, async {
         while let Some(message) = socket.next().await {
             match message {
                 Ok(Message::Text(text)) => {
-                    let text = text.as_str();
+                    let owned = text.to_string();
+                    let text = owned.as_str();
                     if text.contains("\"OK\"") {
+                        if !text.contains("true") {
+                            rejection = text.chars().take(140).collect();
+                        }
                         return text.contains("true");
                     }
                 }
@@ -348,8 +434,10 @@ pub(crate) async fn send_to_relay(relay: &str, event: &Value) -> Result<()> {
     let _ = socket.close(None).await;
     if accepted {
         Ok(())
+    } else if rejection.is_empty() {
+        bail!("{relay} did not accept the event (no reply)")
     } else {
-        bail!("{relay} did not accept the event")
+        bail!("{relay} did not accept the event: {rejection}")
     }
 }
 
@@ -388,6 +476,22 @@ mod tests {
         assert_eq!(event["kind"], 30342);
         // Parameterized-replaceable kinds carry a "d" tag so relays store them.
         assert!(event["tags"].as_array().expect("tags").iter().any(|tag| tag[0] == "d"));
+    }
+
+    #[test]
+    fn proof_of_work_event_meets_its_difficulty() {
+        let identity = Identity::generate().expect("identity");
+        let tags = json!([["x", root_topic()]]);
+        let event = sign_event_pow(&identity, 1_700_000_000, 30342, &tags, "{}", 12).expect("event");
+        let id_hex = event["id"].as_str().expect("id");
+        let bytes: Vec<u8> = (0..id_hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&id_hex[i..i + 2], 16).expect("hex"))
+            .collect();
+        let zeros: u32 = bytes.iter().take_while(|byte| **byte == 0).count() as u32 * 8
+            + bytes.iter().find(|byte| **byte != 0).map(|byte| byte.leading_zeros()).unwrap_or(0);
+        assert!(zeros >= 12, "id {id_hex} has only {zeros} leading zero bits");
+        assert!(event["tags"].as_array().expect("tags").iter().any(|tag| tag[0] == "nonce" && tag[2] == "12"));
     }
 }
 

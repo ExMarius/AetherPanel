@@ -32,7 +32,8 @@ public final class NostrRelay implements AutoCloseable {
     // on two of them (seen in the field) left no working path at all.
     private static final List<String> DEFAULT_RELAYS = List.of(
             "wss://nos.lol", "wss://relay.damus.io", "wss://relay.primal.net",
-            "wss://relay.snort.social", "wss://relay.nostr.net", "wss://nostr-pub.wellorder.net");
+            "wss://relay.snort.social", "wss://relay.nostr.net", "wss://nostr-pub.wellorder.net",
+            "wss://offchain.pub", "wss://nostr.bitcoiner.social");
     private static final int MAX_PENDING_EVENTS = 256;
     private static final int MAX_EVENTS_IN_MEMORY = 16 * 1024;
 
