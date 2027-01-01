@@ -147,35 +147,33 @@ public final class WebRtcRuntime {
         return configuration;
     }
 
-    // Default demo TURN relay (see turnServers): the donated Masquerade
-    // relay its author runs for public testing, with published credentials.
-    // The better-known demo relays (Metered static-auth, freeturn) no
-    // longer answer Allocate at all; this one was verified allocating by
-    // interop/turn_probe.py. Exactly one url on purpose: relay candidates
-    // arriving from the Rust bridge carry no serverUrl (its candidate type
-    // has none), so libwebrtc can bind them to the only allocation
-    // unambiguously. See WebRtcPeer.addCandidateNow.
-    static final String DEFAULT_TURN_URL = "turn:turn.evan-brass.net:3478";
-    static final String DEFAULT_TURN_USERNAME = "guest";
-    static final String DEFAULT_TURN_PASSWORD = "password";
+    // No TURN relay by default. The public demo relay that used to be the
+    // default was removed after field tests: it is geographically far from
+    // the players (hundreds of ms of ping) and its allocations die
+    // mid-session, taking game and voice down together. Direct pairs and
+    // the e4mc tunnel carry joins; a relay is only used when the operator
+    // configures one (aether.turn.url + credentials, or env equivalents).
+    // Note for WebRtcPeer.addCandidateNow: relay candidates arriving from
+    // the Rust bridge carry no serverUrl; with a configured TURN,
+    // effectiveTurnUrl() below binds them to that allocation.
 
     /** The TURN url a relay candidate without a serverUrl should bind to, or null when TURN is off. */
     static String effectiveTurnUrl() {
         String url = setting("aether.turn.url", "AETHER_TURN_URL");
-        if (url == null || url.isBlank()) {
-            return DEFAULT_TURN_URL;
+        if (url == null || url.isBlank() || url.equalsIgnoreCase("none")) {
+            return null;
         }
-        return url.equalsIgnoreCase("none") ? null : url;
+        return url;
     }
 
     /**
-     * TURN servers to offer. A fully configured custom server wins; otherwise
-     * the public demo relay (a donated Masquerade instance, see
-     * DEFAULT_TURN_URL) is the default fallback so cross-network joins work
-     * out of the box; the url "none" disables the relay entirely. A partial
-     * custom configuration is an error, never silently ignored. Relayed
-     * traffic stays DTLS-encrypted end to end, so a relay operator cannot
-     * read the game stream.
+     * TURN servers to offer. No relay unless the operator configured one:
+     * a public demo relay proved harmful in the field (far geography =
+     * hundreds of ms ping, allocations dying mid-session). The url "none"
+     * (or nothing configured) means no relay. A partial custom
+     * configuration is an error, never silently ignored. Relayed traffic
+     * stays DTLS-encrypted end to end, so a relay operator cannot read
+     * the game stream.
      */
     static java.util.List<RTCIceServer> turnServers(String url, String username, String password)
             throws IOException {
@@ -187,7 +185,6 @@ public final class WebRtcRuntime {
             return servers;
         }
         if (trimmedUrl.isEmpty() && trimmedUser.isEmpty() && trimmedPass.isEmpty()) {
-            servers.add(turnServer(DEFAULT_TURN_URL, DEFAULT_TURN_USERNAME, DEFAULT_TURN_PASSWORD));
             return servers;
         }
         if (trimmedUrl.isEmpty() || trimmedUser.isEmpty() || trimmedPass.isEmpty()) {

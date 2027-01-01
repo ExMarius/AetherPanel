@@ -106,17 +106,13 @@ const CHANNEL_QUEUE: usize = 256;
 /// Public STUN servers, used when `AETHER_STUN_URLS` is not set.
 const DEFAULT_STUN_URLS: &str = "stun:stun.l.google.com:19302,stun:stun.cloudflare.com:3478";
 
-/// Public demo TURN relay used when no TURN is configured: the donated
-/// Masquerade relay its author runs for public testing (published
-/// guest/password credentials). The better-known demo relays no longer
-/// answer Allocate at all (Metered's static-auth and freeturn were both
-/// verified dead by `interop/turn_probe.py`), while this one allocates.
-/// Without a relay, two peers behind restrictive NATs often have no
-/// direct path at all. Relayed traffic stays DTLS-encrypted end to end,
-/// so the relay cannot read the game stream; a demo relay can still be
-/// slow or unavailable, so a configured TURN always wins.
-const DEMO_TURN_URLS: &[&str] = &["turn:turn.evan-brass.net:3478"];
-const DEMO_TURN_CREDENTIALS: (&str, &str) = ("guest", "password");
+/// No TURN relay by default. The public demo relay that used to be the
+/// default was removed after field tests: it is geographically far from
+/// the players (hundreds of ms of ping) and its allocations die
+/// mid-session, taking game and voice down together. Direct srflx/host
+/// pairs carry the normal case and the e4mc tunnel is the relay fallback,
+/// so a relay is only used when the operator configures a TURN server
+/// they trust (AETHER_TURN_URL with credentials; `none` disables).
 /// Reason sent to the player when no direct path could be built.
 const REASON_DIRECT_FAILED: &str = "direct_connection_failed";
 const OUTBOX_QUEUE: usize = 512;
@@ -850,9 +846,9 @@ fn stun_urls() -> Vec<String> {
 }
 
 /// TURN servers from the environment: `AETHER_TURN_URL` with
-/// `AETHER_TURN_USERNAME`/`AETHER_TURN_PASSWORD` wins, `none` disables the
-/// relay, and nothing configured falls back to the public demo relay. A custom
-/// URL without credentials is ignored with a warning, never half-configured.
+/// `AETHER_TURN_USERNAME`/`AETHER_TURN_PASSWORD` configures a relay; `none`
+/// (or nothing configured) means no relay at all. A custom URL without
+/// credentials is ignored with a warning, never half-configured.
 fn turn_servers() -> Vec<RTCIceServer> {
     turn_servers_from(
         std::env::var("AETHER_TURN_URL").ok(),
@@ -874,20 +870,6 @@ fn turn_entry(url: String, username: String, credential: String) -> RTCIceServer
     .unwrap_or_default()
 }
 
-/// The default demo TURN entries (see `DEMO_TURN_URLS`).
-fn demo_turn_servers() -> Vec<RTCIceServer> {
-    DEMO_TURN_URLS
-        .iter()
-        .map(|url| {
-            turn_entry(
-                (*url).to_string(),
-                DEMO_TURN_CREDENTIALS.0.to_string(),
-                DEMO_TURN_CREDENTIALS.1.to_string(),
-            )
-        })
-        .collect()
-}
-
 fn turn_servers_from(
     url: Option<String>,
     username: Option<String>,
@@ -901,7 +883,7 @@ fn turn_servers_from(
         return Vec::new();
     }
     match (url, username, password) {
-        (None, None, None) => demo_turn_servers(),
+        (None, None, None) => Vec::new(),
         (Some(url), Some(username), Some(password)) => vec![turn_entry(url, username, password)],
         _ => {
             tracing::warn!(
@@ -1122,9 +1104,6 @@ async fn drive(
             ),
         );
     }
-    if relay_candidates == 0 {
-        spawn_turn_probe(server_id_for(listing));
-    }
     Ok(reason)
 }
 
@@ -1136,85 +1115,6 @@ fn voice_port_from(raw: Option<String>) -> u16 {
     raw.and_then(|value| value.trim().parse::<u16>().ok())
         .filter(|port| *port >= 1)
         .unwrap_or(DEFAULT_VOICE_PORT)
-}
-
-static TURN_PROBED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// One-shot reachability probe for the demo TURN servers, reported to the
-/// server console. Zero relay candidates can mean "unreachable from this
-/// network" or "rejected at allocation"; a STUN reply on each TURN port and
-/// a TCP connect to the TLS port separate the two.
-fn spawn_turn_probe(server_id: String) {
-    if TURN_PROBED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        return;
-    }
-    tokio::spawn(async move {
-        for (label, addr) in [("evanbrass UDP 3478", "turn.evan-brass.net:3478")] {
-            match stun_binding_probe(addr).await {
-                Ok(true) => console_log(
-                    &server_id,
-                    &format!("[Community] TURN check: {label} reachable (STUN reply)."),
-                ),
-                Ok(false) => console_log(
-                    &server_id,
-                    &format!(
-                        "[Community] TURN check: {label} no reply (unreachable from this network)."
-                    ),
-                ),
-                Err(err) => console_log(
-                    &server_id,
-                    &format!("[Community] TURN check: {label} failed: {err}"),
-                ),
-            }
-        }
-        match tokio::time::timeout(
-            Duration::from_secs(5),
-            TcpStream::connect("turn.evan-brass.net:443"),
-        )
-        .await
-        {
-            Ok(Ok(_)) => console_log(
-                &server_id,
-                "[Community] TURN check: evanbrass TCP 443 reachable.",
-            ),
-            _ => console_log(
-                &server_id,
-                "[Community] TURN check: evanbrass TCP 443 unreachable.",
-            ),
-        }
-    });
-}
-
-async fn stun_binding_probe(addr: &str) -> std::io::Result<bool> {
-    let socket = UdpSocket::bind("0.0.0.0:0").await?;
-    socket.connect(addr).await?;
-    let mut txn = [0u8; 12];
-    let seed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    txn[..8].copy_from_slice(&seed.to_le_bytes()[..8]);
-    txn[8..].copy_from_slice(&std::process::id().to_le_bytes()[..4]);
-    let mut request = Vec::with_capacity(20);
-    request.extend_from_slice(&0x0001u16.to_be_bytes());
-    request.extend_from_slice(&0u16.to_be_bytes());
-    request.extend_from_slice(&0x2112A442u32.to_be_bytes());
-    request.extend_from_slice(&txn);
-    socket.send(&request).await?;
-    let mut buffer = [0u8; 128];
-    match tokio::time::timeout(Duration::from_secs(5), socket.recv(&mut buffer)).await {
-        Ok(Ok(count)) => Ok(is_stun_binding_response(&buffer[..count], &txn)),
-        Ok(Err(err)) => Err(err),
-        Err(_) => Ok(false),
-    }
-}
-
-fn is_stun_binding_response(bytes: &[u8], txn: &[u8; 12]) -> bool {
-    bytes.len() >= 20
-        && bytes[0] == 0x01
-        && bytes[1] == 0x01
-        && bytes[4..8] == 0x2112A442u32.to_be_bytes()
-        && &bytes[8..20] == txn
 }
 
 /// Forwards one voice data channel to a local UDP socket (the voice server
@@ -1511,17 +1411,10 @@ mod tests {
     }
 
     #[test]
-    fn turn_fallback_defaults_to_the_public_demo_relay() {
-        let servers = turn_servers_from(None, None, None);
-        assert_eq!(servers.len(), DEMO_TURN_URLS.len());
-        assert!(servers.iter().all(|server| server.urls.len() == 1));
-        assert_eq!(servers[0].urls, vec!["turn:turn.evan-brass.net:3478".to_string()]);
-        assert_eq!(servers[0].username, DEMO_TURN_CREDENTIALS.0);
-        assert_eq!(servers[0].credential, DEMO_TURN_CREDENTIALS.1);
-        assert_eq!(
-            serde_json::to_value(&servers[0]).unwrap()["credential_type"],
-            "Password"
-        );
+    fn turn_is_off_unless_configured() {
+        // No default relay: direct pairs and the e4mc tunnel carry joins;
+        // a TURN server is only used when the operator configures one.
+        assert!(turn_servers_from(None, None, None).is_empty());
     }
 
     #[test]
@@ -1537,18 +1430,6 @@ mod tests {
         assert_eq!(custom[0].credential, "p");
         // A custom URL without credentials is ignored, not half-configured.
         assert!(turn_servers_from(Some("turn:example.com:3478".to_string()), None, None).is_empty());
-    }
-
-    #[test]
-    fn stun_binding_response_matching() {
-        let txn = [7u8; 12];
-        let mut good = vec![0x01, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42];
-        good.extend_from_slice(&txn);
-        assert!(is_stun_binding_response(&good, &txn));
-        let mut wrong_txn = good.clone();
-        wrong_txn[19] = 9;
-        assert!(!is_stun_binding_response(&wrong_txn, &txn));
-        assert!(!is_stun_binding_response(&good[..10], &txn));
     }
 
     #[test]
