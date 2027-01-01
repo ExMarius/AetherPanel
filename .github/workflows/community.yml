@@ -242,6 +242,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: community-prototype
+          target_commitish: ${{ github.sha }}
           name: AetherPanel Community Prototype
           prerelease: true
           files: dist/*
@@ -274,6 +275,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: community-webrtc-test-${{ github.run_id }}
+          target_commitish: ${{ github.sha }}
           name: AetherPanel WebRTC Test ${{ github.run_id }}
           prerelease: true
           files: |
