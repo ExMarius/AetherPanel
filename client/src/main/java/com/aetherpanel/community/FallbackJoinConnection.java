@@ -33,16 +33,16 @@ final class FallbackJoinConnection implements JoinConnection {
      *  only one that can carry voice) wins whenever it exists; short enough
      *  that a doomed direct attempt does not stall the join for half a
      *  minute. The relay-stream leg only starts if the e4mc leg fails. */
-    private static final long DIRECT_GRACE_MS = 15_000;
+    private static final long DIRECT_GRACE_MS = 10_000;
     /** How long the e4mc leg may stay unanswered before the stream leg starts. */
-    private static final long E4MC_ANSWER_TIMEOUT_MS = 25_000;
+    private static final long E4MC_ANSWER_TIMEOUT_MS = 20_000;
     /** How long the relay stream may stay unanswered before the join fails clearly. */
-    private static final long STREAM_ANSWER_TIMEOUT_MS = 20_000;
+    private static final long STREAM_ANSWER_TIMEOUT_MS = 15_000;
     /** Window after the direct leg connects in which game bytes must actually
      *  flow for that leg to win. A leg whose path dies mid-login otherwise
      *  hangs the game client until its own timeout and the fallbacks never
      *  get their chance; a silent leg starts the e4mc leg immediately. */
-    private static final long DIRECT_FLOW_CHECK_MS = 10_000;
+    private static final long DIRECT_FLOW_CHECK_MS = 6_000;
 
     private final NostrProtocol.Identity identity;
     private final NostrRelay relay;
@@ -120,7 +120,7 @@ final class FallbackJoinConnection implements JoinConnection {
                         closeStreamQuietly();
                         closeE4mcQuietly();
                     }
-                }, 15_000, TimeUnit.MILLISECONDS);
+                }, 10_000, TimeUnit.MILLISECONDS);
             }
         }, DIRECT_FLOW_CHECK_MS, TimeUnit.MILLISECONDS);
     }

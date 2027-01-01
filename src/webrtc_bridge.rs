@@ -1215,6 +1215,18 @@ fn is_stun_binding_response(bytes: &[u8], txn: &[u8; 12]) -> bool {
 /// server. Tasks register in `tasks` so they end with the session.
 async fn open_voice(channel: Arc<RTCDataChannel>, activity: Activity, tasks: Tasks, listing: &str) {
     let port = voice_port();
+    // Register the handler BEFORE the socket bind, exactly like the game
+    // bridge: webrtc-rs discards messages that arrive with no handler set.
+    // Voice is loss-tolerant by design (and the guest creates the channel
+    // without retransmits), so the queue drops on full (try_send) instead
+    // of stalling fresh audio behind a full buffer.
+    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
+    channel.on_message(Box::new(move |message: DataChannelMessage| {
+        let tx = tx.clone();
+        Box::pin(async move {
+            let _ = tx.try_send(message.data.to_vec());
+        })
+    }));
     let socket = match UdpSocket::bind("127.0.0.1:0").await {
         Ok(socket) => Arc::new(socket),
         Err(_) => return,
@@ -1224,13 +1236,6 @@ async fn open_voice(channel: Arc<RTCDataChannel>, activity: Activity, tasks: Tas
         &server_id_for(listing),
         "[Community] Voice channel open (forwarding voice UDP to the game server).",
     );
-    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
-    channel.on_message(Box::new(move |message: DataChannelMessage| {
-        let tx = tx.clone();
-        Box::pin(async move {
-            let _ = tx.send(message.data.to_vec()).await;
-        })
-    }));
     let to_server = socket.clone();
     let to_server_activity = activity.clone();
     let to_server_task = tokio::spawn(async move {

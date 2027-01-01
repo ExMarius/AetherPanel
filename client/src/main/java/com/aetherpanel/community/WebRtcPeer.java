@@ -84,10 +84,13 @@ final class WebRtcPeer implements AutoCloseable {
                 init.ordered = true;
                 init.protocol = "aetherpanel-v1";
                 setChannel(created.createDataChannel("aetherpanel", init));
-                // Voice datagrams ride a second, unordered channel so a late
-                // packet never blocks the ones behind it.
+                // Voice datagrams ride a second, unordered channel with no
+                // retransmits: a lost packet is dropped, never delivered late,
+                // exactly like the UDP traffic Simple Voice Chat expects.
+                // Reliable delivery here only turns packet loss into lag.
                 RTCDataChannelInit voiceInit = new RTCDataChannelInit();
                 voiceInit.ordered = false;
+                voiceInit.maxRetransmits = 0;
                 voiceInit.protocol = "aetherpanel-voice-v1";
                 setVoiceChannel(created.createDataChannel("aether-voice", voiceInit));
             }

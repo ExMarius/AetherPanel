@@ -114,19 +114,71 @@ final class E4mcProxy implements AutoCloseable {
      */
     static Socket connectRelay(String domain) throws IOException {
         List<InetSocketAddress> candidates = relayCandidates(domain);
-        IOException last = null;
-        for (InetSocketAddress candidate : candidates) {
-            Socket socket = new Socket();
-            try {
-                socket.connect(candidate, RELAY_CONNECT_TIMEOUT_MS);
-                socket.setTcpNoDelay(true);
-                return socket;
-            } catch (IOException e) {
-                last = e;
-                closeQuietly(socket);
-            }
+        if (candidates.isEmpty()) {
+            throw new UnknownHostException(domain);
         }
-        throw last != null ? last : new UnknownHostException(domain);
+        // Race every candidate at once instead of probing sequentially: a
+        // dead address (an unreachable IPv6 is common) used to burn a full
+        // connect timeout before the next candidate was even tried. The
+        // first socket that connects wins; latecomers close themselves.
+        int racersCount = Math.min(candidates.size(), 8);
+        java.util.concurrent.BlockingQueue<Socket> successes = new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.concurrent.atomic.AtomicInteger pending = new java.util.concurrent.atomic.AtomicInteger(racersCount);
+        java.util.concurrent.atomic.AtomicReference<IOException> last = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicBoolean finished = new java.util.concurrent.atomic.AtomicBoolean();
+        for (int i = 0; i < racersCount; i++) {
+            InetSocketAddress candidate = candidates.get(i);
+            Thread racer = new Thread(() -> {
+                Socket socket = new Socket();
+                try {
+                    socket.connect(candidate, RELAY_CONNECT_TIMEOUT_MS);
+                    socket.setTcpNoDelay(true);
+                    if (finished.get()) {
+                        closeQuietly(socket);
+                    } else {
+                        successes.offer(socket);
+                        if (finished.get() && successes.remove(socket)) {
+                            // Lost the race while offering; take it back.
+                            closeQuietly(socket);
+                        }
+                    }
+                } catch (IOException e) {
+                    last.compareAndSet(null, e);
+                    closeQuietly(socket);
+                } finally {
+                    pending.decrementAndGet();
+                }
+            }, "aether-e4mc-race");
+            racer.setDaemon(true);
+            racer.start();
+        }
+        try {
+            while (true) {
+                Socket winner = successes.poll(50, java.util.concurrent.TimeUnit.MILLISECONDS);
+                if (winner != null) {
+                    finished.set(true);
+                    Socket extra;
+                    while ((extra = successes.poll()) != null) {
+                        closeQuietly(extra);
+                    }
+                    return winner;
+                }
+                if (pending.get() == 0) {
+                    break;
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            finished.set(true);
+            Socket extra;
+            while ((extra = successes.poll()) != null) {
+                closeQuietly(extra);
+            }
+            throw new IOException("Interrupted while connecting to the e4mc relay", e);
+        }
+        finished.set(true);
+        IOException error = last.get();
+        throw error != null ? error : new UnknownHostException(domain);
     }
 
     private static List<InetSocketAddress> relayCandidates(String domain) {

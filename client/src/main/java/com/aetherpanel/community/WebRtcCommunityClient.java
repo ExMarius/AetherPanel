@@ -158,13 +158,24 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
         for (JoinConnection old : stale) {
             old.close();
         }
+        // One automatic retry: a first attempt that fails quickly (a relay
+        // hiccup, a stale listing, a lost race) should not cost a second
+        // click. It fires only when nothing superseded this join meanwhile.
+        final java.util.concurrent.atomic.AtomicInteger attempt = new java.util.concurrent.atomic.AtomicInteger();
+        final long startedAt = System.currentTimeMillis();
+        beginAttempt(minecraft, parent, server, currentDirectory, key, attempt, startedAt);
+    }
+
+    private static void beginAttempt(MinecraftClient minecraft, Screen parent, CommunityServer server,
+                                     CommunityDirectory directory, String key,
+                                     java.util.concurrent.atomic.AtomicInteger attempt, long startedAt) {
         final JoinConnection connection;
         synchronized (WebRtcCommunityClient.class) {
             manualStop = false;
             joinInFlight = true;
             try {
-                connection = new FallbackJoinConnection(currentDirectory.identity(),
-                        currentDirectory.relay(), server, error -> {
+                connection = new FallbackJoinConnection(directory.identity(),
+                        directory.relay(), server, error -> {
                             lastError = rootMessage(error);
                             refreshFromNetwork();
                         });
@@ -191,6 +202,20 @@ public final class WebRtcCommunityClient implements ClientModInitializer {
             if (error != null) {
                 CONNECTIONS.remove(key, connection);
                 connection.close();
+                boolean retry = !wasCancelled && !manualStop && attempt.get() == 0
+                        && System.currentTimeMillis() - startedAt < 60_000;
+                if (retry) {
+                    attempt.incrementAndGet();
+                    CompletableFuture.delayedExecutor(1500, TimeUnit.MILLISECONDS).execute(() -> {
+                        synchronized (WebRtcCommunityClient.class) {
+                            if (manualStop || joinInFlight || pendingJoin != null) {
+                                return;
+                            }
+                        }
+                        beginAttempt(minecraft, parent, server, directory, key, attempt, startedAt);
+                    });
+                    return;
+                }
                 if (!wasCancelled) {
                     lastError = "Could not connect to " + server.name() + ": " + rootMessage(error);
                     refreshFromNetwork();
