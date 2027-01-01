@@ -112,8 +112,13 @@ final class FallbackJoinConnection implements JoinConnection {
                 if (ready.complete(port)) {
                     scheduler.shutdownNow();
                     // Do not close the WebRTC leg: it may still connect in the
-                    // background and then carry voice, which the relay cannot.
+                    // background and then carry voice at lower latency. Until
+                    // (unless) it does, voice rides the same e4mc tunnel.
                     LOGGER.info("E4mc relay connected; WebRTC leg keeps trying in the background for voice");
+                    String domain = created.domain();
+                    if (domain != null) {
+                        webrtc.useE4mcVoice(domain);
+                    }
                 } else {
                     created.close();
                 }

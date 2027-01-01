@@ -58,10 +58,16 @@ and Fabric API.
   password and do not share it further. The relay is a third party with no
   uptime guarantee and may rate-limit; it only forwards the game's own
   encrypted traffic. If the e4mc leg fails, the previous relay-stream
-  transport over the Nostr relays is tried last. Voice is unaffected: it
-  still rides the WebRTC leg (direct or TURN) whenever that connects.
-  `AETHER_E4MC=off` on the host (or `-Daether.e4mc=off` on the client)
-  disables the e4mc leg.
+  transport over the Nostr relays is tried last. Voice rides the WebRTC leg
+  (direct or TURN) whenever that connects; when the game itself is on e4mc,
+  voice datagrams travel through the same tunnel as framed streams the
+  panel demultiplexes to the local voice server (one UDP socket per player),
+  so voice also works with no direct path at all. A WebRTC voice channel
+  that opens later takes voice back over automatically. Admission ceilings
+  (128 sessions per server, 256 total) sit far above one host's real
+  capacity; what limits a busy host is its CPU, uplink, and the public
+  relays. `AETHER_E4MC=off` on the host (or `-Daether.e4mc=off` on the
+  client) disables the e4mc legs (game and voice).
 - Relay URLs can be replaced with `AETHER_NOSTR_RELAYS` or `-Daether.nostr.relays`
   (comma-separated `ws://` / `wss://` URLs).
 - Public relays can refuse, rate-limit or lose events. NAT traversal, relay

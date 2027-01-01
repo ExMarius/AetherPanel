@@ -45,7 +45,7 @@ use rustls_platform_verifier::BuilderVerifierExt;
 use serde_json::Value;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
+    net::{TcpStream, UdpSocket},
     sync::Notify,
     time::timeout,
 };
@@ -57,8 +57,17 @@ const ALPN: &[u8] = b"quiclime";
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a player request may wait for a tunnel to come up.
 const DOMAIN_WAIT: Duration = Duration::from_secs(20);
-/// Simultaneous guest streams bridged through one tunnel.
-const MAX_GUESTS: usize = 16;
+/// Simultaneous guest streams bridged through one tunnel (game + voice
+/// streams share the count: a player with e4mc voice uses two).
+const MAX_GUESTS: usize = 256;
+/// Magic payload that marks a guest stream as a voice tunnel instead of a
+/// game connection. The player's mod sends it right after a status-type
+/// handshake addressed to this domain; the relay routes both by that
+/// handshake, and this side demultiplexes by the magic.
+const VOICE_MAGIC: &[u8] = b"AETHER-VOICE-1";
+/// Largest single framed message accepted on a guest stream (voice
+/// datagrams and handshakes are far below this).
+const MAX_FRAME_BYTES: usize = 16 * 1024;
 const RETRY_FIRST: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(30);
 /// A session that lasted this long worked, so the next retry starts over.
@@ -74,6 +83,7 @@ struct Tunnel {
     notify: Notify,
     started: AtomicBool,
     guests: AtomicUsize,
+    voice_port: u16,
 }
 
 static TUNNELS: OnceLock<Mutex<HashMap<String, Arc<Tunnel>>>> = OnceLock::new();
@@ -94,7 +104,12 @@ pub fn enabled() -> bool {
 ///
 /// Waits up to [`DOMAIN_WAIT`] for the tunnel to come up; returns `None` when
 /// the feature is disabled or the relay could not be reached in time.
-pub async fn domain_for(listing: &str, lookup: PortLookup, log: LogSink) -> Option<String> {
+pub async fn domain_for(
+    listing: &str,
+    lookup: PortLookup,
+    log: LogSink,
+    voice_port: u16,
+) -> Option<String> {
     if !enabled() {
         return None;
     }
@@ -107,6 +122,7 @@ pub async fn domain_for(listing: &str, lookup: PortLookup, log: LogSink) -> Opti
                     notify: Notify::new(),
                     started: AtomicBool::new(false),
                     guests: AtomicUsize::new(0),
+                    voice_port,
                 })
             })
             .clone()
@@ -353,7 +369,13 @@ fn take_message(buf: &mut Vec<u8>) -> Option<Value> {
     None
 }
 
-/// Bridges one guest stream from the relay to the local Minecraft server.
+/// Bridges one guest stream from the relay. The first packet decides what
+/// the stream is: a login handshake is a game connection (bridged to the
+/// Minecraft server untouched), while a status handshake followed by
+/// [`VOICE_MAGIC`] is a voice tunnel (datagrams relayed to the local voice
+/// server, one UDP socket per player so the voice server sees distinct
+/// clients). Anything else (a real server-list ping) is bridged to the game
+/// server as a game connection, so the Minecraft server answers it itself.
 async fn bridge(
     send: SendStream,
     recv: RecvStream,
@@ -367,19 +389,180 @@ async fn bridge(
     let Some(port) = lookup() else {
         return;
     };
-    let tcp = match timeout(TIMEOUT, TcpStream::connect(("127.0.0.1", port))).await {
-        Ok(Ok(stream)) => stream,
-        _ => return,
-    };
-    let _ = tcp.set_nodelay(true);
     tunnel.guests.fetch_add(1, Ordering::Relaxed);
-    log("[Community] Guest connected via e4mc relay.");
-    let _ = pipe(tcp, send, recv).await;
+    let _ = bridge_inner(send, recv, port, &tunnel, &log).await;
     tunnel.guests.fetch_sub(1, Ordering::Relaxed);
 }
 
-async fn pipe(mut tcp: TcpStream, mut send: SendStream, mut recv: RecvStream) -> Result<()> {
+async fn bridge_inner(
+    mut send: SendStream,
+    mut recv: RecvStream,
+    port: u16,
+    tunnel: &Arc<Tunnel>,
+    log: &LogSink,
+) -> Result<()> {
+    let first = timeout(TIMEOUT, read_frame(&mut recv))
+        .await
+        .ok()
+        .flatten()
+        .context("guest sent no handshake")?;
+    if handshake_next_state(&first) == Some(1) {
+        // Status: either a voice tunnel (magic next) or a server-list ping.
+        let second = timeout(TIMEOUT, read_frame(&mut recv)).await.ok().flatten();
+        match second {
+            Some(second) if second == VOICE_MAGIC => {
+                return voice_relay(send, recv, tunnel, log).await;
+            }
+            other => {
+                let mut prelude = frame_bytes(&first);
+                if let Some(second) = other {
+                    prelude.extend_from_slice(&frame_bytes(&second));
+                }
+                return bridge_game(prelude, send, recv, port, log).await;
+            }
+        }
+    }
+    bridge_game(frame_bytes(&first), send, recv, port, log).await
+}
+
+/// Bridges a game connection: writes the already-read opening frames to the
+/// local Minecraft server, then copies both directions until either ends.
+async fn bridge_game(
+    prelude: Vec<u8>,
+    send: SendStream,
+    recv: RecvStream,
+    port: u16,
+    log: &LogSink,
+) -> Result<()> {
+    let tcp = timeout(TIMEOUT, TcpStream::connect(("127.0.0.1", port)))
+        .await
+        .context("local connect timed out")??;
+    let _ = tcp.set_nodelay(true);
+    log("[Community] Guest connected via e4mc relay.");
+    pipe(tcp, send, recv, &prelude).await
+}
+
+/// Relays voice datagrams between one guest stream and the local voice
+/// server. The per-stream UDP socket makes this player a distinct voice
+/// client on the server, exactly as a direct UDP connection would.
+async fn voice_relay(
+    mut send: SendStream,
+    mut recv: RecvStream,
+    tunnel: &Arc<Tunnel>,
+    log: &LogSink,
+) -> Result<()> {
+    let udp = Arc::new(UdpSocket::bind("127.0.0.1:0").await?);
+    udp.connect(("127.0.0.1", tunnel.voice_port)).await?;
+    log("[Community] Voice connected via e4mc relay.");
+    let reader_udp = udp.clone();
+    let reader = tokio::spawn(async move {
+        while let Some(payload) = read_frame(&mut recv).await {
+            if reader_udp.send(&payload).await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut buf = vec![0u8; MAX_FRAME_BYTES];
+    let mut result = Ok(());
+    loop {
+        match udp.recv(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => {
+                if write_frame(&mut send, &buf[..n]).await.is_err() {
+                    result = Err(anyhow!("voice stream write failed"));
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    reader.abort();
+    result
+}
+
+/// Reads one VarInt-framed packet from a guest stream.
+async fn read_frame(recv: &mut RecvStream) -> Option<Vec<u8>> {
+    let mut len: usize = 0;
+    let mut shift: u32 = 0;
+    loop {
+        let mut byte = [0u8; 1];
+        recv.read_exact(&mut byte).await.ok()?;
+        len |= usize::try_from(byte[0] & 0x7F).ok()? << shift;
+        shift += 7;
+        if byte[0] & 0x80 == 0 {
+            break;
+        }
+        if shift > 28 {
+            return None;
+        }
+    }
+    if len > MAX_FRAME_BYTES {
+        return None;
+    }
+    let mut buf = vec![0u8; len];
+    recv.read_exact(&mut buf).await.ok()?;
+    Some(buf)
+}
+
+/// Writes a payload as one VarInt-framed packet.
+async fn write_frame(send: &mut SendStream, payload: &[u8]) -> Result<()> {
+    send.write_all(&frame_bytes(payload)).await?;
+    Ok(())
+}
+
+fn frame_bytes(payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(payload.len() + 2);
+    let mut len = payload.len();
+    while len >= 0x80 {
+        out.push(len as u8 | 0x80);
+        len >>= 7;
+    }
+    out.push(len as u8);
+    out.extend_from_slice(payload);
+    out
+}
+
+fn frame_varint(payload: &[u8], pos: &mut usize) -> Option<i64> {
+    let mut value: i64 = 0;
+    let mut shift: u32 = 0;
+    loop {
+        let byte = *payload.get(*pos)?;
+        *pos += 1;
+        value |= i64::from(byte & 0x7F) << shift;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+        shift += 7;
+        if shift > 28 {
+            return None;
+        }
+    }
+}
+
+/// The next-state field of a handshake packet payload (1 = status, 2 = login).
+fn handshake_next_state(payload: &[u8]) -> Option<i64> {
+    let mut pos = 0;
+    if frame_varint(payload, &mut pos)? != 0 {
+        return None;
+    }
+    frame_varint(payload, &mut pos)?; // protocol version
+    let address_len = frame_varint(payload, &mut pos)?;
+    if !(0..=32767).contains(&address_len) {
+        return None;
+    }
+    pos = pos.checked_add(address_len as usize)?;
+    pos += 2; // server port
+    frame_varint(payload, &mut pos)
+}
+
+async fn pipe(
+    mut tcp: TcpStream,
+    mut send: SendStream,
+    mut recv: RecvStream,
+    prelude: &[u8],
+) -> Result<()> {
     let (mut tcp_read, mut tcp_write) = tcp.split();
+    tcp_write.write_all(prelude).await?;
     let up = async {
         tokio::io::copy(&mut tcp_read, &mut send).await?;
         send.finish().map_err(|e| anyhow!(e.to_string()))?;
@@ -423,6 +606,32 @@ mod tests {
         buf.extend_from_slice(br#"ain_seen"}"#);
         let msg = take_message(&mut buf).expect("completed message");
         assert_eq!(msg["kind"], "domain_seen");
+    }
+
+    #[test]
+    fn handshake_next_state_distinguishes_login_from_status() {
+        fn handshake(address: &str, next_state: i64) -> Vec<u8> {
+            let mut payload = vec![0u8, 47]; // packet id, protocol
+            payload.push(address.len() as u8);
+            payload.extend_from_slice(address.as_bytes());
+            payload.extend_from_slice(&[0x63, 0xDD]); // port 25565
+            payload.push(next_state as u8);
+            payload
+        }
+        assert_eq!(handshake_next_state(&handshake("127.0.0.1", 2)), Some(2));
+        assert_eq!(handshake_next_state(&handshake("host.example", 1)), Some(1));
+        assert_eq!(handshake_next_state(&[0x01, 0x02]), None);
+        assert_eq!(handshake_next_state(&[]), None);
+    }
+
+    #[test]
+    fn frame_bytes_round_trips_through_the_varint_prefix() {
+        let framed = frame_bytes(b"hello");
+        assert_eq!(framed, vec![5, b'h', b'e', b'l', b'l', b'o']);
+        let big = vec![7u8; 300];
+        let framed = frame_bytes(&big);
+        assert_eq!(&framed[..2], &[0xAC, 0x02]); // 300 as VarInt
+        assert_eq!(&framed[2..], big.as_slice());
     }
 
     #[test]

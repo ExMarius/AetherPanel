@@ -286,7 +286,7 @@ final class E4mcProxy implements AutoCloseable {
         return out.toByteArray();
     }
 
-    private static void writeVarInt(ByteArrayOutputStream out, int value) {
+    static void writeVarInt(ByteArrayOutputStream out, int value) {
         while ((value & ~0x7F) != 0) {
             out.write((value & 0x7F) | 0x80);
             value >>>= 7;

@@ -22,6 +22,8 @@ final class CommunityClientConnection implements JoinConnection {
     private volatile WebRtcPeer peer;
     private volatile LoopbackProxy proxy;
     private volatile UdpVoiceForwarder voiceForwarder;
+    private volatile DatagramChannel webrtcVoice;
+    private volatile DatagramTransport activeVoiceTransport;
     private volatile String closeReason = "unspecified";
     private volatile boolean offerStarted;
     private volatile boolean offerSent;
@@ -146,6 +148,22 @@ final class CommunityClientConnection implements JoinConnection {
      * Best-effort: if the port is taken, the game connection is unaffected.
      */
     private void openVoice(DatagramChannel channel) {
+        webrtcVoice = channel;
+        // If the game is riding the e4mc relay, voice starts there; when the
+        // WebRTC voice channel actually opens, upgrade back to it (lower
+        // latency). The previous transport is closed only on this upgrade:
+        // switching TO e4mc keeps the WebRTC channel alive for exactly this.
+        channel.open().whenComplete((ignored, error) -> {
+            if (error != null || closed.get()) {
+                return;
+            }
+            UdpVoiceForwarder forwarder = voiceForwarder;
+            if (forwarder != null && activeVoiceTransport instanceof E4mcVoiceChannel) {
+                forwarder.setChannel(channel, true);
+                activeVoiceTransport = channel;
+                LOGGER.info("Voice upgraded from the e4mc relay to direct WebRTC");
+            }
+        });
         // Already forwarding (started at construction): keep the channel open.
         if (voiceForwarder != null) {
             return;
@@ -158,10 +176,61 @@ final class CommunityClientConnection implements JoinConnection {
         try {
             UdpVoiceForwarder created = new UdpVoiceForwarder(channel, port);
             voiceForwarder = created;
+            activeVoiceTransport = channel;
             LOGGER.info("Voice forwarding on 127.0.0.1:" + port + " for session " + session);
         } catch (IOException | RuntimeException e) {
             LOGGER.warn("Voice forwarding unavailable on port " + port + ": " + e.getMessage());
             channel.close();
+        }
+    }
+
+    /**
+     * Carries voice through the e4mc relay tunnel instead of WebRTC. Used
+     * when the game itself rides e4mc (or the direct leg never opened its
+     * voice channel): without this, voice would silently never work on that
+     * path. No-op when WebRTC voice is already open. Best-effort: a failed
+     * relay voice connection leaves the game connection unaffected.
+     */
+    void useE4mcVoice(String domain) {
+        if (closed.get() || domain == null || domain.isBlank()) {
+            return;
+        }
+        DatagramChannel webrtc = webrtcVoice;
+        if (webrtc != null && webrtc.open().isDone() && !webrtc.open().isCompletedExceptionally()) {
+            return;
+        }
+        if (activeVoiceTransport instanceof E4mcVoiceChannel) {
+            return;
+        }
+        E4mcVoiceChannel transport;
+        try {
+            transport = new E4mcVoiceChannel(domain);
+        } catch (IOException | RuntimeException e) {
+            LOGGER.warn("E4mc relay voice unavailable: {}", e.getMessage());
+            return;
+        }
+        UdpVoiceForwarder forwarder = voiceForwarder;
+        if (forwarder != null) {
+            // Keep the WebRTC channel open (do not close it): it may still
+            // open in the background and then takes voice back over.
+            forwarder.setChannel(transport, false);
+            activeVoiceTransport = transport;
+            LOGGER.info("Voice now rides the e4mc relay");
+            return;
+        }
+        if (closed.get()) {
+            transport.close();
+            return;
+        }
+        int port = voicePort();
+        try {
+            UdpVoiceForwarder created = new UdpVoiceForwarder(transport, port);
+            voiceForwarder = created;
+            activeVoiceTransport = transport;
+            LOGGER.info("Voice forwarding on 127.0.0.1:" + port + " via the e4mc relay");
+        } catch (IOException | RuntimeException e) {
+            LOGGER.warn("Voice forwarding unavailable on port " + port + ": " + e.getMessage());
+            transport.close();
         }
     }
 
@@ -256,6 +325,9 @@ final class CommunityClientConnection implements JoinConnection {
         UdpVoiceForwarder currentVoice = voiceForwarder;
         if (currentVoice != null) {
             currentVoice.close();
+        }
+        if (activeVoiceTransport instanceof E4mcVoiceChannel) {
+            activeVoiceTransport.close();
         }
         LoopbackProxy currentProxy = proxy;
         if (currentProxy != null) {

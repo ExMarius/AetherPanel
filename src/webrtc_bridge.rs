@@ -85,8 +85,8 @@ const MAX_SEEN_EVENTS: usize = 2048;
 /// are admission ceilings, not capacity promises: what actually limits a
 /// busy host is its CPU/RAM, its uplink, and the public relays carrying the
 /// fallback streams, so they sit well above what one panel host serves.
-const MAX_SESSIONS: usize = 64;
-const MAX_SESSIONS_PER_SERVER: usize = 16;
+const MAX_SESSIONS: usize = 256;
+const MAX_SESSIONS_PER_SERVER: usize = 128;
 const MAX_OFFERS_PER_MINUTE: u32 = 20;
 const MAX_TRACKED_SENDERS: usize = 1024;
 /// Candidates may reach the panel before their offer. Only this many are kept.
@@ -124,7 +124,7 @@ const DISCONNECTED_GRACE: Duration = Duration::from_secs(15);
 const STREAM_CHUNK: usize = 8192;
 const STREAM_WINDOW: usize = 128;
 const STREAM_RETRANSMIT: Duration = Duration::from_millis(2500);
-const MAX_STREAMS: usize = 16;
+const MAX_STREAMS: usize = 128;
 const WATCH_INTERVAL: Duration = Duration::from_secs(5);
 const LOCAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -577,7 +577,12 @@ fn accept_e4mc(identity: &Arc<Identity>, from: &str, session: &str, signal: Sign
         });
         let server_id = server_id_for(&listing);
         let log: crate::e4mc::LogSink = Arc::new(move |line: &str| console_log(&server_id, line));
-        match crate::e4mc::domain_for(&listing, lookup, log).await {
+        let voice_port: u16 = std::env::var("AETHER_VOICE_PORT")
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .filter(|port| *port > 0)
+            .unwrap_or(DEFAULT_VOICE_PORT);
+        match crate::e4mc::domain_for(&listing, lookup, log, voice_port).await {
             Some(domain) => {
                 let _ = publish(
                     &identity,
@@ -1006,7 +1011,7 @@ async fn drive(
             if channel.label() == VOICE_CHANNEL_LABEL {
                 open_voice(channel, activity, tasks, &listing).await;
             } else {
-                open_bridge(channel, port, end, activity, tasks).await;
+                open_bridge(channel, &listing, port, end, activity, tasks).await;
             }
         })
     }));
@@ -1258,6 +1263,7 @@ async fn open_voice(channel: Arc<RTCDataChannel>, activity: Activity, tasks: Tas
 /// Connects the data channel to the local Minecraft port and moves frames both ways.
 async fn open_bridge(
     channel: Arc<RTCDataChannel>,
+    listing: &str,
     port: u16,
     end: mpsc::UnboundedSender<String>,
     activity: Activity,
@@ -1270,12 +1276,23 @@ async fn open_bridge(
     let tcp = match tokio::time::timeout(LOCAL_CONNECT_TIMEOUT, TcpStream::connect(("127.0.0.1", port))).await {
         Ok(Ok(tcp)) => tcp,
         _ => {
+            // Visible in the panel console: this is the difference between
+            // "the network failed" and "the Minecraft server is not actually
+            // accepting connections right now" (still starting, crashed...).
+            console_log(
+                &server_id_for(listing),
+                &format!("[Community] Direct connection failed: the local Minecraft server did not accept the connection on port {port}. Is the server fully started?"),
+            );
             let _ = channel.send(&Bytes::from_static(&[KIND_CLOSE])).await;
             let _ = end.send("the local server did not accept the connection".to_string());
             return;
         }
     };
     let _ = tcp.set_nodelay(true);
+    console_log(
+        &server_id_for(listing),
+        "[Community] Player connected via direct WebRTC.",
+    );
     tracing::debug!("webrtc data channel open, local server connected");
     let (mut reader, mut writer) = tcp.into_split();
 

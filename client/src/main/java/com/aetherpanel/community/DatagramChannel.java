@@ -20,7 +20,7 @@ import java.util.function.Consumer;
  * channel opens are buffered (bounded), so a voice client's first
  * authentication packet is not lost just because it raced the channel open.
  */
-final class DatagramChannel implements AutoCloseable {
+final class DatagramChannel implements DatagramTransport {
     private static final int MAX_PENDING = 32;
 
     private final RTCDataChannel channel;

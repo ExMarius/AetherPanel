@@ -23,17 +23,35 @@ final class UdpVoiceForwarder implements AutoCloseable {
     private static final int MAX_PACKET = 8192;
 
     private final DatagramSocket socket;
-    private final DatagramChannel channel;
+    private volatile DatagramTransport channel;
     private final AtomicBoolean closed = new AtomicBoolean();
     private volatile InetSocketAddress peer;
 
-    UdpVoiceForwarder(DatagramChannel channel, int port) throws IOException {
+    UdpVoiceForwarder(DatagramTransport channel, int port) throws IOException {
         this.channel = channel;
         this.socket = new DatagramSocket(port, InetAddress.getByName("127.0.0.1"));
         channel.setIncomingHandler(this::deliverToPlayer);
         Thread thread = new Thread(this::pump, "aether-voice-forward");
         thread.setDaemon(true);
         thread.start();
+    }
+
+    /**
+     * Hands the player socket to a different transport (WebRTC data channel
+     * or the e4mc voice tunnel). Packets buffered inside the previous
+     * transport are lost on switch; voice clients retry authentication on
+     * their own, so that costs at most one retry cycle.
+     */
+    void setChannel(DatagramTransport transport, boolean closePrevious) {
+        DatagramTransport previous;
+        synchronized (this) {
+            previous = channel;
+            channel = transport;
+        }
+        transport.setIncomingHandler(this::deliverToPlayer);
+        if (closePrevious && previous != null && previous != transport) {
+            previous.close();
+        }
     }
 
     /** Local voice client -> data channel. Runs on its own thread. */

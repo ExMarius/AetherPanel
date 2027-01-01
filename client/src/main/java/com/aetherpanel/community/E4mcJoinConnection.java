@@ -31,6 +31,7 @@ final class E4mcJoinConnection implements JoinConnection {
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean failed = new AtomicBoolean();
     private volatile E4mcProxy proxy;
+    private volatile String domain;
     private volatile String closeReason = "unspecified";
 
     E4mcJoinConnection(NostrProtocol.Identity identity, NostrRelay relay,
@@ -62,6 +63,11 @@ final class E4mcJoinConnection implements JoinConnection {
 
     String session() {
         return session;
+    }
+
+    /** The relay domain this leg connected through, once known. */
+    String domain() {
+        return domain;
     }
 
     /** Why this leg closed, in player-readable form (host refusal or local error). */
@@ -101,6 +107,7 @@ final class E4mcJoinConnection implements JoinConnection {
             fail(new IOException("The host sent no e4mc relay domain"));
             return;
         }
+        this.domain = domain;
         Thread opener = new Thread(() -> {
             try {
                 // Prove the relay's guest port answers before reporting the
