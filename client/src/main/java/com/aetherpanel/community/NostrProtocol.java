@@ -278,7 +278,10 @@ public final class NostrProtocol {
         for (int i = 0; i < topic.length(); i++) {
             hash = (hash ^ topic.charAt(i)) * 0x01000193;
         }
-        return Integer.remainderUnsigned(hash, 10_000) + 20_000;
+        // 30000..40000 (parameterized replaceable) is stored by relays;
+        // the ephemeral 20000..30000 range is dropped/not stored by many.
+        // Must match kind_for_topic in the panel (src/nostr_publish.rs).
+        return Integer.remainderUnsigned(hash, 10_000) + 30_000;
     }
 
     /** Signs a public announcement. Its JSON payload is intentionally readable by relays. */
@@ -425,12 +428,22 @@ public final class NostrProtocol {
                                    List<List<String>> tags) {
         long createdAt = System.currentTimeMillis() / 1000L;
         int kind = kindForTopic(topic);
-        String canonical = canonical(identity.publicKey, createdAt, kind, tags, content);
+        // Parameterized-replaceable kinds (30000..40000) need a "d" tag to be
+        // stored correctly; give each event its own address.
+        List<List<String>> allTags = tags;
+        if (kind >= 30_000 && kind < 40_000
+                && tags.stream().noneMatch(tag -> !tag.isEmpty() && "d".equals(tag.get(0)))) {
+            byte[] d = new byte[8];
+            RANDOM.nextBytes(d);
+            allTags = new ArrayList<>(tags);
+            allTags.add(List.of("d", HEX.formatHex(d)));
+        }
+        String canonical = canonical(identity.publicKey, createdAt, kind, allTags, content);
         byte[] id = sha256(canonical.getBytes(StandardCharsets.UTF_8));
         byte[] aux = new byte[32];
         RANDOM.nextBytes(aux);
         byte[] signature = Schnorr.sign(id, identity.secretKey(), aux);
-        return new Event(HEX.formatHex(id), identity.publicKey, createdAt, kind, tags,
+        return new Event(HEX.formatHex(id), identity.publicKey, createdAt, kind, allTags,
                 content, HEX.formatHex(signature));
     }
 

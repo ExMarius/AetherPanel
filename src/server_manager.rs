@@ -704,23 +704,25 @@ impl Manager {
         let task_announcer = announcer.clone();
         let events = self.events.clone();
         let log_id = id.clone();
+        let relay_total = task_announcer.relay_count();
         let handle = tokio::spawn(async move {
             // Log state changes only, so a relay outage does not flood the console.
-            let mut known: Option<bool> = None;
+            // Outer None: never announced. Some(None): failing. Some(Some(n)): n relays accepted.
+            let mut known: Option<Option<usize>> = None;
             loop {
                 match task_announcer.announce(&name, port).await {
-                    Ok(_) => {
-                        if known != Some(true) {
-                            known = Some(true);
+                    Ok(accepted) => {
+                        if known != Some(Some(accepted)) {
+                            known = Some(Some(accepted));
                             events.emit(DaemonEvent::Log {
                                 id: log_id.clone(),
-                                line: "[Community] Server announced on public Nostr relays.".to_string(),
+                                line: format!("[Community] Server announced on {accepted}/{relay_total} public Nostr relays."),
                             });
                         }
                     }
                     Err(err) => {
-                        if known != Some(false) {
-                            known = Some(false);
+                        if known != Some(None) {
+                            known = Some(None);
                             events.emit(DaemonEvent::Log {
                                 id: log_id.clone(),
                                 line: format!("[Community] ERROR Nostr announcement failed: {err:#}"),

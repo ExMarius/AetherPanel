@@ -60,8 +60,8 @@ class NostrProtocolTest {
         String second = NostrProtocol.selfTopic("00".repeat(32));
         assertEquals(first, second);
         assertEquals(NostrProtocol.kindForTopic(first), NostrProtocol.kindForTopic(second));
-        assertTrue(NostrProtocol.kindForTopic(first) >= 20_000);
-        assertTrue(NostrProtocol.kindForTopic(first) <= 29_999);
+        assertTrue(NostrProtocol.kindForTopic(first) >= 30_000);
+        assertTrue(NostrProtocol.kindForTopic(first) <= 39_999);
         assertNotEquals(NostrProtocol.rootTopic(), first);
         assertTrue(first.chars().allMatch(c -> c >= 0x20 && c != 0x7f));
     }
