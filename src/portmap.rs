@@ -147,7 +147,8 @@ async fn gateway_exchange(
     let mut buffer = [0u8; 2048];
     let (size, from) = tokio::time::timeout(REQUEST_TIMEOUT, socket.recv_from(&mut buffer))
         .await
-        .ok()??;
+        .ok()?
+        .ok()?;
     // Answers only count from the gateway we asked (RFC 6886 §3.2 / RFC 6887 §8).
     if from != SocketAddr::new(IpAddr::V4(gateway), PCP_PORT) {
         return None;
@@ -324,12 +325,10 @@ async fn upnp_map_tcp(local_ip: Ipv4Addr, internal_port: u16) -> Option<MappedEn
     None
 }
 
-async fn read_capped(response: reqwest::Response, max: usize) -> Option<String> {
-    use futures_util::StreamExt;
+async fn read_capped(mut response: reqwest::Response, max: usize) -> Option<String> {
+    // chunk() works without reqwest's "stream" feature.
     let mut body: Vec<u8> = Vec::new();
-    let mut stream = response.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.ok()?;
+    while let Some(chunk) = response.chunk().await.ok()? {
         if body.len() + chunk.len() > max {
             return None;
         }

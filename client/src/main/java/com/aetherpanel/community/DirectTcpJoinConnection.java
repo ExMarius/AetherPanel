@@ -44,7 +44,8 @@ final class DirectTcpJoinConnection implements JoinConnection {
             created.setTcpNoDelay(true);
             created.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
             upstream = created;
-            LoopbackProxy createdProxy = new LoopbackProxy(game -> bridge(game, created));
+            final Socket up = created;
+            LoopbackProxy createdProxy = new LoopbackProxy(game -> bridge(game, up));
             proxy = createdProxy;
             if (closed.get()) {
                 createdProxy.close();
