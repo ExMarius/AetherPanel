@@ -158,6 +158,9 @@ struct State {
     /// Public server session -> (host IPv6, local Minecraft port). A routed
     /// IPv6 address needs no mapping and bypasses IPv4 CGNAT entirely.
     ipv6_endpoints: HashMap<String, (String, u16)>,
+    /// Public server session -> (relay host, relay public port) from our own
+    /// tunnel relay (`AETHER_RELAY_URL`); works behind CGNAT by construction.
+    relay_endpoints: HashMap<String, (String, u16)>,
     /// "sender/session" -> running session.
     sessions: HashMap<String, ActiveSession>,
     /// "sender/session" -> relay-stream sender (the no-direct-path fallback).
@@ -240,6 +243,7 @@ pub fn remove_target(session: &str) {
     st.targets.remove(session);
     st.mapped_endpoints.remove(session);
     st.ipv6_endpoints.remove(session);
+    st.relay_endpoints.remove(session);
 }
 
 /// Starts one signaling listener per relay. Calling it again has no effect.
@@ -324,6 +328,90 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
             }
         }
     });
+    // Own tunnel relay agents (optional, AETHER_RELAY_URL/TOKEN): the panel
+    // dials out to our relay server (see relay.rs) and gets a public port
+    // per listed server, offered to players like any mapped endpoint. This
+    // is the CGNAT-proof leg; without the env vars nothing changes.
+    if let Some((relay_url, guest_host, relay_token)) = crate::relay::config_from_env() {
+        tokio::spawn(async move {
+            let mut agents: std::collections::HashMap<String, (u16, tokio::task::AbortHandle)> =
+                std::collections::HashMap::new();
+            loop {
+                let targets: Vec<(String, u16)> = {
+                    let st = state();
+                    st.targets
+                        .iter()
+                        .map(|(session, (port, _))| (session.clone(), *port))
+                        .collect()
+                };
+                let stale: Vec<String> = agents
+                    .keys()
+                    .filter(|session| {
+                        !targets
+                            .iter()
+                            .any(|(t, p)| t == *session && *p == agents[*session].0)
+                    })
+                    .cloned()
+                    .collect();
+                for session in stale {
+                    if let Some((_, handle)) = agents.remove(&session) {
+                        handle.abort();
+                    }
+                    state().relay_endpoints.remove(&session);
+                }
+                for (session, port) in targets {
+                    if agents.contains_key(&session) {
+                        continue;
+                    }
+                    let (report_tx, mut report_rx) =
+                        tokio::sync::mpsc::unbounded_channel::<Option<crate::relay::AgentEndpoint>>();
+                    let handle = tokio::spawn(crate::relay::run_agent(
+                        relay_url.clone(),
+                        guest_host.clone(),
+                        relay_token.clone(),
+                        port,
+                        report_tx,
+                    ));
+                    agents.insert(session.clone(), (port, handle.abort_handle()));
+                    let fwd_session = session.clone();
+                    tokio::spawn(async move {
+                        while let Some(update) = report_rx.recv().await {
+                            match update {
+                                Some(endpoint) => {
+                                    let value = (endpoint.host.clone(), endpoint.port);
+                                    let changed = {
+                                        let mut st = state();
+                                        let previous =
+                                            st.relay_endpoints.insert(fwd_session.clone(), value.clone());
+                                        previous.as_ref() != Some(&value)
+                                    };
+                                    if changed {
+                                        tracing::info!(
+                                            "[relay] server {fwd_session} reachable via relay at {}:{}",
+                                            value.0,
+                                            value.1
+                                        );
+                                        console_log(
+                                            &server_id_for(&fwd_session),
+                                            &format!(
+                                                "[Community] Relay tunnel online ({}:{}): players connect through your relay, CGNAT-proof.",
+                                                value.0, value.1
+                                            ),
+                                        );
+                                    }
+                                }
+                                None => {
+                                    state().relay_endpoints.remove(&fwd_session);
+                                }
+                            }
+                        }
+                        state().relay_endpoints.remove(&fwd_session);
+                    });
+                }
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        });
+    }
     for relay in relays {
         let identity = identity.clone();
         tokio::spawn(async move {
@@ -526,6 +614,15 @@ fn handle_frame(text: &str, identity: &Arc<Identity>) {
                     "session": session, "name": host, "port": port, "server": server,
                 });
                 tracing::info!("webrtc tcp6 endpoint offered for {server}: [{host}]:{port}");
+                let _ = publish(identity, from, &reply);
+            }
+            let relay_ep = state().relay_endpoints.get(&server).cloned();
+            if let Some((host, port)) = relay_ep {
+                let reply = json!({
+                    "v": 1, "type": "tcp_endpoint", "from": identity.pubkey, "to": from,
+                    "session": session, "name": host, "port": port, "server": server,
+                });
+                tracing::info!("webrtc relay endpoint offered for {server}: {host}:{port}");
                 let _ = publish(identity, from, &reply);
             }
         }

@@ -12,6 +12,7 @@ mod java;
 mod models;
 mod nip44;
 mod portmap;
+mod relay;
 mod paper;
 mod players;
 mod minecraft_status;
@@ -45,6 +46,23 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--webrtc-bridge-selftest") {
         return webrtc_bridge::run_selftest(&args[2..]);
+    }
+
+    // Headless tunnel relay (see relay.rs): run this on any cheap/free VPS
+    // with a public address, then point AETHER_RELAY_URL/TOKEN at it.
+    if args.get(1).map(String::as_str) == Some("--relay-server") {
+        let listen = args.get(2).cloned().unwrap_or_else(|| "0.0.0.0:9000".to_string());
+        let token = args.get(3).cloned().unwrap_or_default();
+        if token.is_empty() {
+            eprintln!("usage: aetherpanel --relay-server <listen-addr> <token>");
+            return Ok(());
+        }
+        let addr: std::net::SocketAddr = listen.parse().context("bad listen address")?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .context("cannot start the async runtime")?;
+        return runtime.block_on(relay::run_server(addr, token));
     }
 
     // All blocking I/O (Java processes, logs, downloads, sysinfo) runs here,
