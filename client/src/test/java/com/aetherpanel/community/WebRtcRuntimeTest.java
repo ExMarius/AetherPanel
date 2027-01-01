@@ -10,14 +10,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class WebRtcRuntimeTest {
     @Test
-    void turnFallsBackToThePublicDemoRelayByDefault() throws IOException {
-        var servers = WebRtcRuntime.turnServers(null, null, null);
-        assertEquals(1, servers.size());
-        assertEquals(WebRtcRuntime.DEFAULT_TURN_URL, servers.get(0).urls.get(0));
-        assertEquals(1, servers.get(0).urls.size(), "exactly one default TURN url");
-        assertEquals(WebRtcRuntime.DEFAULT_TURN_URL, WebRtcRuntime.effectiveTurnUrl());
-        assertEquals(WebRtcRuntime.DEFAULT_TURN_USERNAME, servers.get(0).username);
-        assertEquals(WebRtcRuntime.DEFAULT_TURN_PASSWORD, servers.get(0).password);
+    void turnIsOffByDefault() throws IOException {
+        // No default relay: the public demo TURN proved harmful in the
+        // field (far geography, allocations dying mid-session). Direct
+        // pairs and the e4mc tunnel carry joins; TURN is opt-in only.
+        assertTrue(WebRtcRuntime.turnServers(null, null, null).isEmpty());
+        assertEquals(null, WebRtcRuntime.effectiveTurnUrl());
     }
 
     @Test
