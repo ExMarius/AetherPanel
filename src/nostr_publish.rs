@@ -379,11 +379,20 @@ pub(crate) fn sign_event_pow(identity: &Identity, created_at: u64, kind: u32, ta
     let tags_json = tags.to_string();
     let prefix = format!("[0,\"{}\",{},{},", identity.pubkey, created_at, kind);
     let content_json = serde_json::to_string(content).unwrap_or_else(|_| "\"\"".to_string());
+    let (tags_head, tags_tail) = tags_json.split_once(MARKER).expect("nonce marker present in tags");
     let mut counter: u64 = 0;
     let id: [u8; 32] = loop {
-        let mined_tags = tags_json.replacen(MARKER, &counter.to_string(), 1);
-        let canonical = format!("{prefix}{mined_tags},{content_json}]");
-        let digest: [u8; 32] = Sha256::digest(canonical.as_bytes()).into();
+        // Hash prefix/head/counter/tail/content parts directly: rebuilding
+        // the canonical string per iteration dominated mining cost.
+        let mut hasher = Sha256::new();
+        hasher.update(prefix.as_bytes());
+        hasher.update(tags_head.as_bytes());
+        hasher.update(counter.to_string().as_bytes());
+        hasher.update(tags_tail.as_bytes());
+        hasher.update(b",");
+        hasher.update(content_json.as_bytes());
+        hasher.update(b"]");
+        let digest: [u8; 32] = hasher.finalize().into();
         if leading_zero_bits(&digest) >= difficulty {
             break digest;
         }

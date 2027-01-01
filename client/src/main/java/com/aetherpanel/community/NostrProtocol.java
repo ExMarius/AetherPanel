@@ -310,8 +310,12 @@ public final class NostrProtocol {
             RANDOM.nextBytes(nonce);
             String content = EncryptedPayloads.encrypt(plaintext, conversationKey, nonce);
             checkPlaintextSize(content);
+            // Signaling also carries proof of work (18 bits): relays that
+            // accepted PoW announcements silently dropped un-PoW'd offers
+            // and ICE candidates, so joins never got an answer. 18 bits
+            // keeps per-candidate mining under ~100ms.
             return signEvent(identity, topic, content,
-                    List.of(List.of("x", topic), List.of("p", recipientPublicKey)), 0);
+                    List.of(List.of("x", topic), List.of("p", recipientPublicKey)), 18);
         } catch (RuntimeException e) {
             throw e;
         } catch (Exception e) {
@@ -455,12 +459,17 @@ public final class NostrProtocol {
             } catch (NoSuchAlgorithmException e) {
                 throw new IllegalStateException("SHA-256 is unavailable", e);
             }
+            // Mine over byte parts (head/counter/tail) instead of rebuilding
+            // the whole canonical string per iteration.
+            int markerAt = template.indexOf(marker);
+            byte[] head = template.substring(0, markerAt).getBytes(StandardCharsets.UTF_8);
+            byte[] tail = template.substring(markerAt + marker.length()).getBytes(StandardCharsets.UTF_8);
             long counter = 0;
             while (true) {
-                String mined = template.replace(marker, Long.toString(counter));
-                byte[] minedId = digest.digest(mined.getBytes(StandardCharsets.UTF_8));
+                digest.update(head);
+                digest.update(Long.toString(counter).getBytes(StandardCharsets.UTF_8));
+                byte[] minedId = digest.digest(tail);
                 if (leadingZeroBits(minedId) >= powDifficulty) {
-                    canonical = mined;
                     id = minedId;
                     break;
                 }

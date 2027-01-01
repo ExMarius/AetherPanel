@@ -135,6 +135,18 @@ public final class NostrRelay implements AutoCloseable {
         if (closed) {
             return;
         }
+        if (json.startsWith("[\"OK\"")) {
+            try {
+                JsonArray ok = JsonParser.parseString(json).getAsJsonArray();
+                if (ok.size() >= 3 && !ok.get(2).getAsBoolean()) {
+                    LOGGER.warn("Nostr relay rejected a published event: {}",
+                            ok.size() >= 4 ? ok.get(3).getAsString() : json);
+                }
+            } catch (RuntimeException ignored) {
+                // Not a well-formed OK frame; nothing to log.
+            }
+            return;
+        }
         if (isSelfEndOfStoredEvents(json)) {
             selfSubscribed.complete(null);
             return;

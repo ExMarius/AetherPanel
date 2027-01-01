@@ -804,7 +804,10 @@ fn publish(identity: &Identity, peer: &str, message: &Value) -> Result<()> {
     let key = nip44::conversation_key(&identity.secret_bytes(), peer)?;
     let content = nip44::encrypt(&message.to_string(), &key)?;
     let tags = json!([["x", topic], ["p", peer]]);
-    let event = nostr_publish::sign_event(identity, now_secs(), kind, &tags, &content)?;
+    // Signaling carries proof of work (18 bits, matching the client):
+    // relays silently drop un-PoW'd writes from unknown keys, which left
+    // offers and ICE candidates unanswered in the field.
+    let event = nostr_publish::sign_event_pow(identity, now_secs(), kind, &tags, &content, 18)?;
     tracing::debug!("webrtc publishing {}", message["type"].as_str().unwrap_or("?"));
     // With no relay connected the event is dropped; the player's offer times out and can be retried.
     let _ = outbox().send(json!(["EVENT", event]).to_string());
