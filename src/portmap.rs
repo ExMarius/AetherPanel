@@ -715,7 +715,7 @@ mod tests {
         // Wrong transaction id: not our answer.
         assert!(parse_stun_ipv6_reflexive(&response, &[9u8; 12]).is_none());
         // Link-local reflexive (unroutable) is rejected.
-        assert!(!is_global_ipv6(std::net::Ipv6Addr::LOCAL_LINK_LOCAL));
+        assert!(!is_global_ipv6(std::net::Ipv6Addr::from([0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])));
     }
 
     #[test]
