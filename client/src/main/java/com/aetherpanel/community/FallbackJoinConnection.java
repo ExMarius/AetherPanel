@@ -77,6 +77,9 @@ final class FallbackJoinConnection implements JoinConnection {
     /** All direct-TCP attempts (router-mapped IPv4 and public IPv6 are both
      *  offered as separate endpoints); the first to connect wins. */
     private final List<DirectTcpJoinConnection> tcpLegs = new CopyOnWriteArrayList<>();
+    /** Cloudflare quick-tunnel attempts offered by the host panel; the
+     *  first to connect wins, like any other fallback leg. */
+    private final List<CloudflareJoinConnection> cfLegs = new CopyOnWriteArrayList<>();
 
     FallbackJoinConnection(NostrProtocol.Identity identity, NostrRelay relay,
                            CommunityServer server, Consumer<Throwable> errorListener) throws IOException {
@@ -114,6 +117,7 @@ final class FallbackJoinConnection implements JoinConnection {
                     closeStreamQuietly();
                     closeE4mcQuietly();
                     closeTcpQuietly();
+                    closeCfQuietly();
                     monitorDirectSilence();
                 } else {
                     // A fallback leg is carrying the game, but this leg
@@ -174,9 +178,40 @@ final class FallbackJoinConnection implements JoinConnection {
                     LOGGER.info("Direct TCP leg connected; game now rides a plain TCP connection");
                     closeStreamQuietly();
                     closeTcpLegsExcept(created);
+                    closeCfQuietly();
                     // The e4mc leg, if it connects later, is reaped by its own
                     // completion (voice grab + close); the WebRTC leg stays
                     // for voice. Nothing else to tear down here.
+                } else {
+                    created.close();
+                }
+            }
+            // Failure is not fatal: the other legs are still racing.
+        });
+    }
+
+    private void startCfLeg(NostrProtocol.Message message) {
+        if (closed.get() || ready.isDone() || cfLegs.size() >= 2) {
+            return;
+        }
+        String url = message.serverUrl();
+        if (url == null || url.isBlank()) {
+            LOGGER.warn("Ignoring malformed cf_endpoint (no tunnel URL)");
+            return;
+        }
+        LOGGER.info("Host offered a Cloudflare tunnel endpoint; trying it in parallel");
+        CloudflareJoinConnection created = new CloudflareJoinConnection(url);
+        cfLegs.add(created);
+        created.ready().whenComplete((cfPort, error) -> {
+            if (closed.get()) {
+                return;
+            }
+            if (error == null) {
+                if (ready.complete(cfPort)) {
+                    LOGGER.info("Cloudflare leg connected; game now rides the Cloudflare tunnel");
+                    closeStreamQuietly();
+                    closeTcpQuietly();
+                    closeCfLegsExcept(created);
                 } else {
                     created.close();
                 }
@@ -258,6 +293,7 @@ final class FallbackJoinConnection implements JoinConnection {
                 if (ready.complete(port)) {
                     closeStreamQuietly();
                     closeTcpQuietly();
+                    closeCfQuietly();
                     scheduler.shutdownNow();
                     // Do not close the WebRTC leg: it may still connect in the
                     // background and then carry voice at lower latency. Until
@@ -337,6 +373,7 @@ final class FallbackJoinConnection implements JoinConnection {
             if (error == null) {
                 if (ready.complete(port)) {
                     closeTcpQuietly();
+                    closeCfQuietly();
                     scheduler.shutdownNow();
                     // Do not close the WebRTC leg: it may still connect in the
                     // background and then carry voice, which the stream cannot.
@@ -375,6 +412,21 @@ final class FallbackJoinConnection implements JoinConnection {
         tcpLegs.clear();
     }
 
+    private void closeCfQuietly() {
+        for (CloudflareJoinConnection leg : cfLegs) {
+            leg.close();
+        }
+        cfLegs.clear();
+    }
+
+    private void closeCfLegsExcept(CloudflareJoinConnection winner) {
+        for (CloudflareJoinConnection leg : cfLegs) {
+            if (leg != winner) {
+                leg.close();
+            }
+        }
+    }
+
     private void closeTcpLegsExcept(DirectTcpJoinConnection winner) {
         for (DirectTcpJoinConnection leg : tcpLegs) {
             if (leg != winner) {
@@ -411,6 +463,10 @@ final class FallbackJoinConnection implements JoinConnection {
             startTcpLeg(message);
             return;
         }
+        if ("cf_endpoint".equals(message.type()) && tcpSession.equals(message.session())) {
+            startCfLeg(message);
+            return;
+        }
         webrtc.handleSignal(message);
         E4mcJoinConnection currentE4mc = e4mc;
         if (currentE4mc != null) {
@@ -437,6 +493,7 @@ final class FallbackJoinConnection implements JoinConnection {
         closeE4mcQuietly();
         closeStreamQuietly();
         closeTcpQuietly();
+        closeCfQuietly();
         ready.completeExceptionally(new IOException("Community connection closed"));
     }
 }

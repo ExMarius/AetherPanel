@@ -161,6 +161,9 @@ struct State {
     /// Public server session -> (relay host, relay public port) from our own
     /// tunnel relay (`AETHER_RELAY_URL`); works behind CGNAT by construction.
     relay_endpoints: HashMap<String, (String, u16)>,
+    /// Public server session -> Cloudflare quick-tunnel URL (`AETHER_CF_TUNNEL`),
+    /// offered to players like any other endpoint; works behind CGNAT.
+    cf_endpoints: HashMap<String, String>,
     /// "sender/session" -> running session.
     sessions: HashMap<String, ActiveSession>,
     /// "sender/session" -> relay-stream sender (the no-direct-path fallback).
@@ -244,6 +247,7 @@ pub fn remove_target(session: &str) {
     st.mapped_endpoints.remove(session);
     st.ipv6_endpoints.remove(session);
     st.relay_endpoints.remove(session);
+    st.cf_endpoints.remove(session);
 }
 
 /// Starts one signaling listener per relay. Calling it again has no effect.
@@ -407,6 +411,67 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                         }
                         state().relay_endpoints.remove(&fwd_session);
                     });
+                }
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        });
+    }
+    // Cloudflare quick tunnels (optional, AETHER_CF_TUNNEL=1): one automatic
+    // trycloudflare URL per listed server — no account, no VPS, no router
+    // changes. The URL is offered to players inside the encrypted DM only.
+    if crate::cf_tunnel::enabled_from_env() {
+        tokio::spawn(async move {
+            let Some(binary) = crate::cf_tunnel::ensure_cloudflared().await else {
+                tracing::warn!("[cf] no cloudflared binary available; Cloudflare leg disabled");
+                return;
+            };
+            let mut tunnels: std::collections::HashMap<String, (u16, crate::cf_tunnel::QuickTunnel)> =
+                std::collections::HashMap::new();
+            loop {
+                let targets: Vec<(String, u16, String)> = {
+                    let st = state();
+                    st.targets
+                        .iter()
+                        .map(|(session, (port, server_id))| (session.clone(), *port, server_id.clone()))
+                        .collect()
+                };
+                let stale: Vec<String> = tunnels
+                    .iter_mut()
+                    .filter_map(|(session, (port, tunnel))| {
+                        let wanted = targets.iter().find(|(t, _, _)| t == session);
+                        match wanted {
+                            None => Some(session.clone()),
+                            Some((_, wanted_port, _)) if *wanted_port != *port => Some(session.clone()),
+                            Some(_) if tunnel.exited() => Some(session.clone()),
+                            Some(_) => None,
+                        }
+                    })
+                    .collect();
+                for session in stale {
+                    if let Some((_, mut tunnel)) = tunnels.remove(&session) {
+                        tunnel.kill();
+                    }
+                    state().cf_endpoints.remove(&session);
+                }
+                for (session, port, server_id) in targets {
+                    if tunnels.contains_key(&session) {
+                        continue;
+                    }
+                    match crate::cf_tunnel::start_quick_tunnel(&binary, port).await {
+                        Ok(tunnel) => {
+                            let url = tunnel.url.clone();
+                            tunnels.insert(session.clone(), (port, tunnel));
+                            state().cf_endpoints.insert(session.clone(), url.clone());
+                            tracing::info!("[cf] server {session} reachable via Cloudflare at {url}");
+                            console_log(
+                                &server_id,
+                                "[Community] Cloudflare tunnel online: players can join through Cloudflare — no port forwarding, no VPS.",
+                            );
+                        }
+                        Err(err) => {
+                            tracing::warn!("[cf] quick tunnel for {session} failed ({err:#}); will retry");
+                        }
+                    }
                 }
                 tokio::time::sleep(Duration::from_secs(10)).await;
             }
@@ -623,6 +688,15 @@ fn handle_frame(text: &str, identity: &Arc<Identity>) {
                     "session": session, "name": host, "port": port, "server": server,
                 });
                 tracing::info!("webrtc relay endpoint offered for {server}: {host}:{port}");
+                let _ = publish(identity, from, &reply);
+            }
+            let cf_url = state().cf_endpoints.get(&server).cloned();
+            if let Some(url) = cf_url {
+                let reply = json!({
+                    "v": 1, "type": "cf_endpoint", "from": identity.pubkey, "to": from,
+                    "session": session, "serverUrl": url, "server": server,
+                });
+                tracing::info!("webrtc cloudflare endpoint offered for {server}: {url}");
                 let _ = publish(identity, from, &reply);
             }
         }

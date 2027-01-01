@@ -32,3 +32,9 @@ automatically alongside the mapped/IPv6 endpoints (all race; first wins).
 Panel console shows `[Community] Relay tunnel online (host:port): ...`.
 
 Without these variables nothing changes: the relay leg simply never starts.
+
+## Zero-setup alternative: Cloudflare quick tunnels
+
+No VPS at all: with `AETHER_CF_TUNNEL=1` the panel creates a Cloudflare
+quick tunnel per server automatically (no account/domain) and offers it
+to players the same way. See [cloudflare.md](cloudflare.md) for limits.

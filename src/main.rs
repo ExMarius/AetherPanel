@@ -4,6 +4,7 @@
 mod app;
 mod auth;
 mod backups;
+mod cf_tunnel;
 mod config;
 mod disk_usage;
 mod e4mc;
