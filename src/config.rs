@@ -156,7 +156,7 @@ pub fn write_base_files(dir: &Path, config: &ServerConfig) -> Result<()> {
     if !properties_path.exists() {
         let motd = config.name.replace(['\n', '\r'], " ");
         let contents = format!(
-            "server-port={}\nmotd={}\nmax-players=20\ngamemode=survival\ndifficulty=easy\nonline-mode=true\nlevel-name=world\nview-distance=10\nsimulation-distance=10\nenable-command-block=false\n",
+            "server-port={}\nmotd={}\nmax-players=100\ngamemode=survival\ndifficulty=easy\nonline-mode=true\nlevel-name=world\nview-distance=10\nsimulation-distance=10\nenable-command-block=false\n",
             config.port, motd
         );
         fs::write(&properties_path, contents)
