@@ -88,6 +88,12 @@ pub struct AppConfig {
     pub relay_tunnel_port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_public_port: Option<u16>,
+    /// playit.gg: agent secret key (panel runs the official agent) and
+    /// an optional manually pasted tunnel address. Env vars override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playit_secret_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playit_address: Option<String>,
 }
 
 impl AppConfig {

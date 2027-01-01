@@ -228,6 +228,8 @@ pub fn show(ui: &mut egui::Ui, app: &mut AetherApp) {
                 &mut app.relay_token_text,
                 &mut app.relay_tunnel_text,
                 &mut app.relay_public_text,
+                &mut app.playit_secret_text,
+                &mut app.playit_address_text,
                 &mut app.app_config,
                 &app.paths.config_file,
             );

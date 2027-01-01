@@ -494,6 +494,11 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                 tokio::task::AbortHandle,
                 std::sync::Arc<std::sync::atomic::AtomicUsize>,
             )> = None;
+            let mut playit_task: Option<(
+                String,
+                tokio::task::AbortHandle,
+                std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+            )> = None;
             loop {
                 // Re-read the persisted panel settings every cycle so edits
                 // saved in the Community tab apply without a restart.
@@ -631,6 +636,60 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                         None
                     }
                 };
+                // playit.gg (fixed address, no VPS or domain needed):
+                // keep the official agent running when a secret key is
+                // configured, and publish its detected tunnel address —
+                // or the manually pasted one, which always wins.
+                let playit_settings = {
+                    let config_path = crate::config::AppPaths::discover().config_file;
+                    let persisted = crate::config::AppConfig::load(&config_path);
+                    crate::playit::resolve(crate::playit::FileSettings {
+                        secret: persisted.playit_secret_key.as_deref(),
+                        address: persisted.playit_address.as_deref(),
+                    })
+                };
+                let playit_addrs: Vec<String> = match &playit_settings {
+                    Some(settings) => {
+                        if let Some(secret) = &settings.secret {
+                            let key = format!("playit|{secret}");
+                            let restart = playit_task
+                                .as_ref()
+                                .map(|(current_key, _, _)| current_key != &key)
+                                .unwrap_or(true);
+                            if restart {
+                                if let Some((_, handle, _)) = playit_task.take() {
+                                    handle.abort();
+                                }
+                                let found = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+                                let dir = crate::playit::agent_dir(
+                                    &crate::config::AppPaths::discover().data_dir,
+                                );
+                                let found2 = found.clone();
+                                let handle = tokio::spawn(crate::playit::run_manager(
+                                    secret.clone(),
+                                    dir,
+                                    found2,
+                                ));
+                                playit_task = Some((key, handle.abort_handle(), found));
+                            }
+                        } else if let Some((_, handle, _)) = playit_task.take() {
+                            handle.abort();
+                        }
+                        match &settings.address {
+                            Some(address) => vec![address.clone()],
+                            None => playit_task
+                                .as_ref()
+                                .map(|(_, _, found)| found.lock().unwrap().clone())
+                                .unwrap_or_default(),
+                        }
+                    }
+                    None => {
+                        if let Some((_, handle, _)) = playit_task.take() {
+                            handle.abort();
+                        }
+                        Vec::new()
+                    }
+                };
                 let curr: std::collections::HashMap<String, crate::vanilla_announce::ServerAddresses> = base
                     .into_iter()
                     .map(|(session, label, mut addresses)| {
@@ -642,6 +701,11 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                         if let Some(addr) = &relay_addr {
                             if target_ports.get(&session).copied() == Some(ddns_port) {
                                 addresses.insert(0, (addr.clone(), "static relay".to_string()));
+                            }
+                        }
+                        if target_ports.get(&session).copied() == Some(ddns_port) {
+                            for addr in playit_addrs.iter().rev() {
+                                addresses.insert(0, (addr.clone(), "playit relay".to_string()));
                             }
                         }
                         if let Some(resolved) = &ddns {

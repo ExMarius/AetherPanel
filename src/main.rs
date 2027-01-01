@@ -16,6 +16,7 @@ mod nip44;
 mod portmap;
 mod relay;
 mod static_relay;
+mod playit;
 mod paper;
 mod players;
 mod minecraft_status;

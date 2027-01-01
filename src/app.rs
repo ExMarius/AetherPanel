@@ -263,6 +263,9 @@ pub struct AetherApp {
     pub relay_token_text: String,
     pub relay_tunnel_text: String,
     pub relay_public_text: String,
+    /// playit.gg form buffers (Community tab).
+    pub playit_secret_text: String,
+    pub playit_address_text: String,
 }
 
 impl AetherApp {
@@ -311,6 +314,8 @@ impl AetherApp {
             .relay_public_port
             .map(|port| port.to_string())
             .unwrap_or_default();
+        let playit_secret_text = app_config.playit_secret_key.clone().unwrap_or_default();
+        let playit_address_text = app_config.playit_address.clone().unwrap_or_default();
 
         Self {
             paths,
@@ -353,6 +358,8 @@ impl AetherApp {
             relay_token_text,
             relay_tunnel_text,
             relay_public_text,
+            playit_secret_text,
+            playit_address_text,
         }
     }
 

@@ -22,6 +22,8 @@ pub fn show(
     relay_token: &mut String,
     relay_tunnel: &mut String,
     relay_public: &mut String,
+    playit_secret: &mut String,
+    playit_address: &mut String,
     app_config: &mut crate::config::AppConfig,
     config_path: &std::path::Path,
 ) {
@@ -230,6 +232,63 @@ pub fn show(
                                 .to_string()
                         } else {
                             "Salvat. Panoul se conectează la relay automat; adresa fixă apare în adresele publicate ale serverului, etichetată \"static relay\"."
+                                .to_string()
+                        },
+                    );
+                }
+                Err(err) => {
+                    *ddns_status = Some(format!("Salvarea a eșuat: {err}"));
+                }
+            }
+        }
+    }
+    ui.label(
+        RichText::new("Playit.gg (adresă fixă gratuită, fără VPS și fără domeniu): creează cont gratuit pe playit.gg, un tunel TCP spre 127.0.0.1:<portul serverului>, apoi un agent și copiază cheia secretă (hex) a agentului. Panoul descarcă și pornește singur agentul oficial și publică adresa tunelului, care nu se schimbă niciodată. Limita gratuită: 4 tuneluri TCP per cont.")
+            .small()
+            .color(theme::TEXT_DIM),
+    );
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Cheie secretă Playit:").color(theme::TEXT));
+        ui.add(egui::TextEdit::singleline(playit_secret).desired_width(300.0));
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Adresă Playit manuală (opțional):").color(theme::TEXT));
+        ui.add(egui::TextEdit::singleline(playit_address).desired_width(280.0));
+        ui.label(
+            RichText::new("(ex. nume.joinmc.link:12345 — doar dacă adresa nu e detectată automat)")
+                .small()
+                .color(theme::TEXT_DIM),
+        );
+    });
+    if theme::small_primary_button(ui, RichText::new("Salvează setările Playit"), true).clicked() {
+        let secret = playit_secret.trim();
+        let address = playit_address.trim();
+        if !address.is_empty() && !address.contains('.') {
+            *ddns_status = Some(
+                "Salvarea a eșuat: adresa Playit trebuie să arate ca nume.joinmc.link:12345."
+                    .to_string(),
+            );
+        } else {
+            app_config.playit_secret_key = if secret.is_empty() {
+                None
+            } else {
+                Some(secret.to_string())
+            };
+            app_config.playit_address = if address.is_empty() {
+                None
+            } else {
+                Some(address.to_string())
+            };
+            match app_config.save(config_path) {
+                Ok(()) => {
+                    *ddns_status = Some(
+                        if secret.is_empty() && address.is_empty() {
+                            "Playit dezactivat (setările au fost șterse).".to_string()
+                        } else if address.is_empty() {
+                            "Salvat. Panoul pornește agentul Playit singur; adresa fixă apare în adresele publicate ale serverului, etichetată \"playit relay\", la scurt timp după conectarea agentului."
+                                .to_string()
+                        } else {
+                            "Salvat. Adresa Playit manuală e publicată permanent în adresele serverului, etichetată \"playit relay\"."
                                 .to_string()
                         },
                     );

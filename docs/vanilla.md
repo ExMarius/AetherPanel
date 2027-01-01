@@ -123,6 +123,32 @@ passes through the VPS, so size its bandwidth for your peak player
 count. The tunnel speaks plain TCP with a per-member token — use
 long random tokens and keep the relay config private.
 
+## playit.gg (fixed address, no VPS or domain)
+
+When there is no VPS to host the static relay on, playit.gg is the
+drop-in e4mc replacement: an outbound agent (works behind CGNAT)
+whose tunnel addresses are persistent — `<name>.joinmc.link:<port>`
+never changes unless you recreate the tunnel.
+
+1. Create a free account at playit.gg.
+2. **Tunnels → Create**: TCP tunnel, local address
+   `127.0.0.1:<your server port>` (25565 unless changed).
+3. **Agents → claim a new agent** and copy its secret key (hex).
+4. In the panel's **Comunitate** tab, "Playit.gg" section: paste the
+   secret key → **Salvează setările Playit**. The panel downloads the
+   official agent into its data folder (`<data>/playit/`), runs it
+   with your key, and publishes the detected tunnel address labelled
+   `playit relay`. If an agent build doesn't print its address, paste
+   it into the optional manual-address field instead (the value is
+   shown in the playit dashboard; a manual address always wins).
+
+Free tier limits: 4 TCP tunnels per account — fine for a personal
+setup; community members each use their own free account, or the
+owner-VPS relay above. Environment equivalents:
+`AETHER_PLAYIT_SECRET_KEY`, `AETHER_PLAYIT_ADDRESS`. Set
+`AETHER_PLAYIT_AGENT` to use an agent binary you installed yourself
+instead of the panel-downloaded one.
+
 ## What vanilla players give up vs. the old mod
 
 Structural, not bugs — vanilla Minecraft only speaks plain TCP to an
