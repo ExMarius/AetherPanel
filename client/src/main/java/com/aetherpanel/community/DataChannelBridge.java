@@ -17,6 +17,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -35,6 +36,9 @@ final class DataChannelBridge implements AutoCloseable {
     private final AtomicBoolean eofSent = new AtomicBoolean();
     private final AtomicBoolean firstSendLogged = new AtomicBoolean();
     private final AtomicBoolean firstReceiveLogged = new AtomicBoolean();
+    private final AtomicLong bytesToHost = new AtomicLong();
+    private final AtomicLong bytesFromHost = new AtomicLong();
+    private volatile long lastActivityMillis;
     private final CompletableFuture<Void> open = new CompletableFuture<>();
     private final ExecutorService io = Executors.newCachedThreadPool(runnable -> {
         Thread thread = new Thread(runnable, "aether-minecraft-bridge");
@@ -83,6 +87,11 @@ final class DataChannelBridge implements AutoCloseable {
         }
     }
 
+    /** Wall-clock time of the last game bytes in either direction, or 0 if none yet. */
+    long lastActivityMillis() {
+        return lastActivityMillis;
+    }
+
     CompletableFuture<Void> open() {
         return open;
     }
@@ -123,6 +132,8 @@ final class DataChannelBridge implements AutoCloseable {
                     if (firstSendLogged.compareAndSet(false, true)) {
                         LOGGER.info("Sending game bytes to the host (first chunk: " + count + " bytes)");
                     }
+                    bytesToHost.addAndGet(count);
+                    lastActivityMillis = System.currentTimeMillis();
                 }
             }
             output.close();
@@ -179,6 +190,8 @@ final class DataChannelBridge implements AutoCloseable {
             if (firstReceiveLogged.compareAndSet(false, true)) {
                 LOGGER.info("Received game bytes from the host (first chunk: " + payload.length + " bytes)");
             }
+            bytesFromHost.addAndGet(payload.length);
+            lastActivityMillis = System.currentTimeMillis();
             incoming.offer(payload);
         }
     }
@@ -208,6 +221,12 @@ final class DataChannelBridge implements AutoCloseable {
             return;
         }
         inputClosed = true;
+        long sentBytes = bytesToHost.get();
+        long receivedBytes = bytesFromHost.get();
+        if (sentBytes > 0 || receivedBytes > 0) {
+            LOGGER.info("Game bridge closed: sent " + sentBytes + " bytes to the host, received "
+                    + receivedBytes + " bytes from the host");
+        }
         incoming.offer(new byte[0]);
         open.completeExceptionally(new IOException("WebRTC data channel closed"));
         try {

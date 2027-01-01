@@ -26,7 +26,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex, MutexGuard, OnceLock,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -1261,7 +1261,31 @@ async fn open_voice(channel: Arc<RTCDataChannel>, activity: Activity, tasks: Tas
 }
 
 /// Connects the data channel to the local Minecraft port and moves frames both ways.
-async fn open_bridge(
+/// Logs the per-session byte totals once both directions have finished,
+/// whichever path each task took to get there (Drop runs on every exit).
+struct SessionTotalsGuard {
+    totals: Arc<(AtomicU64, AtomicU64, AtomicUsize)>,
+    console_id: String,
+}
+
+impl Drop for SessionTotalsGuard {
+    fn drop(&mut self) {
+        if self.totals.2.fetch_add(1, Ordering::SeqCst) == 1 {
+            let from_player = self.totals.0.load(Ordering::SeqCst);
+            let to_player = self.totals.1.load(Ordering::SeqCst);
+            if from_player > 0 || to_player > 0 {
+                console_log(
+                    &self.console_id,
+                    &format!(
+                        "[Community] Session totals: received {from_player} bytes from the player, forwarded {to_player} bytes to the player."
+                    ),
+                );
+            }
+        }
+    }
+}
+
+async fn open_bridge((
     channel: Arc<RTCDataChannel>,
     listing: &str,
     port: u16,
@@ -1313,13 +1337,22 @@ async fn open_bridge(
 
     // Each direction counts once it has finished. The session ends when both have.
     let finished = Arc::new(AtomicUsize::new(0));
+    // (received from player, forwarded to player, directions finished)
+    let totals: Arc<(AtomicU64, AtomicU64, AtomicUsize)> =
+        Arc::new((AtomicU64::new(0), AtomicU64::new(0), AtomicUsize::new(0)));
 
     let inbound_end = end.clone();
     let inbound_activity = activity.clone();
     let inbound_finished = finished.clone();
     let inbound_console_id = server_id_for(listing);
     let inbound_first = Arc::new(AtomicBool::new(true));
+    let inbound_totals = totals.clone();
+    let inbound_guard = SessionTotalsGuard {
+        totals: totals.clone(),
+        console_id: inbound_console_id.clone(),
+    };
     let inbound = tokio::spawn(async move {
+        let _totals_guard = inbound_guard;
         loop {
             let Some(frame) = inbound_rx.recv().await else {
                 let _ = inbound_end.send("data channel closed".to_string());
@@ -1343,6 +1376,7 @@ async fn open_bridge(
                             "[Community] Receiving game data from the player.",
                         );
                     }
+                    inbound_totals.0.fetch_add(payload.len() as u64, Ordering::SeqCst);
                     if writer.write_all(payload).await.is_err() {
                         let _ = inbound_end.send("the local server closed the connection".to_string());
                         return;
@@ -1370,7 +1404,13 @@ async fn open_bridge(
     let outbound_finished = finished.clone();
     let outbound_console_id = server_id_for(listing);
     let outbound_first = Arc::new(AtomicBool::new(true));
+    let outbound_totals = totals.clone();
+    let outbound_guard = SessionTotalsGuard {
+        totals: totals.clone(),
+        console_id: outbound_console_id.clone(),
+    };
     let outbound = tokio::spawn(async move {
+        let _totals_guard = outbound_guard;
         let mut buffer = vec![0u8; TCP_CHUNK_BYTES + 1];
         loop {
             let read = match reader.read(&mut buffer[1..]).await {
@@ -1406,6 +1446,7 @@ async fn open_bridge(
                 let _ = outbound_end.send("the data channel failed".to_string());
                 return;
             }
+            outbound_totals.1.fetch_add(read as u64, Ordering::SeqCst);
         }
     });
 

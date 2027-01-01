@@ -55,6 +55,12 @@ final class WebRtcPeer implements AutoCloseable {
     private final AtomicBoolean errorReported = new AtomicBoolean();
     private volatile boolean remoteDescriptionSet;
     private volatile DataChannelBridge bridge;
+
+    /** Wall-clock time of the last game bytes on the game channel, or 0 if none yet. */
+    public long lastGameActivityMillis() {
+        DataChannelBridge current = bridge;
+        return current == null ? 0 : current.lastActivityMillis();
+    }
     private volatile DatagramChannel voiceBridge;
 
     WebRtcPeer(String localKey, String remoteKey, String session, boolean initiator,

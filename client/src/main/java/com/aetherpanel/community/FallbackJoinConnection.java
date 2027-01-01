@@ -38,6 +38,11 @@ final class FallbackJoinConnection implements JoinConnection {
     private static final long E4MC_ANSWER_TIMEOUT_MS = 25_000;
     /** How long the relay stream may stay unanswered before the join fails clearly. */
     private static final long STREAM_ANSWER_TIMEOUT_MS = 20_000;
+    /** Window after the direct leg connects in which game bytes must actually
+     *  flow for that leg to win. A leg whose path dies mid-login otherwise
+     *  hangs the game client until its own timeout and the fallbacks never
+     *  get their chance; a silent leg starts the e4mc leg immediately. */
+    private static final long DIRECT_FLOW_CHECK_MS = 10_000;
 
     private final NostrProtocol.Identity identity;
     private final NostrRelay relay;
@@ -70,6 +75,31 @@ final class FallbackJoinConnection implements JoinConnection {
                 return;
             }
             if (error == null) {
+                verifyGameFlow(port);
+            } else if (!ready.isDone()) {
+                startE4mcFallback();
+            }
+        });
+        scheduler.schedule(() -> {
+            if (!closed.get() && !ready.isDone()) {
+                startE4mcFallback();
+            }
+        }, DIRECT_GRACE_MS, TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * The direct leg reports ready when its local port accepts — long before
+     * the login completes. If no game bytes flow, the leg's path died
+     * mid-login: start the e4mc leg right away and let the legs race. A leg
+     * that starts flowing within one more window can still win.
+     */
+    private void verifyGameFlow(int port) {
+        scheduler.schedule(() -> {
+            if (closed.get() || ready.isDone()) {
+                return;
+            }
+            if (gameFlowing()) {
+                LOGGER.info("Direct WebRTC game data is flowing");
                 if (ready.complete(port)) {
                     scheduler.shutdownNow();
                     closeStreamQuietly();
@@ -80,15 +110,24 @@ final class FallbackJoinConnection implements JoinConnection {
                     // only path voice can take (fallback latency is seconds).
                     LOGGER.info("Direct WebRTC connected after a fallback leg; keeping it for voice");
                 }
-            } else if (!ready.isDone()) {
+            } else {
+                LOGGER.warn("Direct WebRTC leg connected but no game data is flowing; starting the e4mc relay leg now");
                 startE4mcFallback();
+                scheduler.schedule(() -> {
+                    if (!closed.get() && !ready.isDone() && gameFlowing()
+                            && ready.complete(port)) {
+                        scheduler.shutdownNow();
+                        closeStreamQuietly();
+                        closeE4mcQuietly();
+                    }
+                }, 15_000, TimeUnit.MILLISECONDS);
             }
-        });
-        scheduler.schedule(() -> {
-            if (!closed.get() && !ready.isDone()) {
-                startE4mcFallback();
-            }
-        }, DIRECT_GRACE_MS, TimeUnit.MILLISECONDS);
+        }, DIRECT_FLOW_CHECK_MS, TimeUnit.MILLISECONDS);
+    }
+
+    private boolean gameFlowing() {
+        long last = webrtc.gameLastActivityMillis();
+        return last > 0 && System.currentTimeMillis() - last <= 5_000;
     }
 
     private void startE4mcFallback() {
