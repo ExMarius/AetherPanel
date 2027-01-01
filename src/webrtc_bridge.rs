@@ -645,7 +645,7 @@ pub fn start(relays: Vec<String>, identity: Arc<Identity>) {
                         && last_ddns.as_ref() != Some(&current)
                     {
                         match crate::ddns::update_resolved(
-                            &resolved.kind,
+                            resolved,
                             ddns_ipv4,
                             ddns_ipv6,
                             ddns_port,
