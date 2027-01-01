@@ -33,7 +33,7 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Stdio;
+use std::process::Stdio;
 
 const RELEASES_LATEST: &str =
     "https://api.github.com/repos/playit-cloud/playit-agent/releases/latest";
